@@ -41,12 +41,22 @@ async function readDocx(file:Blob,filename:string) {
   }
   const changes=[...descendants(root,'ins'),...descendants(root,'del')];
   for (const change of changes) {
+    if (change.parentElement?.localName==='rPr' && change.parentElement.parentElement?.localName==='pPr' &&
+        change.parentElement.parentElement.parentElement?.nextElementSibling?.localName==='p' && !children(change).length) continue;
     const expected=change.localName==='ins'?'t':'delText';
     if (change.parentElement?.localName!=='p' || !children(change).length ||
       children(change).some(run=>run.localName!=='r'||children(run).some(part=>!['rPr',expected].includes(part.localName))))
       return notSupported('tracked changes outside supported Word paragraph text');
   }
-  if (['rPrChange','pPrChange','sectPrChange','tblPrChange','tblGridChange','trPrChange','tcPrChange','numberingChange','cellIns','cellDel','cellMerge','customXmlInsRangeStart','customXmlDelRangeStart'].some(tag=>descendants(root,tag).length))
+  const formatting=descendants(root,'rPrChange');
+  for(const change of formatting) {
+    const run=change.parentElement?.parentElement;
+    if (change.parentElement?.localName!=='rPr' || run?.localName!=='r' || run.parentElement?.localName!=='p' ||
+        children(run).some(n=>!['rPr','t'].includes(n.localName)) || children(change,'rPr').length!==1 ||
+        children(change.parentElement,'rPrChange').length!==1)
+      return notSupported('nested or non-text formatting revisions');
+  }
+  if (['pPrChange','sectPrChange','tblPrChange','tblGridChange','trPrChange','tcPrChange','numberingChange','cellIns','cellDel','cellMerge','customXmlInsRangeStart','customXmlDelRangeStart'].some(tag=>descendants(root,tag).length))
     return notSupported('tracked formatting or structural changes');
   if (Object.keys(zip.files).some(name=>/\/comments(?:Extensible|Ids)\.xml$/i.test(name)))
     return notSupported('extended Word comment metadata');
@@ -107,6 +117,7 @@ async function readDocx(file:Blob,filename:string) {
   const numbering=await xml(zip,'word/numbering.xml',true);
   const warnings=new Set<string>();
   if (split.length) warnings.add('Section paper sizes and margins are preserved. Pagination may differ from Word.');
+  if (formatting.length) warnings.add('Pending Word character formatting can be accepted or rejected.');
   if (changes.length) warnings.add('Pending Word text changes remain editable. Imported changes are stored under your account, with source author names and dates retained as supplied by the file.');
   if (notes.size) warnings.add('Word comments will be saved under your account. Original author and date labels are preserved inside the comment text.');
   if (descendants(root,'rPr').some(prop=>children(prop).some(el=>!['rStyle','b','i','u','strike','rFonts','sz','color','shd','vertAlign','highlight','lang','szCs','bCs','iCs','rtl','noProof'].includes(el.localName))))
@@ -191,6 +202,13 @@ async function readDocx(file:Blob,filename:string) {
     if (child(props,'pageBreakBefore') && !['0','false','off'].includes(value(props,'pageBreakBefore')??'')) result.push(schema.node('page_break'));
     async function appendRun(run:Element,link?:string,review?:Mark) {
       const prop=child(run,'rPr');
+      const format=child(prop,'rPrChange');
+      if (format) {
+        const old=child(format,'rPr')!;
+        if (children(old).some(n=>!['b','i','u','strike','rFonts','sz','color','shd','vertAlign','lang','szCs','bCs','iCs'].includes(n.localName)))
+          return notSupported('unavailable previous run formatting');
+        review=sourceChange('formatting',attribute(format,'author'),attribute(format,'date'),runMarks([old]).map(m=>m.toJSON()));
+      }
       const characterStyle=value(prop,'rStyle');
       if (characterStyle) warnings.add('Custom character styles were imported as editable formatting; their style names are not retained.');
       const marks=runMarks([defaults,...chain.map(style=>child(style,'rPr')), ...styleChain(characterStyle).map(style=>child(style,'rPr')),prop].filter((p):p is Element=>!!p),link);
@@ -223,11 +241,12 @@ async function readDocx(file:Blob,filename:string) {
             if (anchor) {
               const align=child(child(anchor,'positionH'),'align')?.textContent;
               const vertical=child(anchor,'positionV');
-              if (!child(anchor,'wrapSquare') || !['left','right'].includes(align??'') ||
+              const centered=align==='center' && !!child(anchor,'wrapTopAndBottom');
+              if ((!centered && (!child(anchor,'wrapSquare') || !['left','right'].includes(align??''))) ||
                   !['column','margin'].includes(attribute(child(anchor,'positionH'),'relativeFrom')??'') ||
                   attribute(vertical,'relativeFrom')!=='paragraph' || child(vertical,'posOffset')?.textContent!=='0' ||
                   ['1','true'].includes(attribute(anchor,'behindDoc')??'')) return notSupported('a positioned floating drawing');
-              wrap=align!;
+              wrap=centered?'block':align!;
               warnings.add('Floating images use paragraph alignment. Text wrapping distances may differ.');
             }
             const extent=descendants(part,'extent')[0];
@@ -260,6 +279,14 @@ async function readDocx(file:Blob,filename:string) {
       } else if (!['pPr','bookmarkStart','bookmarkEnd','proofErr'].includes(node.localName)) return notSupported(`unsupported Word paragraph content (${node.localName})`);
     }
     if (inline.length || !result.length) flush();
+    const boundaries=children(child(props,'rPr')).filter(n=>['ins','del'].includes(n.localName));
+    if (boundaries.length) {
+      if (boundaries.length!==1||result.length!==1||element.parentElement!==body||child(props,'numPr')||child(props,'sectPr'))
+        return notSupported('an overlapping Word paragraph revision');
+      const boundary=boundaries[0];
+      const change=sourceChange(boundary.localName==='ins'?'insertion':'deletion',attribute(boundary,'author'),attribute(boundary,'date'));
+      result[0]=result[0].type.create({...result[0].attrs,breakChange:change.attrs},result[0].content);
+    }
     return result;
   }
 
@@ -433,13 +460,28 @@ async function writeDocx({doc,comments}:ExportInput) {
       const cx=Math.round((node.attrs.width??96)*9525),cy=Math.round((node.attrs.height??96)*9525);
       const label=escape(node.attrs.alt);
       const floating=node.attrs.wrap!=='inline';
-      const start=floating?`<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${id}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="0"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:align>${node.attrs.wrap}</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>`:'<wp:inline>';
-      return `<w:r><w:drawing>${start}<wp:extent cx="${cx}" cy="${cy}"/>${floating?'<wp:wrapSquare wrapText="bothSides"/>':''}<wp:docPr id="${id}" name="Image ${id}" descr="${label}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${id}" name="Image ${id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${ref}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>${floating?'</wp:anchor>':'</wp:inline>'}</w:drawing></w:r>`;
+      const centered=node.attrs.wrap==='block';
+      const start=floating?`<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${id}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="0"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:align>${centered?'center':node.attrs.wrap}</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>`:'<wp:inline>';
+      return `<w:r><w:drawing>${start}<wp:extent cx="${cx}" cy="${cy}"/>${centered?'<wp:wrapTopAndBottom/>':floating?'<wp:wrapSquare wrapText="bothSides"/>':''}<wp:docPr id="${id}" name="Image ${id}" descr="${label}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${id}" name="Image ${id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${ref}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>${floating?'</wp:anchor>':'</wp:inline>'}</w:drawing></w:r>`;
     }
     if (!node.isText) return notSupported(`unsupported editor inline content (${node.type.name})`);
-    let props='',link:string|undefined;
     const review=node.marks.find(mark=>mark.type===schema.marks.reviewChange);
-    for (const mark of node.marks) {
+    const current=properties(node.marks);
+    const link=current.link;
+    let props=current.props;
+    if (review?.attrs.kind==='formatting') {
+      if (!review.attrs.before) return notSupported('a formatting change without its previous style');
+      const old=properties(review.attrs.before.map((item:unknown)=>schema.markFromJSON(item)));
+      props+='<w:rPrChange '+identity(review)+'><w:rPr>'+old.props+'</w:rPr></w:rPrChange>';
+    }
+    const textTag=review?.attrs.kind==='deletion'?'delText':'t';
+    const text=node.text!.split('\t').map(t=>'<w:'+textTag+' xml:space="preserve">'+escape(t)+'</w:'+textTag+'>').join('<w:tab/>');
+    const run='<w:r>'+(props?'<w:rPr>'+props+'</w:rPr>':'')+text+'</w:r>';
+    return link?`<w:hyperlink r:id="${link}">${run}</w:hyperlink>`:run;
+  }
+  function properties(marks:readonly Mark[]) {
+    let props='',link:string|undefined;
+    for (const mark of marks) {
       const name=mark.type.name;
       if (name==='reviewChange') continue;
       if (name==='link') link=rel('hyperlink',safeLink(mark.attrs.href),true);
@@ -454,12 +496,14 @@ async function writeDocx({doc,comments}:ExportInput) {
       else if (name==='subscript'||name==='superscript') props+=`<w:vertAlign w:val="${name}"/>`;
       else return notSupported(`unsupported editor marking (${name})`);
     }
-    const textTag=review?.attrs.kind==='deletion'?'delText':'t';
-    const text=node.text!.split('\t').map(t=>'<w:'+textTag+' xml:space="preserve">'+escape(t)+'</w:'+textTag+'>').join('<w:tab/>');
-    const run='<w:r>'+(props?'<w:rPr>'+props+'</w:rPr>':'')+text+'</w:r>';
-    return link?`<w:hyperlink r:id="${link}">${run}</w:hyperlink>`:run;
+    return {props,link};
+  }
+  function identity(review:Mark) {
+    const date=dateOf(review);
+    return 'w:id="'+(++changeNumber)+'" w:author="'+escape(authorOf(review))+'"'+(date?' w:date="'+date+'"':'');
   }
   function revision(review: Mark, run: string) {
+    if (review.attrs.kind==='formatting') return run;
     const tag=review.attrs.kind==='deletion'?'del':'ins';
     const date=dateOf(review);
     return '<w:'+tag+' w:id="'+(++changeNumber)+'" w:author="'+escape(authorOf(review))+'"'+(date?' w:date="'+date+'"':'')+'>'+run+'</w:'+tag+'>';
@@ -467,10 +511,17 @@ async function writeDocx({doc,comments}:ExportInput) {
   function blocks(node:PMNode,list?:number):string {
     if (node.type.name==='paragraph') {
       const a=node.attrs;
+      let boundary='';
+      if (a.breakChange) {
+        if (list) return notSupported('a tracked list boundary');
+        const mark=schema.marks.reviewChange.create(a.breakChange);
+        const tag=mark.attrs.kind==='insertion'?'ins':'del';
+        boundary='<w:rPr><w:'+tag+' '+identity(mark)+'/></w:rPr>';
+      }
       const align=a.align?`<w:jc w:val="${a.align==='justify'?'both':escape(a.align)}"/>`:'';
       const spacing=`<w:spacing${a.spaceBefore!=null?` w:before="${twips(a.spaceBefore)}"`:''}${a.spaceAfter!=null?` w:after="${twips(a.spaceAfter)}"`:''}${a.lineHeight?` w:line="${Math.round(a.lineHeight*240)}" w:lineRule="auto"`:''}/>`;
       const ind=`<w:ind w:left="${twips(a.indent)}" w:right="${twips(a.rightIndent)}" ${a.firstIndent<0?`w:hanging="${twips(-a.firstIndent)}"`:`w:firstLine="${twips(a.firstIndent)}"`}/>`;
-      return `<w:p><w:pPr><w:pStyle w:val="${wordStyle(a.style)}"/>${list?`<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${list}"/></w:numPr>`:''}${spacing}${ind}${align}</w:pPr>${renderText(node,inline,revision)}</w:p>`;
+      return `<w:p><w:pPr><w:pStyle w:val="${wordStyle(a.style)}"/>${list?`<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${list}"/></w:numPr>`:''}${spacing}${ind}${align}${boundary}</w:pPr>${renderText(node,inline,revision)}</w:p>`;
     }
     if (node.type.name==='page_break') return '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
     if (node.type.name==='bullet_list'||node.type.name==='ordered_list') {

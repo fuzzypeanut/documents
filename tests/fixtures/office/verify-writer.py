@@ -12,7 +12,7 @@ with TemporaryDirectory() as directory:
         out = Path(directory) / extension
         out.mkdir()
         inputs = sorted(fixtures.glob("*." + extension))
-        assert len(inputs) == 5
+        assert len(inputs) == 6
         for fmt in ("pdf", target):
             run(["libreoffice", "--headless", "--convert-to", fmt, "--outdir", out, *inputs], check=True)
         for file in inputs:
@@ -33,3 +33,12 @@ with TemporaryDirectory() as directory:
                 assert b"parent-name" in raw
             elif (b"paraIdParent" not in package.read("word/commentsExtended.xml")):
                 print("LIMIT Writer retained reply text but flattened the ODT thread in DOCX")
+        with ZipFile(out / ("changes." + other)) as package:
+            raw = package.read("word/document.xml" if other == "docx" else "content.xml")
+            markers = {node.tag.split("}")[-1] for node in fromstring(raw).iter()}
+            required = {"ins","del","rPrChange"} if other == "docx" else {"insertion","deletion","format-change"}
+            assert required <= markers, required - markers
+            print("PASS", extension, "to", other, "kept paragraph and formatting change markers")
+        with ZipFile(out / ("merged." + other)) as package:
+            raw = package.read("word/document.xml" if other == "docx" else "content.xml")
+            assert (b"tblHeader" if other == "docx" else b"table-header-rows") in raw

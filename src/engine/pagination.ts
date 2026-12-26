@@ -119,7 +119,7 @@ function lineBoxes(dom: HTMLElement, toY: (v: number) => number): LineBox[] {
       if (!n.nodeValue) continue;
       range.selectNodeContents(n);
       for (const r of range.getClientRects()) if (r.height > 0) rects.push({ top: toY(r.top), bottom: toY(r.bottom) });
-    } else if ((n as HTMLElement).tagName === 'IMG') {
+    } else if (['IMG','CANVAS'].includes((n as HTMLElement).tagName)) {
       const img = n as HTMLImageElement;
       if (img.classList.contains('fp-img-left') || img.classList.contains('fp-img-right')) continue;
       const r = img.getBoundingClientRect();
@@ -188,18 +188,36 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
   let shift = 0;
   let forceNext = false;
 
+  const repeatAt = new Map<number, {headers: HTMLElement[], height: number}>();
   const addSpacer = (anchor: number, height: number, inline: boolean, columns?: number) => {
     height = Math.max(0, height);
     const key = `pg${columns ?? (inline ? 'i' : 'b')}-${Math.round(height)}`;
     decorations.push(
       Decoration.widget(anchor, () => columns ? rowSpacer(height, columns) : inline ? inlineSpacer(height) : blockSpacer(height), {
-        side: -1,
+        side: -10000,
         key,
         ignoreSelection: true,
         marks: [],
       }),
     );
     shift += height;
+    // Repeat leading header rows only in the rendered view. Negative sides put
+    // them between the page gap and the first editable row of the new page.
+    const repeat = repeatAt.get(anchor);
+    if (repeat) {
+      repeat.headers.forEach((header,index) => {
+        decorations.push(Decoration.widget(anchor, () => {
+          const copy = header.cloneNode(true) as HTMLElement;
+          copy.classList.add('fp-table-continued');
+          copy.setAttribute('aria-hidden','true');
+          copy.contentEditable = 'false';
+          copy.inert = true;
+          copy.querySelectorAll('[id]').forEach(el=>el.removeAttribute('id'));
+          return copy;
+        }, {side:index-repeat.headers.length, ignoreSelection:true, marks:[]}));
+      });
+      shift += repeat.height;
+    }
     advance();
     page++;
     pageStarts.push(anchor);
@@ -214,15 +232,17 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
     }
     if (top - pageTop > current.contentHeight - TOL) {
       addSpacer(anchor, nextTop() - top, false, columns);
-      return pageTop;
+      return pageTop + (repeatAt.get(anchor)?.height ?? 0);
     }
     return top;
   };
 
+  let section = g;
   const units = layoutUnits(doc).flatMap(unit => {
+    if (unit.kind === 'break' && unit.node.attrs.section) section = pageGeometry(unit.node.attrs.section);
     if (unit.kind !== 'table') return [unit];
     const table = view.nodeDOM(unit.pos) as HTMLElement | null;
-    if (!table || table.getBoundingClientRect().height / scale <= g.contentHeight) return [unit];
+    if (!table || table.getBoundingClientRect().height / scale <= section.contentHeight) return [unit];
     // A row boundary is safe only if no cell spans across it.
     const rows: Unit[] = [];
     // Keep every group of overlapping vertical merges on a single page.
@@ -238,6 +258,32 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
       if (newGroup) rows.push({node, pos, kind:'row', columns});
       else rows[rows.length - 1].lastRow = pos;
     });
+    const headers: HTMLElement[] = [];
+    let height = 0;
+    for (const row of rows) {
+      if (row.lastRow !== undefined || !row.node.childCount) break;
+      let allHeaders = true;
+      row.node.forEach(cell => { if (cell.type.name !== 'table_header') allHeaders = false; });
+      if (!allHeaders) break;
+      const dom = view.nodeDOM(row.pos) as HTMLElement | null;
+      if (!dom) break;
+      headers.push(dom);
+      height += dom.getBoundingClientRect().height / scale;
+    }
+    if (headers.length && height < section.contentHeight) {
+      // Avoid orphaning the initial header when the first group fits under it.
+      const firstBody = rows[headers.length];
+      if (firstBody) {
+        const end = view.nodeDOM(firstBody.lastRow ?? firstBody.pos) as HTMLElement | null;
+        if (end && (end.getBoundingClientRect().bottom - headers[0].getBoundingClientRect().top) / scale <= section.contentHeight) {
+          rows[0].lastRow = firstBody.lastRow ?? firstBody.pos;
+          rows.splice(1,headers.length);
+          for (const row of rows.slice(1)) repeatAt.set(row.pos,{headers,height});
+          return rows;
+        }
+      }
+      for (const row of rows.slice(headers.length)) repeatAt.set(row.pos,{headers,height});
+    }
     return rows;
   });
   for (const unit of units) {
@@ -247,7 +293,15 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
     let top = toY(rect.top) + shift;
     const end = unit.lastRow === undefined ? null : view.nodeDOM(unit.lastRow) as HTMLElement | null;
     let bottom = toY(end?.getBoundingClientRect().bottom ?? rect.bottom) + shift;
+    // Floating images extend beyond their paragraph's normal flow box.
+    if (unit.kind === 'text' && unit.node.childCount) {
+      for (const image of dom.querySelectorAll('.fp-image-left,.fp-image-right')) {
+        bottom = Math.max(bottom, toY(image.getBoundingClientRect().bottom) + shift);
+      }
+    }
     const anchor = spacerAnchor(doc, unit.pos);
+    const repeat = repeatAt.get(anchor);
+    if (repeat && repeat.height + bottom - top > next.contentHeight) repeatAt.delete(anchor);
 
     if (forceNext) {
       forceNext = false;
@@ -278,7 +332,7 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
     if (bottom <= limit() + TOL) continue;
 
     const atPageTop = top <= pageTop + TOL;
-    if (unit.kind !== 'text') {
+    if (unit.kind !== 'text' || (bottom - top <= current.contentHeight && dom.querySelector('.fp-image-left,.fp-image-right'))) {
       if (!atPageTop && bottom - top <= current.contentHeight) {
         addSpacer(anchor, nextTop() - top, false, unit.columns);
       }
@@ -375,7 +429,7 @@ export function createPagination(options: PaginationOptions) {
     view(view) {
       viewRef = view;
       const onLoad = (e: Event) => {
-        if ((e.target as HTMLElement).tagName === 'IMG') schedule(view);
+        if ((e.target as HTMLElement).tagName === 'IMG' && !(e.target as HTMLElement).closest('.fp-table-continued')) schedule(view);
       };
       view.dom.addEventListener('load', onLoad, true);
       const fonts = (document as Document & { fonts?: FontFaceSet }).fonts;

@@ -325,3 +325,7 @@ body {
 .fp-peer-2 { --fp-peer-color: #d34f35; }
 .fp-peer-3 { --fp-peer-color: #387fd8; }
 @media print { .fp-peer-cursor { display: none; } .fp-peer-selection { background: transparent; } }
+
+.fp-editor .fp-review-formatting { text-decoration: underline dotted var(--accent); text-underline-offset: .18em; }
+.fp-editor [data-break-change]::after { content: '¶'; color: var(--accent); }
+.fp-editor [data-break-change="deletion"]::after { text-decoration: line-through; }

@@ -164,7 +164,7 @@ def test():
     assert result["revision"] == 2
     request("PUT", doc_id, payload, 1, expected=412)
     assert request(id=doc_id, params={"revision":1})["title"] == "First draft"
-    review_mark={"type":"reviewChange","attrs":{"id":"s0123456789abcdef","actor":actor,"time":1733000000000,"kind":"insertion","source":None}}
+    review_mark={"type":"reviewChange","attrs":{"id":"s0123456789abcdef","actor":actor,"time":1733000000000,"kind":"insertion","source":None,"before":None}}
     forged_mark={**review_mark,"attrs":{**review_mark["attrs"],"actor":other}}
     change=lambda mark: {"stepType":"replace","from":1,"to":1,"slice":{"content":[{"type":"text","text":"Suggested ","marks":[mark]}]}}
     col_id=str(uuid4())
@@ -222,6 +222,21 @@ def settings():
     assert request(id=imported["id"])["content"] == mixed
     section["orientation"] = "invalid"
     request("POST",fields={**payload,"content":mixed},expected=400)
+    boundary = dict(id="s1234567890abcdef",actor=actor,kind="deletion",source="Author",time=1234)
+    format_change = dict(id="s2345678901abcdef",actor=actor,kind="formatting",before=[dict(type="italic")],time=1234)
+    text = dict(type="text",text="Changed",marks=[dict(type="bold"),dict(type="reviewChange",attrs=format_change)])
+    first = dict(type="paragraph",attrs=dict(breakChange=boundary),content=[text])
+    review = dict(type="doc",content=[first,dict(type="paragraph")])
+    created = request("POST",fields={**payload,"content":review},expected=201)
+    assert request(id=created["id"])["content"] == review
+    request("POST",fields={**payload,"content":dict(type="doc",content=[first])},expected=400)
+    request("POST",fields={**payload,"content":dict(type="doc",content=[first,dict(type="horizontal_rule")])},expected=400)
+    boundary["actor"] = other
+    request("POST",fields={**payload,"content":review},expected=400)
+    boundary["actor"] = actor
+    format_change["before"] = [dict(type="image")]
+    request("POST",fields={**payload,"content":review},expected=400)
+    print("PASS formatting and paragraph revisions retain prior marks and reject forged authors or invalid prior styles")
     existing = blank()
     assert request(id=existing)["content"] == payload["content"]
     org = change({page:dict(value="letter portrait 72 72 72 72 #ffffff")})

@@ -67,11 +67,29 @@ export function validateTree(value: unknown): void {
           if (node.type !== 'image' || !imageSourceAllowed(attr) || (bytes += attr.length) > MAX_IMPORT_BYTES) throw new Error('Unsupported image source.');
           continue;
         }
+        if (node.type==='paragraph' && key==='breakChange' && attr!==null) {
+          const value=record(attr);
+          if (!['insertion','deletion'].includes(String(value.kind)) || !value.id || !value.actor || value.time===undefined || value.before!=null)
+            throw new Error('Invalid paragraph revision.');
+          visit({type:'reviewChange',attrs:value},depth+1,true);
+          continue;
+        }
         if (marks && node.type === 'reviewChange') {
+          if (key==='before') {
+            if (attr===null) continue;
+            if (!Array.isArray(attr) || attr.length>10) throw new Error('Invalid formatting revision.');
+            for(const prior of attr) {
+              const type=record(prior).type;
+              if (typeof type!=='string'||!['bold','italic','underline','strike','fontFamily','fontSize','color','highlight','superscript','subscript'].includes(type))
+                throw new Error('Unsupported previous text format.');
+              visit(prior,depth+1,true);
+            }
+            continue;
+          }
           const validated = key === 'id' ? typeof attr === 'string' && /^s[a-f0-9]{16}$/.test(attr) :
             key === 'actor' ? typeof attr === 'string' && /^[a-z0-9._-]{1,64}$/i.test(attr) :
             key === 'time' ? typeof attr === 'number' && Number.isSafeInteger(attr) && attr >= 0 && attr <= 253_402_300_799_999 :
-            key === 'kind' ? attr === 'insertion' || attr === 'deletion' :
+            key === 'kind' ? attr === 'insertion' || attr === 'deletion' || attr === 'formatting' :
             key === 'source' && (attr === null || typeof attr === 'string' && new TextEncoder().encode(attr).length <= 256);
           if (!validated) throw new Error('Invalid tracked change.');
           continue;
@@ -89,7 +107,11 @@ export function validateTree(value: unknown): void {
       if (node[field] === undefined) continue;
       const children = node[field];
       if (!Array.isArray(children) || children.length > 100_000) throw new Error('Invalid document structure.');
-      for (const child of children) visit(child, depth + 1, field === 'marks');
+      children.forEach((child,index)=>{
+        visit(child,depth+1,field==='marks');
+        if (child.attrs?.breakChange && (node.type!=='doc' || children[index+1]?.type!=='paragraph'))
+          throw new Error('A tracked paragraph break needs a following paragraph.');
+      });
     }
   }
   visit(value, 0);

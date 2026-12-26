@@ -104,7 +104,7 @@ export async function imageNode(zip:Package,budget:ImageBudget,path:string,attrs
 }
 
 export function exportImage(zip:Package, dir:string, id:number, node:PMNode) {
-  if (!['inline','left','right'].includes(node.attrs.wrap)) notSupported('floating or wrapped images');
+  if (!['inline','left','right','block'].includes(node.attrs.wrap)) notSupported('floating or wrapped images');
   const [,type,data]=/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+=*)$/.exec(node.attrs.src)??[];
   if (!type) return notSupported('an image that is not embedded PNG or JPEG');
   const path=`${dir}/image${id}.${type==='jpeg'?'jpg':'png'}`;

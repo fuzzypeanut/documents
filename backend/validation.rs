@@ -83,6 +83,10 @@ fn attributes(kind: &str, value: &Value) -> bool {
         ("doc", "page") => page(value),
         ("page_break", "section") => value.is_null() || page(value),
         ("doc", "headerFooter") => header_footer(value),
+        ("paragraph","breakChange") => value.is_null() || (
+            choice(&value["kind"], &["insertion","deletion"]) && value["before"].is_null()
+            && ["actor","id","time"].iter().all(|key| !value[key].is_null())
+            && attributes("reviewChange",value)),
         ("paragraph", "style") => choice(value, &["normal","title","subtitle","h1","h2","h3","h4","h5","h6"]),
         ("paragraph", "align") => value.is_null() || choice(value, &["left","right","center","justify"]),
         ("paragraph", "indent" | "firstIndent" | "rightIndent" | "spaceBefore" | "spaceAfter") =>
@@ -103,7 +107,17 @@ fn attributes(kind: &str, value: &Value) -> bool {
         ("reviewChange", "id") => value.as_str().is_some_and(|id| id.len() == 17 && id.starts_with('s') && id[1..].bytes().all(|b| b.is_ascii_hexdigit())),
         ("reviewChange", "actor") => value.as_str().and_then(|id| uuid::Uuid::parse_str(id).ok()).is_some_and(|id| !id.is_nil()),
         ("reviewChange", "time") => value.as_u64().is_some_and(|time| time <= 253_402_300_799_999),
-        ("reviewChange", "kind") => choice(value, &["insertion","deletion"]),
+        ("reviewChange", "kind") => choice(value, &["insertion","deletion","formatting"]),
+        ("reviewChange", "before") => value.is_null() || value.as_array().is_some_and(|marks| {
+            marks.len() <= 10 && marks.iter().all(|mark| {
+                let Some(kind) = mark["type"].as_str() else {return false;};
+                if !matches!(kind,"bold"|"italic"|"underline"|"strike"|"fontFamily"|"fontSize"|"color"|"highlight"|"superscript"|"subscript") ||
+                    !mark.as_object().is_some_and(|obj| allowed_fields(obj,&["type","attrs"])) {return false;}
+                let required = matches!(kind,"fontFamily"|"fontSize"|"color"|"highlight");
+                (!required || mark["attrs"].as_object().is_some_and(|obj| obj.len()==1))
+                    && mark.get("attrs").is_none_or(|attrs| attributes(kind,attrs))
+            })
+        }),
         ("reviewChange", "source") => value.is_null() || short_text(value, 256),
         ("link", "href") => safe_link(value),
         ("fontFamily", "family") => short_text(value, 128) && value.as_str()
@@ -153,7 +167,11 @@ fn nodes(value: &Value, allowed: &[&str], depth: usize, count: &mut usize) -> bo
         None => matches!(kind, "paragraph" | "horizontal_rule" | "page_break" | "hard_break" | "image"),
         Some(content) => content.as_array().is_some_and(|items| !children.is_empty()
             && (kind == "paragraph" || !items.is_empty())
-            && items.iter().all(|node| nodes(node, children, depth + 1, count))),
+            && items.iter().enumerate().all(|(i,node)| {
+                nodes(node, children, depth + 1, count) &&
+                    (node["attrs"]["breakChange"].is_null() ||
+                        (kind=="doc" && items.get(i+1).is_some_and(|next| next["type"]=="paragraph")))
+            })),
     }
 }
 
@@ -164,12 +182,17 @@ pub(super) fn document(value: &Value) -> bool {
 // Review authorship is bound to the verified request actor. A collaborator may
 // shorten, decide or reformat an existing change without claiming its authorship.
 pub(super) fn review_transition(before: Option<&Value>, after: &Value, actor: uuid::Uuid) -> bool {
-    fn collect<'a>(node: &'a Value, found: &mut HashMap<&'a str, (&'a Value, String)>) -> bool {
+    fn collect<'a>(node: &'a Value, found: &mut HashMap<&'a str, (&'a Value, String, bool)>) -> bool {
+        let boundary=&node["attrs"]["breakChange"];
+        if !boundary.is_null() {
+            let Some(id)=boundary["id"].as_str() else {return false;};
+            if found.insert(id,(boundary,String::new(),true)).is_some() {return false;}
+        }
         if let Some(mark) = node["marks"].as_array().and_then(|marks| marks.iter().find(|mark| mark["type"] == "reviewChange")) {
             let attrs = &mark["attrs"];
             let Some(id) = attrs["id"].as_str() else { return false; };
-            let entry = found.entry(id).or_insert_with(|| (attrs, String::new()));
-            if entry.0 != attrs { return false; }
+            let entry = found.entry(id).or_insert_with(|| (attrs, String::new(), false));
+            if entry.0 != attrs || entry.2 { return false; }
             entry.1.push_str(node["text"].as_str().unwrap_or_default());
         }
         node["content"].as_array().is_none_or(|content| content.iter().all(|child| collect(child, found)))
@@ -179,12 +202,15 @@ pub(super) fn review_transition(before: Option<&Value>, after: &Value, actor: uu
     if !before.is_none_or(|node| collect(node, &mut previous)) || !collect(after, &mut next) {
         return false;
     }
-    next.into_iter().all(|(id, (attributes, text))| {
+    next.into_iter().all(|(id, (attributes, text, structural))| {
         let owned = attributes["actor"].as_str().and_then(|value| uuid::Uuid::parse_str(value).ok()) == Some(actor);
         match previous.get(id) {
-            Some((old, previous_text)) => {
+            Some((old, previous_text, was_structural)) => {
                 let mut original = previous_text.chars();
-                *old == attributes && (owned || text.chars().all(|character| original.any(|prior| prior == character)))
+                // Older versions omitted the optional previous-format snapshot.
+                let same = *old == attributes || (old["before"].is_null() && attributes["before"].is_null()
+                    && ["actor","kind","time","id","source"].iter().all(|key| old[key]==attributes[key]));
+                same && structural == *was_structural && (owned || text.chars().all(|character| original.any(|prior| prior == character)))
             },
             None => owned && (before.is_none() || attributes["source"].is_null()),
         }

@@ -7,13 +7,13 @@ import { notSupported } from './common';
 
 const importedActor = '00000000-0000-0000-0000-000000000000';
 
-export function sourceChange(kind: ChangeKind, author = '', date = '') {
+export function sourceChange(kind: ChangeKind, author = '', date = '', before: unknown[]|null=null) {
   const parsed = date ? Date.parse(date) : 0;
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > 253_402_300_799_999) return notSupported('an invalid tracked-change date');
   const source = author.trim();
   if (new TextEncoder().encode(source).length > 256 || /[\u0000-\u001f\u007f]/.test(source))
     return notSupported('an invalid tracked-change author');
-  return schema.marks.reviewChange.create({ id: newId('s'), actor: importedActor, kind, time: parsed, source: source || null });
+  return schema.marks.reviewChange.create({ id: newId('s'), actor: importedActor, kind, time: parsed, before, source: source || null });
 }
 
 export function attributeImportedReview(content: DocContentJSON, actor: string) {
@@ -21,6 +21,12 @@ export function attributeImportedReview(content: DocContentJSON, actor: string) 
   const transform = new Transform(doc);
   const ids = new Map<string,string>();
   doc.descendants((node, position) => {
+    if (node.type===schema.nodes.paragraph && node.attrs.breakChange) {
+      const change=node.attrs.breakChange;
+      transform.setNodeMarkup(position,undefined,{...node.attrs,breakChange:{
+        ...change,id:newId('s'),actor,source:change.source??'Imported reviewer',
+      }});
+    }
     const mark = node.marks.find(mark => mark.type === schema.marks.reviewChange);
     if (!mark || !node.isText) return;
     let id = ids.get(mark.attrs.id);

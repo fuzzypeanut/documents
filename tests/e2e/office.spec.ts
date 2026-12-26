@@ -120,7 +120,7 @@ for(const kind of ['docx','odt'] as const){
         headerFooter:{header:{center:'Image report'},footer:{right:'Page {page} of {pages}'}}},
       content:[
         {type:'paragraph',content:[{type:'image',attrs:{src:image,alt:'Color swatch',width:120,height:60,wrap:'inline'}}]},
-        ...['left','right'].map(wrap=>({type:'paragraph',content:[{type:'image',attrs:{src:image,alt:'Wrapped '+wrap,width:100,height:50,wrap}},
+        ...['left','right','block'].map(wrap=>({type:'paragraph',content:[{type:'image',attrs:{src:image,alt:'Wrapped '+wrap,width:100,height:50,wrap}},
           {type:'text',text:'Text next to the illustration.',marks:[{type:'fontFamily',attrs:{family:'Liberation Serif'}}]}]})),
         {type:'ordered_list',attrs:{order:3},content:[{type:'list_item',content:[{type:'paragraph',content:[{type:'text',text:'Read the report',marks:[{type:'link',attrs:{href:'https://example.org/report'}},{type:'bold'}]}]}]}]},
       ],
@@ -137,6 +137,7 @@ for(const kind of ['docx','odt'] as const){
     expect(actual.attrs.headerFooter).toMatchObject(data.content.attrs.headerFooter);
     expect(actual.content[1].content[0].attrs.wrap).toBe('left');
     expect(actual.content[2].content[0].attrs.wrap).toBe('right');
+    expect(actual.content[3].content[0].attrs).toMatchObject({wrap:'block',alt:'Wrapped block',width:100,height:50});
     expect(actual.content[1].content[1].marks).toContainEqual({type:'fontFamily',attrs:{family:'Liberation Serif'}});
     if(process.env.OFFICE_OUTPUT) await writeFile(join(process.env.OFFICE_OUTPUT,'layout.'+kind),buffer);
     expect(actual.content[0].content[0].attrs).toMatchObject({alt:'Color swatch',width:120,height:60});
@@ -295,6 +296,7 @@ for (const kind of ['docx','odt'] as const) {
     const rows=Array.from({length:64},(_,i)=>({type:'table_row',content:[
       ...(i%2===0?[cell('Group '+(i/2+1),2)]:[]),cell('Line '+(i+1)),
     ]}));
+    rows.unshift({type:'table_row',content:['Group','Line'].map(title=>({...cell(title),type:'table_header'}))});
     const content={type:'doc',content:[{type:'table',content:rows}]};
     const bundle={format:'fuzzypeanut-document',formatVersion:1,title:'Table',content,comments:[]};
     await page.locator('#fp-import-input').setInputFiles({name:'table.fpdoc',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(bundle))});
@@ -306,11 +308,65 @@ for (const kind of ['docx','odt'] as const) {
     await page.locator('#fp-import-input').setInputFiles({name:'merged.'+kind,mimeType:'application/octet-stream',buffer:bytes});
     await expect(page.locator('#fp-title-input')).toHaveValue('merged');
     const table=(await docJSON(page)).content[0];
-    expect(table.content).toHaveLength(64);
-    expect(table.content[0].content[0].attrs.rowspan).toBe(2);
+    expect(table.content).toHaveLength(65);
+    expect(table.content[1].content[0].attrs.rowspan).toBe(2);
     await expect(page.locator('.fp-table-page-spacer').first()).toBeAttached();
     for (const spacer of await page.locator('.fp-table-page-spacer').all()) {
-      expect(await spacer.evaluate(row=>row.nextElementSibling?.querySelector('td')?.rowSpan)).toBe(2);
+      expect(await spacer.evaluate(row=>row.nextElementSibling?.classList.contains('fp-table-continued'))).toBe(true);
+      expect(await spacer.evaluate(row=>row.nextElementSibling?.nextElementSibling?.querySelector('td')?.rowSpan)).toBe(2);
+    }
+  });
+}
+
+for(const kind of ['docx','odt'] as const) {
+  test(kind+' round trips reversible character formatting and paragraph boundaries',async({page})=>{
+    await blank(page);
+    page.on('dialog',dialog=>dialog.accept());
+    const change=(id:string,kind:string)=>({id:'s'+id.repeat(16),kind,actor:'editor',time:1733000000000,source:'Reviewer'});
+    const marks=[{type:'bold'},{type:'reviewChange',attrs:{...change('a','formatting'),before:[{type:'italic'}]}}];
+    const content={type:'doc',content:[
+      {type:'paragraph',attrs:{breakChange:change('b','insertion')},content:[{type:'text',text:'One',marks}]},
+      {type:'paragraph',attrs:{breakChange:change('c','deletion')},content:[{type:'text',text:'Two'}]},
+      {type:'paragraph',content:[{type:'text',text:'Three'}]},
+    ]};
+    const bundle={format:'fuzzypeanut-document',formatVersion:1,title:'Changes',content,comments:[]};
+    await page.locator('#fp-import-input').setInputFiles({name:'changes.fpdoc',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(bundle))});
+    await expect(page.locator('#fp-title-input')).toHaveValue('Changes');
+    const download=page.waitForEvent('download');
+    await menu(page,'File','Download',kind==='docx'?'Word document (.docx)':'OpenDocument text (.odt)');
+    const bytes=await readFile((await (await download).path())!);
+    if(process.env.OFFICE_OUTPUT) await writeFile(join(process.env.OFFICE_OUTPUT,'changes.'+kind),bytes);
+    for (const accept of [true,false]) {
+      await page.locator('#fp-import-input').setInputFiles({name:'changes-'+accept+'.'+kind,mimeType:'application/octet-stream',buffer:bytes});
+      await expect(page.locator('#fp-title-input')).toHaveValue('changes-'+accept);
+      const reopened=await docJSON(page);
+      expect(reopened.content[0].attrs.breakChange.kind).toBe('insertion');
+      expect(reopened.content[1].attrs.breakChange.kind).toBe('deletion');
+      await page.evaluate(value=>(window as any).fpDocs.resolveChange(value),accept);
+      const actual=await docJSON(page);
+      expect(actual.content).toHaveLength(2);
+      expect(actual.content.map((p:any)=>p.content.map((t:any)=>t.text).join(''))).toEqual(accept?['One','TwoThree']:['OneTwo','Three']);
+      expect(actual.content[0].content[0].marks).toContainEqual({type:accept?'bold':'italic'});
+    }
+  });
+}
+
+for(const operation of ['ins','del','format']) {
+  test('Writer ODT imports '+operation+' with valid review actions',async({page})=>{
+    await blank(page);
+    page.on('dialog',dialog=>dialog.accept());
+    await page.locator('#fp-import-input').setInputFiles(join('tests','fixtures','office','writer-'+operation+'.odt'));
+    await expect(page.locator('#fp-title-input')).toHaveValue('writer-'+operation);
+    const doc=await docJSON(page);
+    if(operation==='format'){
+      await expect(page.getByText(/Original formatting unavailable/)).toBeVisible();
+      await expect(page.getByRole('button',{name:'Reject',exact:true})).toBeDisabled();
+      await page.evaluate(()=>(window as any).fpDocs.resolveChange(true));
+      expect((await docJSON(page)).content[0].content[0].marks).toContainEqual({type:'bold'});
+    } else {
+      expect(doc.content[0].attrs.breakChange.kind).toBe(operation==='ins'?'insertion':'deletion');
+      await page.evaluate(value=>(window as any).fpDocs.resolveChange(value),operation==='del');
+      expect((await docJSON(page)).content[0].content[0].text).toBe('FirstSecond');
     }
   });
 }

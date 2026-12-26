@@ -78,6 +78,7 @@ export function paragraphCss(attrs: Attrs): string {
 }
 
 const paragraphAttrSpec = {
+  breakChange: { default: null },
   style: { default: 'normal' },
   align: { default: null },
   indent: { default: 0 },
@@ -118,6 +119,7 @@ const nodes: Record<string, NodeSpec> = {
       const attrs: Record<string, string> = {};
       const css = paragraphCss(node.attrs);
       if (css) attrs.style = css;
+      if (node.attrs.breakChange) attrs['data-break-change'] = node.attrs.breakChange.kind;
       if (node.attrs.style === 'title' || node.attrs.style === 'subtitle') attrs.class = `fp-${node.attrs.style}`;
       return [def.tag, attrs, 0];
     },
@@ -350,10 +352,11 @@ const marks: Record<string, MarkSpec> = {
       id: { validate: 'string' }, actor: { validate: 'string' },
       time: { validate: 'number' }, kind: { validate: 'string' },
       source: { default: null, validate: 'string|null' },
+      before: { default: null },
     },
     inclusive: false,
     toDOM: mark => ['span', {
-      class: mark.attrs.kind === 'deletion' ? 'fp-review-deletion' : 'fp-review-insertion',
+      class: mark.attrs.kind === 'formatting' ? 'fp-review-formatting' : mark.attrs.kind === 'deletion' ? 'fp-review-deletion' : 'fp-review-insertion',
       'data-review-change': mark.attrs.id,
     }, 0],
   },

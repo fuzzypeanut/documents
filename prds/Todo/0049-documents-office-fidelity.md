@@ -20,16 +20,17 @@ Each needs real document fixtures, explicit warnings or refusal for unsupported 
 | Area | Verified | Qualification boundary |
 | --- | --- | --- |
 | Sections | Insert a next-page boundary, change that section and undo the change. Both formats reopen with independent paper dimensions and margins. Writer rendered Letter portrait followed by A4 landscape at 612 × 792 and 842 × 595 points, rounded. | Continuous breaks, custom page sizes, columns and independent section headers are outside the tested subset. |
-| Pagination | Chromium reopened a 64-row table with vertical merges in each format and placed spacers only between groups. Writer rendered both on two pages. | A row group taller than one page and repeated screen headers remain open. |
-| Images | Inline and left and right paragraph-wrapped PNGs retain size, label and wrapping in each format. Writer opened both landscape reports. | Text distances are approximate. Unsupported fixed positioning and shape objects stop conversion. |
-| Review | A single pending text edit spanning plain and bold runs stays one decision in both formats. Existing insertion, deletion and refusal cases pass. | Tracked formatting revisions, structural changes, moves and disjoint runs are refused. Full review interchange remains open. |
+| Pagination | Chromium reopened a header plus 64 rows with vertical merges in each format. Continued pages repeat the header without changing the saved row count. Writer rendered both on two pages and retained header markers in both conversions. | Row groups taller than the page remain open. |
+| Images | Inline, centered block and left and right paragraph-wrapped PNGs retain size, label and wrapping in each format. Writer opened both landscape reports. | Text distances are approximate. Unsupported fixed positioning and shape objects stop conversion. |
+| Review | A single pending text edit spanning plain and bold runs stays one decision in both formats. Chromium accepts and rejects character formatting changes and paragraph splits and joins after a round trip. Writer kept all three markers in each direction. | Writer ODT can lack prior styles. Those changes allow acceptance only. Moves, row and property revisions and disjoint text runs remain unsupported. |
 | Comments | Chromium preserved replies, a resolved flag and a selected range in both formats. Imported replies are assigned to the importer by the service. Writer preserved the reply relationship converting DOCX to ODT. | Writer 24.2.7.2 retained both texts but lost the relationship converting ODT to DOCX. The ODT download warns before exporting replies. Nested threads are unsupported. |
 | Fonts | DOCX document defaults and Latin theme names and OpenDocument face aliases resolve to family names. The image report retains Liberation Serif. | Font availability and metrics vary by client. The browser warns about substitution. Exact rendering and embedded fonts are unqualified. |
 
-The Docker builds passed the type checker, 51 frontend unit tests and all
-44 Chromium tests. The backend fixture ran with PostgreSQL and Authorization,
+The Docker builds passed the type checker, 53 frontend unit tests, 2 Rust tests and all
+49 Chromium tests. The backend fixture ran with PostgreSQL and Authorization,
 including a resolved imported thread, duplicate and forged reply metadata
-refusals, section metadata validation and restart. A temporary key and fixture
+refusals, section metadata validation, paragraph revision bounds, reviewer
+identity, prior style validation and restart. A temporary key and fixture
 digest verified the signed manifest and Chromium mounted the native bundle.
 These checks do not qualify a Registry installation or Microsoft Word.
 
@@ -45,4 +46,11 @@ inside the Playwright build container to regenerate the samples. The
 [Writer verifier](../../tests/fixtures/office/verify-writer.py) runs against
 the retained samples with Python 3 and LibreOffice Writer 24.2.7.2 in an
 isolated container. It checks page counts, page dimensions and the converted
-reply text. It reports the independently observed thread limitation.
+reply text, revision types and table headers. It reports the independently observed thread limitation.
+
+The three `writer-*.odt` review samples came from Writer converting small
+synthetic DOCX paragraphs with inserted or deleted paragraph marks or a
+run formatting change. The tests exercise imported decisions and verify
+that a missing prior style disables rejection. Documents stores the prior
+style as an extension reference alongside the ODF formatting change.
+Other software may discard this reference when re-saving the document.

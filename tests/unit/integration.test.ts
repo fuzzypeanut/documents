@@ -188,3 +188,29 @@ describe('untrusted document boundaries', () => {
     await expect(nativeFormat.import!(new Blob([JSON.stringify(bundle)]), 'draft.fpdoc')).rejects.toThrow('Unsupported image source');
   });
 });
+
+describe('formatting and structural decisions',()=>{
+  const start=()=>EditorState.create({doc:schema.node('doc',null,
+    [schema.node('paragraph',null,[schema.text('abcd',[schema.marks.italic.create()])])])});
+  it('restores the prior formatting or retains the new marks without deleting text',()=>{
+    const state=start();
+    const edit=state.tr.removeMark(1,3,schema.marks.italic).addMark(1,3,schema.marks.bold.create());
+    const pending=state.apply(reviewTransaction(state,edit,'suggesting','actor')!);
+    expect(pendingChanges(pending.doc)).toHaveLength(1);
+    expect(pending.apply(decideChanges(pending,false)!).doc.eq(state.doc)).toBe(true);
+    const accepted=pending.apply(decideChanges(pending,true)!);
+    expect(accepted.doc.textContent).toBe('abcd');
+    expect(accepted.doc.firstChild!.firstChild!.marks.map(m=>m.type.name)).toEqual(['bold']);
+  });
+  it('accepts and rejects both paragraph splits and joins',()=>{
+    const state=start();
+    const split=state.apply(reviewTransaction(state,state.tr.split(3),'suggesting','actor')!);
+    expect(pendingChanges(split.doc)[0].ranges[0].boundary).toBe(true);
+    expect(split.apply(decideChanges(split,false)!).doc.eq(state.doc)).toBe(true);
+    const accepted=split.apply(decideChanges(split,true)!);
+    expect(accepted.doc.childCount).toBe(2);
+    const joined=accepted.apply(reviewTransaction(accepted,accepted.tr.join(4),'suggesting','actor')!);
+    expect(joined.apply(decideChanges(joined,true)!).doc.eq(state.doc)).toBe(true);
+    expect(joined.apply(decideChanges(joined,false)!).doc.eq(accepted.doc)).toBe(true);
+  });
+});
