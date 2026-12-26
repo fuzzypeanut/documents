@@ -52,11 +52,97 @@ manifest = {
     "platform": ">=1.0.0 <2.0.0", "sdks": {"rust": ">=0.1.0 <0.2.0", "typescript": ">=0.1.0 <0.2.0"},
     "dependencies": [], "capabilities": {"provided": [{"id":plugin+".resources","version":"1.0.0","route":"personal",
         "contract":{"path":"/office-resources.openapi.json","digest":stage(Path(__file__).with_name("office-resources.openapi.json"))}}], "consumed": []},
+    "settings": [
+        {
+            "id": "org.fuzzypeanut.documents.page-setup",
+            "title": "Page setup",
+            "description": "New documents only. Enter paper size, orientation, four margins in points (top, right, bottom, left) and color. Example: letter portrait 72 72 72 72 #ffffff.",
+            "levels": [
+                "server",
+                "organization",
+                "personal"
+            ],
+            "type": "text",
+            "rule": "override"
+        },
+        {
+            "id": "org.fuzzypeanut.documents.library-layout",
+            "title": "Library layout",
+            "description": "Library layout in Documents.",
+            "levels": [
+                "personal"
+            ],
+            "type": "choice",
+            "choices": [
+                "grid",
+                "list"
+            ]
+        },
+        {
+            "id": "org.fuzzypeanut.documents.theme",
+            "title": "Theme",
+            "description": "Theme in Documents.",
+            "levels": [
+                "personal"
+            ],
+            "type": "choice",
+            "choices": [
+                "system",
+                "light",
+                "dark"
+            ]
+        },
+        {
+            "id": "org.fuzzypeanut.documents.zoom",
+            "title": "Zoom",
+            "description": "Enter fit or a scale between 0.1 and 5. A scale of 1 is 100%.",
+            "levels": [
+                "personal"
+            ],
+            "type": "text"
+        },
+        {
+            "id": "org.fuzzypeanut.documents.show-ruler",
+            "title": "Show ruler",
+            "description": "Show ruler in Documents.",
+            "levels": [
+                "personal"
+            ],
+            "type": "boolean"
+        },
+        {
+            "id": "org.fuzzypeanut.documents.show-outline",
+            "title": "Show outline",
+            "description": "Show outline in Documents.",
+            "levels": [
+                "personal"
+            ],
+            "type": "boolean"
+        },
+        {
+            "id": "org.fuzzypeanut.documents.show-word-count",
+            "title": "Show word count",
+            "description": "Show word count in Documents.",
+            "levels": [
+                "personal"
+            ],
+            "type": "boolean"
+        },
+        {
+            "id": "org.fuzzypeanut.documents.spellcheck",
+            "title": "Spellcheck",
+            "description": "Spellcheck in Documents.",
+            "levels": [
+                "personal"
+            ],
+            "type": "boolean"
+        }
+    ],
     "permissions": {"definitions": [{"id":action,"description":"Manage your own documents in this organization"}],
                     "requests": [{"id":action,"optional":False}]},
     "services": [{"id":"api","image":{"repository":repository,"digest":digest},"port":8080,
                   "health":{"liveness":health,"readiness":health},"resources":{"cpuMillis":250,"memoryMiB":384},
-                  "storage":{"database":True},"audit":True,"migration":{"targetRevision":"0006","mode":"expand"}}],
+                  "storage":{"database":True},"audit":True,"migration":{"targetRevision":"0007","mode":"expand"}}],
     "registrations": {"navigation":{"version":"1.0.0","parent":"org.fuzzypeanut.files"},
                       "routes":[{"id":"personal","prefix":"/api/v1/plugins/" + plugin,"service":"api",
                                  "methods":["GET","POST","PUT","DELETE"],"permission":action,
