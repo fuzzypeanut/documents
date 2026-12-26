@@ -202,6 +202,21 @@ describe('formatting and structural decisions',()=>{
     expect(accepted.doc.textContent).toBe('abcd');
     expect(accepted.doc.firstChild!.firstChild!.marks.map(m=>m.type.name)).toEqual(['bold']);
   });
+  it('tracks a row insertion with its text and preserves one ordinary row',()=>{
+    const row=schema.node('table_row',null,[schema.node('table_cell',null,[schema.node('paragraph')])]);
+    const state=EditorState.create({doc:schema.node('doc',null,[schema.node('table',null,[row])])});
+    const proposed=state.apply(reviewTransaction(state,state.tr.insert(1,row),'suggesting','actor')!);
+    const typed=proposed.apply(reviewTransaction(proposed,proposed.tr.insertText('Row',4),'suggesting','actor')!);
+    expect(pendingChanges(typed.doc)).toHaveLength(1);
+    expect(typed.apply(decideChanges(typed,false)!).doc.eq(state.doc)).toBe(true);
+    const accepted=typed.apply(decideChanges(typed,true)!);
+    expect(accepted.doc.textContent).toBe('Row');
+    const remove=accepted.tr.delete(1,1+accepted.doc.firstChild!.firstChild!.nodeSize);
+    const deletion=accepted.apply(reviewTransaction(accepted,remove,'suggesting','actor')!);
+    expect(deletion.apply(decideChanges(deletion,true)!).doc.eq(state.doc)).toBe(true);
+    expect(deletion.apply(decideChanges(deletion,false)!).doc.eq(accepted.doc)).toBe(true);
+    expect(reviewTransaction(state,state.tr.delete(1,1+row.nodeSize),'suggesting','actor')).toBeNull();
+  });
   it('accepts and rejects both paragraph splits and joins',()=>{
     const state=start();
     const split=state.apply(reviewTransaction(state,state.tr.split(3),'suggesting','actor')!);

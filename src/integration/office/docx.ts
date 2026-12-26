@@ -41,6 +41,8 @@ async function readDocx(file:Blob,filename:string) {
   }
   const changes=[...descendants(root,'ins'),...descendants(root,'del')];
   for (const change of changes) {
+    if (change.parentElement?.localName==='trPr' && change.parentElement.parentElement?.localName==='tr' &&
+        change.parentElement.parentElement.parentElement?.localName==='tbl' && !children(change).length) continue;
     if (change.parentElement?.localName==='rPr' && change.parentElement.parentElement?.localName==='pPr' &&
         change.parentElement.parentElement.parentElement?.nextElementSibling?.localName==='p' && !children(change).length) continue;
     const expected=change.localName==='ins'?'t':'delText';
@@ -325,8 +327,15 @@ async function readDocx(file:Blob,filename:string) {
       } else if (element.localName==='tbl') {
         flush();
         const rows:PMNode[][]=[];
+        const revisions:(Mark|null)[]=[];
         const merges=new Map<number,{row:number;index:number}>();
         for (const row of children(element,'tr')) {
+          const props=children(row,'trPr');
+          const revisionsHere=props.flatMap(pr=>children(pr).filter(el=>['ins','del'].includes(el.localName)));
+          if (revisionsHere.length>1) return notSupported('conflicting table row changes');
+          const change=revisionsHere[0];
+          revisions.push(change?sourceChange(change.localName==='ins'?'insertion':'deletion',
+            attribute(change,'author'),attribute(change,'date')):null);
           const continued=new Set<number>();
           let col=0;
           const cells:PMNode[]=[];
@@ -363,7 +372,9 @@ async function readDocx(file:Blob,filename:string) {
           rows.push(cells);
         }
         if (!rows.length) return notSupported('an empty Word table');
-        const table=schema.node('table',null,rows.map(row=>schema.node('table_row',null,row)));
+        if (revisions.some(Boolean) && (revisions.every(Boolean) || rows.some(row=>row.some(cell=>cell.attrs.rowspan>1))))
+          return notSupported('tracked table rows with no unchanged row or with vertical merges');
+        const table=schema.node('table',null,rows.map((row,index)=>schema.node('table_row',{rowChange:revisions[index]?.attrs??null},row)));
         grid(table);
         output.push(table);
         warnings.add('Word table widths and pagination may be adjusted to the editor layout.');
@@ -536,8 +547,17 @@ async function writeDocx({doc,comments}:ExportInput) {
     }
     if (node.type.name==='table') {
       const {width,rows}=grid(node);
-      return '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid>'+'<w:gridCol/>'.repeat(width)+'</w:tblGrid>'+rows.map(row=>
-        '<w:tr>'+(row[0].cell.type.name==='table_header'?'<w:trPr><w:tblHeader/></w:trPr>':'')+row.map(({cell,continuation})=>{
+      function rowProperties(index:number) {
+        const row=node.child(index);
+        const mark=row.attrs.rowChange;
+        const header=row.firstChild?.type.name==='table_header'?'<w:tblHeader/>':'';
+        if (!header && !mark) return '';
+        const tag=mark?.kind==='insertion'?'ins':'del';
+        const change=mark?'<w:'+tag+' '+identity(schema.marks.reviewChange.create(mark))+'/>':'';
+        return '<w:trPr>'+header+change+'</w:trPr>';
+      }
+      return '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid>'+'<w:gridCol/>'.repeat(width)+'</w:tblGrid>'+rows.map((row,index)=>
+        '<w:tr>'+rowProperties(index)+row.map(({cell,continuation})=>{
           const merge=continuation?'<w:vMerge/>':cell.attrs.rowspan>1?'<w:vMerge w:val="restart"/>':'';
           const span=cell.attrs.colspan>1?`<w:gridSpan w:val="${cell.attrs.colspan}"/>`:'';
           const fill=cell.attrs.background?`<w:shd w:val="clear" w:fill="${color(cell.attrs.background)}"/>`:'';

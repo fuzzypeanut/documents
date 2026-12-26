@@ -83,7 +83,7 @@ fn attributes(kind: &str, value: &Value) -> bool {
         ("doc", "page") => page(value),
         ("page_break", "section") => value.is_null() || page(value),
         ("doc", "headerFooter") => header_footer(value),
-        ("paragraph","breakChange") => value.is_null() || (
+        ("paragraph","breakChange") | ("table_row","rowChange") => value.is_null() || (
             choice(&value["kind"], &["insertion","deletion"]) && value["before"].is_null()
             && ["actor","id","time"].iter().all(|key| !value[key].is_null())
             && attributes("reviewChange",value)),
@@ -167,6 +167,10 @@ fn nodes(value: &Value, allowed: &[&str], depth: usize, count: &mut usize) -> bo
         None => matches!(kind, "paragraph" | "horizontal_rule" | "page_break" | "hard_break" | "image"),
         Some(content) => content.as_array().is_some_and(|items| !children.is_empty()
             && (kind == "paragraph" || !items.is_empty())
+            && (kind != "table" || !items.iter().any(|row| !row["attrs"]["rowChange"].is_null()) ||
+                (items.iter().any(|row| row["attrs"]["rowChange"].is_null()) &&
+                    items.iter().all(|row| row["content"].as_array().is_some_and(|cells|
+                        cells.iter().all(|cell| cell["attrs"]["rowspan"].is_null() || cell["attrs"]["rowspan"]==1)))))
             && items.iter().enumerate().all(|(i,node)| {
                 nodes(node, children, depth + 1, count) &&
                     (node["attrs"]["breakChange"].is_null() ||
@@ -182,17 +186,26 @@ pub(super) fn document(value: &Value) -> bool {
 // Review authorship is bound to the verified request actor. A collaborator may
 // shorten, decide or reformat an existing change without claiming its authorship.
 pub(super) fn review_transition(before: Option<&Value>, after: &Value, actor: uuid::Uuid) -> bool {
-    fn collect<'a>(node: &'a Value, found: &mut HashMap<&'a str, (&'a Value, String, bool)>) -> bool {
-        let boundary=&node["attrs"]["breakChange"];
+    fn row_text(node: &Value, text: &mut String) {
+        if let Some(value) = node["text"].as_str() { text.push_str(value); }
+        if let Some(children) = node["content"].as_array() {
+            for child in children { row_text(child, text); }
+        }
+    }
+    fn collect<'a>(node: &'a Value, found: &mut HashMap<&'a str, (&'a Value, String, &'static str)>) -> bool {
+        let property=if node["type"]=="table_row" {"rowChange"} else {"breakChange"};
+        let boundary=&node["attrs"][property];
         if !boundary.is_null() {
             let Some(id)=boundary["id"].as_str() else {return false;};
-            if found.insert(id,(boundary,String::new(),true)).is_some() {return false;}
+            let mut text=String::new();
+            if property=="rowChange" {row_text(node,&mut text);}
+            if found.insert(id,(boundary,text,property)).is_some() {return false;}
         }
         if let Some(mark) = node["marks"].as_array().and_then(|marks| marks.iter().find(|mark| mark["type"] == "reviewChange")) {
             let attrs = &mark["attrs"];
             let Some(id) = attrs["id"].as_str() else { return false; };
-            let entry = found.entry(id).or_insert_with(|| (attrs, String::new(), false));
-            if entry.0 != attrs || entry.2 { return false; }
+            let entry = found.entry(id).or_insert_with(|| (attrs, String::new(), "text"));
+            if entry.0 != attrs || entry.2 != "text" { return false; }
             entry.1.push_str(node["text"].as_str().unwrap_or_default());
         }
         node["content"].as_array().is_none_or(|content| content.iter().all(|child| collect(child, found)))

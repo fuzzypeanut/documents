@@ -370,3 +370,35 @@ for(const operation of ['ins','del','format']) {
     }
   });
 }
+
+test('Word preserves pending table row insertions and deletions as editable decisions',async({page})=>{
+  await blank(page);
+  page.on('dialog',dialog=>dialog.accept());
+  const dialogs:string[]=[];
+  page.on('dialog',dialog=>{dialogs.push(dialog.message());});
+  const rows=['Kept','Inserted','Deleted'].map((text,index)=>({
+    type:'table_row',
+    attrs:{rowChange:index?{id:'s'+String(index).repeat(16),actor:'reviewer',kind:index===1?'insertion':'deletion',time:1733000000000}:null},
+    content:[{type:'table_cell',content:[{type:'paragraph',content:[{type:'text',text}]}]}],
+  }));
+  const content={type:'doc',content:[{type:'table',content:rows}]};
+  const bundle={format:'fuzzypeanut-document',formatVersion:1,title:'Rows',content,comments:[]};
+  const picker=page.locator('#fp-import-input');
+  await picker.setInputFiles({name:'rows.fpdoc',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(bundle))});
+  await expect(page.locator('#fp-title-input')).toHaveValue('Rows');
+  await menu(page,'File','Download','OpenDocument text (.odt)');
+  await expect(page.getByText(/tracked table rows in OpenDocument/)).toBeVisible();
+  const download=page.waitForEvent('download');
+  await menu(page,'File','Download','Word document (.docx)');
+  const buffer=await readFile((await (await download).path())!);
+  expect(dialogs.some(text=>text.includes('discard pending table row decisions'))).toBe(true);
+  if(process.env.OFFICE_OUTPUT) await writeFile(join(process.env.OFFICE_OUTPUT,'rows.docx'),buffer);
+  for(const accept of [true,false]){
+    await picker.setInputFiles({name:'rows-'+accept+'.docx',mimeType:'application/octet-stream',buffer});
+    await expect(page.locator('#fp-title-input')).toHaveValue('rows-'+accept);
+    await expect(page.locator('.fp-review-row-insertion')).toHaveText('Inserted');
+    await expect(page.locator('.fp-review-row-deletion')).toHaveText('Deleted');
+    await page.evaluate(value=>(window as any).fpDocs.resolveChange(value),accept);
+    await expect(page.locator('.fp-editor tr')).toHaveText(['Kept',accept?'Inserted':'Deleted']);
+  }
+});

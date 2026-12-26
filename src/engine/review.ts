@@ -6,11 +6,16 @@ import { schema } from '../model/schema';
 
 export type ChangeKind = 'insertion' | 'deletion' | 'formatting';
 export type Change = { id: string; actor: string; time: number; kind: ChangeKind; source?: string | null; before?: unknown[] | null };
-type Range = { from: number; to: number; mark: Mark; boundary?: boolean };
+type Range = { from: number; to: number; mark: Mark; boundary?: boolean; row?:number };
 
 export function pendingChanges(doc: PMNode) {
   const changes = new Map<string, { change: Change; ranges: Range[] }>();
   doc.descendants((node, pos) => {
+    if (node.type === schema.nodes.table_row && node.attrs.rowChange) {
+      const change=node.attrs.rowChange as Change;
+      const from=TextSelection.near(doc.resolve(pos+1)).from;
+      changes.set(change.id,{change,ranges:[{from,to:from,mark:schema.marks.reviewChange.create(change),row:pos}]});
+    }
     if (node.type === schema.nodes.paragraph && node.attrs.breakChange) {
       const change = node.attrs.breakChange as Change;
       const end = pos + node.nodeSize - 1;
@@ -30,7 +35,7 @@ export function pendingChanges(doc: PMNode) {
 const tracked = (node: PMNode) => node.marks.find(mark => mark.type === schema.marks.reviewChange);
 const reviewMeta = 'documents-review';
 export const allowReviewDecision = (tr: Transaction) => tr.setMeta(reviewMeta, true);
-export const unsupportedSuggestion = 'Suggesting supports text, paragraph breaks and character formatting. Resolve any overlapping suggestions before editing.';
+export const unsupportedSuggestion = 'Suggesting supports text, paragraph breaks, single unmerged table rows and character formatting. Resolve any overlapping suggestions before editing.';
 const formatting = new Set(['bold','italic','underline','strike','fontFamily','fontSize','color','highlight','superscript','subscript']);
 
 function suggestFormatting(state:EditorState, tr:Transaction, actor:string) {
@@ -69,7 +74,7 @@ export function reviewTransaction(state: EditorState, transaction: Transaction, 
       const current = transaction.steps[index];
       let blocked = false;
       if (current instanceof ReplaceStep) current.slice.content.descendants(node => {
-        if (tracked(node)) blocked = true;
+        if (tracked(node) || node.attrs.rowChange) blocked = true;
       });
       if(current instanceof AddMarkStep || current instanceof RemoveMarkStep) {
         transaction.docs[index].nodesBetween(current.from,current.to,node=>{
@@ -80,7 +85,7 @@ export function reviewTransaction(state: EditorState, transaction: Transaction, 
         if (from === to) return;
         transaction.docs[index].nodesBetween(from, to, (node,pos) => {
           if (node.attrs.breakChange && from<=pos+node.nodeSize-1 && to>=pos+node.nodeSize) blocked=true;
-          if (tracked(node)) blocked = true;
+          if (tracked(node) || node.attrs.rowChange) blocked = true;
         });
       });
       if (blocked) return null;
@@ -90,6 +95,32 @@ export function reviewTransaction(state: EditorState, transaction: Transaction, 
   if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) return suggestFormatting(state,transaction,actor);
   if (transaction.steps.length !== 1 || !(step instanceof ReplaceStep)) return null;
   const start=state.doc.resolve(step.from), end=state.doc.resolve(step.to);
+  if (start.sameParent(end) && start.parent.type===schema.nodes.table && !step.slice.openStart && !step.slice.openEnd) {
+    const table=start.parent;
+    const insertion=step.from===step.to && step.slice.content.childCount===1;
+    const row=insertion?step.slice.content.firstChild:start.nodeAfter;
+    if (row?.type!==schema.nodes.table_row || row.attrs.rowChange ||
+        (!insertion && (step.slice.size || step.to-step.from!==row.nodeSize))) return null;
+    if (!table.content.content.some((other,index)=>!other.attrs.rowChange && (insertion || index!==start.index()))) return null;
+    const unsupported=(candidate:PMNode)=>candidate.content.content.some(cell=>cell.attrs.rowspan!==1);
+    if (unsupported(row)||table.content.content.some(unsupported)) return null;
+    let nested=false;
+    row.descendants(child=>{if (tracked(child)||child.attrs.breakChange||child.attrs.rowChange) nested=true;});
+    if (nested) return null;
+    const tr=insertion?transaction:state.tr;
+    const rowChange={id:newId('s'),actor,time:Date.now(),kind:insertion?'insertion':'deletion',source:null,before:null};
+    tr.setNodeMarkup(step.from,undefined,{...row.attrs,rowChange});
+    return tr.setMeta(reviewMeta,true);
+  }
+  // Text entered inside one's own proposed row belongs to that row decision.
+  if (start.sameParent(end) && start.parent.type===schema.nodes.paragraph && start.depth>=3) {
+    const change=start.node(start.depth-2).attrs.rowChange;
+    if (change) {
+      if (change.actor!==actor || change.kind!=='insertion' || step.slice.openStart || step.slice.openEnd ||
+          step.slice.content.content.some(child=>!child.isText || tracked(child))) return null;
+      return transaction.setMeta(reviewMeta,true);
+    }
+  }
   if (start.depth===1 && end.depth===1 && start.parent.type===schema.nodes.paragraph &&
       end.parent.type===schema.nodes.paragraph && !start.parent.attrs.breakChange) {
     const split=step.from===step.to && step.slice.openStart===1 && step.slice.openEnd===1 &&
@@ -152,7 +183,13 @@ export function decideChanges(state: EditorState, accept: boolean, id?: string) 
   if (!ranges.length) return null;
   const tr = state.tr;
   for (const range of ranges) {
-    if (range.boundary) {
+    if (range.row!==undefined) {
+      const pos=tr.mapping.map(range.row);
+      const row=tr.doc.nodeAt(pos);
+      if (!row?.attrs.rowChange || tr.doc.resolve(pos).parent.childCount<2) return null;
+      if (accept === (range.kind==='deletion')) tr.delete(pos,pos+row.nodeSize);
+      else tr.setNodeMarkup(pos,undefined,{...row.attrs,rowChange:null});
+    } else if (range.boundary) {
       const position=tr.mapping.map(range.from);
       const resolved=tr.doc.resolve(position);
       if (resolved.parent.type!==schema.nodes.paragraph) return null;

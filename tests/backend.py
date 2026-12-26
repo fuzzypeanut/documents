@@ -231,12 +231,25 @@ def settings():
     assert request(id=created["id"])["content"] == review
     request("POST",fields={**payload,"content":dict(type="doc",content=[first])},expected=400)
     request("POST",fields={**payload,"content":dict(type="doc",content=[first,dict(type="horizontal_rule")])},expected=400)
+    row=dict(type="table_row",content=[dict(type="table_cell",content=[dict(type="paragraph")])])
+    pending={**row,"attrs":dict(rowChange=boundary)}
+    table=dict(type="doc",content=[dict(type="table",content=[pending,row])])
+    table_id=request("POST",fields={**payload,"content":table},expected=201)["id"]
+    request("PUT",path="sharing/"+table_id,fields={"recipient":other,"role":"editor"})
+    pending["content"][0]["content"][0]["content"]=[dict(type="text",text="Unauthorized attribution")]
+    request("PUT",table_id,{**payload,"content":table},1,who=other,expected=400)
+    pending["content"][0]["content"][0].pop("content")
+    request("PUT",path="sharing/"+table_id,fields={"recipient":other,"role":"revoked"})
+    table["content"][0]["content"].pop()
+    request("POST",fields={**payload,"content":table},expected=400)
+    table["content"][0]["content"].append(row)
     boundary["actor"] = other
+    request("POST",fields={**payload,"content":table},expected=400)
     request("POST",fields={**payload,"content":review},expected=400)
     boundary["actor"] = actor
     format_change["before"] = [dict(type="image")]
     request("POST",fields={**payload,"content":review},expected=400)
-    print("PASS formatting and paragraph revisions retain prior marks and reject forged authors or invalid prior styles")
+    print("PASS paragraph and row decisions and prior marks reject invalid styles and forged authors or text")
     existing = blank()
     assert request(id=existing)["content"] == payload["content"]
     org = change({page:dict(value="letter portrait 72 72 72 72 #ffffff")})

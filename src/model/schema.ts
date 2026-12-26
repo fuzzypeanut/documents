@@ -247,6 +247,12 @@ const nodes: Record<string, NodeSpec> = {
   }),
 };
 
+nodes.table_row = {
+  ...nodes.table_row,
+  attrs:{rowChange:{default:null}},
+  toDOM:node=>['tr',node.attrs.rowChange ? {class:'fp-review-row-'+node.attrs.rowChange.kind} : {},0],
+};
+
 const marks: Record<string, MarkSpec> = {
   link: {
     attrs: { href: { validate: 'string' }, title: { default: null } },

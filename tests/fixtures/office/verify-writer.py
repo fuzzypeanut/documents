@@ -12,7 +12,7 @@ with TemporaryDirectory() as directory:
         out = Path(directory) / extension
         out.mkdir()
         inputs = sorted(fixtures.glob("*." + extension))
-        assert len(inputs) == 6
+        assert len(inputs) == (7 if extension == "docx" else 6)
         for fmt in ("pdf", target):
             run(["libreoffice", "--headless", "--convert-to", fmt, "--outdir", out, *inputs], check=True)
         for file in inputs:
@@ -42,3 +42,15 @@ with TemporaryDirectory() as directory:
         with ZipFile(out / ("merged." + other)) as package:
             raw = package.read("word/document.xml" if other == "docx" else "content.xml")
             assert (b"tblHeader" if other == "docx" else b"table-header-rows") in raw
+
+    saved = Path(directory) / "resaved"
+    saved.mkdir()
+    run(["libreoffice", "--headless", "--convert-to", "docx:Office Open XML Text",
+         "--outdir", saved, fixtures / "rows.docx"], check=True)
+    with ZipFile(saved / "rows.docx") as package:
+        xml = fromstring(package.read("word/document.xml"))
+        assert ["".join(row.itertext()) for row in xml.findall(".//{*}tr")] == ["Kept","Inserted","Deleted"]
+        if not all(xml.findall(".//{*}trPr/{*}"+kind) for kind in ["ins","del"]):
+            print("LIMIT Writer discarded pending row markers on DOCX save")
+        else:
+            print("PASS Writer retained pending row markers on DOCX save")

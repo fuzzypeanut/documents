@@ -67,10 +67,10 @@ export function validateTree(value: unknown): void {
           if (node.type !== 'image' || !imageSourceAllowed(attr) || (bytes += attr.length) > MAX_IMPORT_BYTES) throw new Error('Unsupported image source.');
           continue;
         }
-        if (node.type==='paragraph' && key==='breakChange' && attr!==null) {
+        if (((node.type==='paragraph' && key==='breakChange') || (node.type==='table_row' && key==='rowChange')) && attr!==null) {
           const value=record(attr);
           if (!['insertion','deletion'].includes(String(value.kind)) || !value.id || !value.actor || value.time===undefined || value.before!=null)
-            throw new Error('Invalid paragraph revision.');
+            throw new Error('Invalid structural revision.');
           visit({type:'reviewChange',attrs:value},depth+1,true);
           continue;
         }
@@ -107,6 +107,11 @@ export function validateTree(value: unknown): void {
       if (node[field] === undefined) continue;
       const children = node[field];
       if (!Array.isArray(children) || children.length > 100_000) throw new Error('Invalid document structure.');
+      if (node.type==='table' && children.some(row=>row?.attrs?.rowChange)) {
+        if (!children.some(row=>!row?.attrs?.rowChange) ||
+            children.some(row=>row?.content?.some((cell:any)=>(cell?.attrs?.rowspan??1)!==1)))
+          throw new Error('Tracked table rows need one unchanged row and no vertical merges.');
+      }
       children.forEach((child,index)=>{
         visit(child,depth+1,field==='marks');
         if (child.attrs?.breakChange && (node.type!=='doc' || children[index+1]?.type!=='paragraph'))

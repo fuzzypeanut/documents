@@ -501,6 +501,7 @@ export const odtFormat:DocumentFormat={
           return '<text:list text:style-name="'+listStyles.get(key)+'">'+map(node,item=>'<text:list-item>'+map(item,block)+'</text:list-item>')+'</text:list>';
         }
         case 'table': {
+          if (node.content.content.some(row=>row.attrs.rowChange)) return notSupported('tracked table rows in OpenDocument. Decide the changes or download Word instead');
           const {width,rows}=grid(node);
           const covered='<table:covered-table-cell/>';
           const rendered=rows.map(row=>'<table:table-row>'+row.map(({cell,continuation})=>{

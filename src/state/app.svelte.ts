@@ -696,6 +696,10 @@ export class AppState {
 
   async exportAs(format: DocumentFormat) {
     if (!this.editor || !format.export) return;
+    if (format.id === 'docx' && this.reviewChanges.some(entry=>entry.ranges[0].row!==undefined) &&
+      !window.confirm('LibreOffice Writer may discard pending table row decisions when saving this Word document. Keep a FuzzyPeanut copy for review. Download DOCX anyway?')) return;
+    if (format.id === 'odt' && this.reviewChanges.some(entry=>entry.change.kind==='formatting') &&
+      !window.confirm('Other editors may discard prior formatting when saving this document. Keep a FuzzyPeanut copy to retain the option to reject changes. Download ODT anyway?')) return;
     if (format.id === 'odt' && this.comments.some(thread=>thread.replies.length) &&
       !window.confirm('Some Office clients flatten replies into separate comments when converting ODT to DOCX. Download ODT anyway?')) return;
     if (this.reviewChanges.length && !['fpdoc','docx','odt'].includes(format.id)) {

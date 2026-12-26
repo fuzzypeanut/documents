@@ -84,7 +84,7 @@
       {#each app.reviewChanges as { change, ranges } (change.id)}
         <div class="rev review-item">
           <button type="button" class="rev-main" onclick={() => app.selectChange(change.id)}>
-            <strong>{ranges[0].boundary ? 'Paragraph break ' : ''}{change.kind === 'formatting' ? 'Formatting' : change.kind === 'insertion' ? 'Insertion' : 'Deletion'}</strong>
+            <strong>{ranges[0].row!==undefined ? 'Table row ' : ranges[0].boundary ? 'Paragraph break ' : ''}{change.kind === 'formatting' ? 'Formatting' : change.kind === 'insertion' ? 'Insertion' : 'Deletion'}</strong>
             {#if change.kind==='formatting' && !change.before}<span>Original formatting unavailable. Only acceptance is possible.</span>{/if}
             <span title={change.actor}>{change.actor === app.services.user.id ? 'You' : 'Collaborator'} {change.time ? ' · ' + dateTime(change.time) : ''}</span>
             {#if change.source}<span>Source author: {change.source}</span>{/if}

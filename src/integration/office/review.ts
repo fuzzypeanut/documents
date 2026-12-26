@@ -21,9 +21,10 @@ export function attributeImportedReview(content: DocContentJSON, actor: string) 
   const transform = new Transform(doc);
   const ids = new Map<string,string>();
   doc.descendants((node, position) => {
-    if (node.type===schema.nodes.paragraph && node.attrs.breakChange) {
-      const change=node.attrs.breakChange;
-      transform.setNodeMarkup(position,undefined,{...node.attrs,breakChange:{
+    const field=node.type===schema.nodes.table_row?'rowChange':'breakChange';
+    const change=node.attrs[field];
+    if (change) {
+      transform.setNodeMarkup(position,undefined,{...node.attrs,[field]:{
         ...change,id:newId('s'),actor,source:change.source??'Imported reviewer',
       }});
     }
