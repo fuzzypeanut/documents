@@ -1,0 +1,35 @@
+"""Check the synthetic fidelity corpus in a disposable Writer container."""
+from pathlib import Path
+from subprocess import run
+from tempfile import TemporaryDirectory
+from xml.etree.ElementTree import fromstring
+from zipfile import ZipFile
+import re
+
+fixtures = Path(__file__).parent / "fidelity"
+with TemporaryDirectory() as directory:
+    for extension, target in [("odt", "docx:Office Open XML Text"), ("docx", "odt")]:
+        out = Path(directory) / extension
+        out.mkdir()
+        inputs = sorted(fixtures.glob("*." + extension))
+        assert len(inputs) == 5
+        for fmt in ("pdf", target):
+            run(["libreoffice", "--headless", "--convert-to", fmt, "--outdir", out, *inputs], check=True)
+        for file in inputs:
+            pdf = (out / file.with_suffix(".pdf").name).read_bytes()
+            sizes = re.findall(rb"/MediaBox\s*\[([^]]+)\]", pdf)
+            assert sizes
+            if file.stem == "sections":
+                assert len(sizes) == 2
+                assert [round(float(value)) for size in sizes for value in size.split()[2:]] == [612,792,842,595]
+            if file.stem == "merged":
+                assert len(sizes) >= 2
+            print("PASS", file.name, len(sizes), "rendered page(s)")
+        other = target.split(":")[0]
+        with ZipFile(out / ("threads." + other)) as package:
+            raw = package.read("word/comments.xml" if other == "docx" else "content.xml")
+            assert "Confirmed." in "".join(fromstring(raw).itertext())
+            if other == "odt":
+                assert b"parent-name" in raw
+            elif (b"paraIdParent" not in package.read("word/commentsExtended.xml")):
+                print("LIMIT Writer retained reply text but flattened the ODT thread in DOCX")

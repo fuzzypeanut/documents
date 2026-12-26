@@ -15,7 +15,7 @@ export function marker(node: PMNode) {
   return match ? { edge: match[1] as Edge, id: match[2] } : undefined;
 }
 
-export type OfficeNote = { body: string; author: string; date: string };
+export type OfficeNote = { body: string; author: string; date: string; parent?: string; resolved?: boolean };
 
 export function readNotes(doc: PMNode, notes: Map<string, OfficeNote>) {
   const ranges = new Map<string, { start?: number; end?: number }>();
@@ -30,23 +30,41 @@ export function readNotes(doc: PMNode, notes: Map<string, OfficeNote>) {
     ranges.set(point.id, range);
     removals.push(position);
   });
-  if (notes.size !== ranges.size || notes.size > 100) return notSupported('missing or excessive Office comment anchors');
+  if (notes.size > 100 || [...ranges.keys()].some(id => !notes.has(id))) return notSupported('missing or excessive Office comment anchors');
   for (const position of removals.reverse()) transform.delete(position, position + 1);
   const comments: CommentThread[] = [];
+  const roots = new Map<string, CommentThread>();
+  const bodyOf = (note: OfficeNote) => {
+    const label = [note.author, note.date].filter(Boolean).join(' · ');
+    const body = label ? '[' + label + ']\n' + note.body : note.body;
+    if (!note.body.trim() || new TextEncoder().encode(body).length > 8000) return notSupported('an empty or oversized comment');
+    return body;
+  };
   for (const [id, note] of notes) {
+    if (note.parent) continue;
     const range = ranges.get(id);
     if (!range || range.start === undefined || range.end === undefined) return notSupported('unanchored Office comments');
     const from = transform.mapping.map(range.start);
     const to = transform.mapping.map(range.end);
     const quote = transform.doc.textBetween(from, to, ' ').trim();
-    const label = [note.author, note.date].filter(Boolean).join(' · ');
-    const body = label ? '[' + label + ']\n' + note.body : note.body;
-    if (!quote || !note.body.trim() || from >= to ||
-      new TextEncoder().encode(body).length > 8000 || new TextEncoder().encode(quote).length > 800) {
-      return notSupported('an empty or oversized Office comment or anchor');
+    if (!quote || from >= to || new TextEncoder().encode(quote).length > 800) {
+      return notSupported('an empty or oversized Office comment anchor');
     }
-    comments.push({ id: newId('c'), quote, anchor: { from, to }, authorId: '', authorName: '',
-      body, createdAt: 0, resolved: false, replies: [] });
+    const thread: CommentThread = { id: newId('c'), quote, anchor: { from, to }, authorId: '', authorName: '',
+      body: bodyOf(note), createdAt: 0, resolved: !!note.resolved, replies: [] };
+    comments.push(thread);
+    roots.set(id, thread);
+  }
+  for (const [id, note] of notes) {
+    if (!note.parent) continue;
+    const parent = roots.get(note.parent);
+    if (!parent || parent.replies.length >= 40) return notSupported('nested, orphaned or excessive Office replies');
+    const range = ranges.get(id);
+    if (range && (range.start === undefined || range.end === undefined ||
+      transform.mapping.map(range.start) !== parent.anchor!.from || transform.mapping.map(range.end) !== parent.anchor!.to)) {
+      return notSupported('a reply with a different anchor');
+    }
+    parent.replies.push({id:newId('r'), authorId:'', authorName:'', createdAt:0, body:bodyOf(note)});
   }
   const content = docToJSON(transform.doc);
   docFromJSON(content);
@@ -54,8 +72,8 @@ export function readNotes(doc: PMNode, notes: Map<string, OfficeNote>) {
 }
 
 export function markNotes(doc: PMNode, comments: CommentThread[]) {
-  if (comments.length > 100 || comments.some(comment => comment.resolved || comment.replies.length)) {
-    return notSupported('resolved comments or threaded replies that cannot be represented safely');
+  if (comments.reduce((n,c) => n + 1 + c.replies.length, 0) > 100 || comments.some(c => c.replies.length > 40)) {
+    return notSupported('too many Office comments or replies');
   }
   const points: { position: number; edge: Edge; id: string }[] = [];
   for (const [index, comment] of comments.entries()) {

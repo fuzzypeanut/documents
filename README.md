@@ -135,12 +135,12 @@ Being explicit about the gaps:
 
 > This list describes the standalone editor build. The signed native application adds DOCX and ODT import and download, direct PDF download, suggesting mode with tracked review, network collaboration and enforced sharing. See [Native development candidate](#native-development-candidate) and the [verification record](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/docs/verification-documents.md).
 
-* **Tables and images move to the next page as a whole**; a table or image taller than one page overflows the bottom margin instead of splitting across pages. No widow/orphan control or "keep with next".
-* **Headers and footers are plain text** in three slots (left, centre, right) with fields; no rich formatting or images in them. One header/footer set per document (plus first page), no section breaks, columns or per-section orientation.
-* **No** footnotes, table of contents, equations, drawings, bookmarks, suggestion mode / tracked changes, custom style definitions, tab-stop editing on the ruler, or a vertical ruler.
-* **Image positioning** is in line, wrap left/right or break text; images can't be placed at a fixed position on the page or cropped.
+* **Pagination** moves rows to the next page and keeps overlapping vertical merges together. A single row group or image taller than a page can overflow. Repeated table headers and widow/orphan control remain open.
+* **Sections** start on a new page with their own paper size, orientation and margins. Use Insert → Break → Section break (next page), then File → Page setup within that section. Headers and footers use one document-wide set of text slots plus an optional first-page variant.
+* **Tracked changes** preserve text insertions and deletions across adjacent formatting runs. Pending formatting revisions, moves and structural changes remain unsupported.
+* **Image positioning** supports inline and paragraph-aligned left or right wrapping during Office interchange. Fixed offsets, shape drawing and cropping remain unsupported.
 * **Spelling** uses the browser's built-in checker (toggle in Tools); there is no grammar checking or dictionary management.
-* **Import/export**: native `.fpdoc`, HTML and plain text import; `.fpdoc`, HTML, text and Markdown export. **No DOCX/ODT/PDF converters** are built in (PDF via Print → Save as PDF); the `DocumentFormat` interface is where FuzzyPeanut can add them.
+* **Import and export** support the documented DOCX and ODT subset and layout PDF downloads. Keep the source file for unsupported content and review the [fidelity evidence](prds/Todo/0049-documents-office-fidelity.md) before using Office interchange.
 * **Collaboration**: the interface, client connector and an in-memory authority exist and are tested, but there is no network authority and no live cursors/presence UI in the standalone build. Without a collaboration service, two tabs editing the same document will see a "Changed in another tab · Reload" notice rather than merging.
 * **Sharing and permissions** are recorded by the sharing service; enforcing them, notifications and @mentions belong to FuzzyPeanut.
 * **Clipboard menu items**: browsers may block reading the clipboard from a menu; the app then says to use Ctrl+V, which always works.

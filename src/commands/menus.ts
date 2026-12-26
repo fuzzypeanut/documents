@@ -95,7 +95,7 @@ export const MENUS: TopMenu[] = [
       { cmd: 'insert.date' },
       { cmd: 'insert.hr' },
       '-',
-      { label: 'Break', submenu: [{ cmd: 'insert.pageBreak' }] },
+      { label: 'Break', submenu: [{ cmd: 'insert.pageBreak' }, { cmd: 'insert.sectionBreak' }] },
       {
         label: 'Headers & footers',
         submenu: [{ cmd: 'insert.header' }, { cmd: 'insert.footer' }, '-', { cmd: 'insert.removeHeaderFooter' }],

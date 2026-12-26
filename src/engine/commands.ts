@@ -1,3 +1,4 @@
+import {closeHistory} from 'prosemirror-history';
 /**
  * Editing commands. Each is a ProseMirror command `(state, dispatch?) => boolean`, so they can be
  * tested with a bare EditorState and no DOM.
@@ -548,9 +549,29 @@ export function commentIdsAt(state: EditorState): string[] {
 
 /* ------------------------------------------------------------- page setup */
 
+export function sectionAt(state: EditorState): {position:number; page:PageSetup} {
+  let position=-1;
+  let page=state.doc.attrs.page as PageSetup;
+  state.doc.forEach((node,pos)=>{
+    if (pos<=state.selection.from && node.type===S.nodes.page_break && node.attrs.section) {
+      position=pos;
+      page=node.attrs.section;
+    }
+  });
+  return {position,page};
+}
+
+export const insertSectionBreak: Command = (state,dispatch) => {
+  if (state.selection.$from.depth!==1 || !state.selection.$from.sameParent(state.selection.$to)) return false;
+  const {page}=sectionAt(state);
+  return insertBlock(S.nodes.page_break.create({section: page}))(state,dispatch);
+};
+
 export function setPageSetup(page: PageSetup): Command {
   return (state, dispatch) => {
-    if (dispatch) dispatch(state.tr.setDocAttribute('page', page));
+    const {position}=sectionAt(state);
+    if (dispatch) dispatch(position<0 ? state.tr.setDocAttribute('page', page)
+      : closeHistory(state.tr).setNodeMarkup(position,undefined,{section:page}));
     return true;
   };
 }

@@ -1,4 +1,5 @@
-import { authorOf, checkReviewExport, dateOf, sourceChange } from './review';
+import {grid} from './table';
+import { authorOf, reviewRenderer, dateOf, sourceChange } from './review';
 import { docFromJSON } from '../../model/document';
 import { commentMarker, marker, markNotes, readNotes, type OfficeNote } from './notes';
 import JSZip from 'jszip';
@@ -10,7 +11,7 @@ import {openOfficeArchive} from './archive';
 import {XML,attribute,child,children,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml} from './common';
 
 const mime='application/vnd.oasis.opendocument.text';
-const ns={dc:'http://purl.org/dc/elements/1.1/',office:'urn:oasis:names:tc:opendocument:xmlns:office:1.0',text:'urn:oasis:names:tc:opendocument:xmlns:text:1.0',style:'urn:oasis:names:tc:opendocument:xmlns:style:1.0',table:'urn:oasis:names:tc:opendocument:xmlns:table:1.0',draw:'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0',fo:'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0',svg:'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0',xlink:'http://www.w3.org/1999/xlink'};
+const ns={loext:'urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0',dc:'http://purl.org/dc/elements/1.1/',office:'urn:oasis:names:tc:opendocument:xmlns:office:1.0',text:'urn:oasis:names:tc:opendocument:xmlns:text:1.0',style:'urn:oasis:names:tc:opendocument:xmlns:style:1.0',table:'urn:oasis:names:tc:opendocument:xmlns:table:1.0',draw:'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0',fo:'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0',svg:'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0',xlink:'http://www.w3.org/1999/xlink'};
 const namespaces=Object.entries(ns).map(([prefix,uri])=>'xmlns:'+prefix+'="'+uri+'"').join(' ')+' office:version="1.3"';
 function length(value:string|undefined) {
   if (!value) return undefined;
@@ -93,8 +94,24 @@ export const odtFormat:DocumentFormat={
     const lists=collect('list-style');
     const warnings=new Set<string>();
     if(changes.size) warnings.add('Pending OpenDocument text changes remain editable. Imported changes are stored under your account, with source author names and dates retained as supplied by the file.');
+    const faces=new Map(roots.flatMap(root=>descendants(root,'font-face')).map(face=>[
+      attribute(face,'name'),attribute(face,'font-family')?.replace(/^['"]|['"]$/g,''),
+    ]));
     const notes=new Map<string,OfficeNote>();
-    const usedMasters=new Set<string>();
+    const masters=roots.flatMap(root=>descendants(root,'master-page'));
+    let masterName='Standard';
+    let currentMaster=masterName;
+    const layoutOf=(name:string)=>{
+      const master=masters.find(el=>attribute(el,'name')===name);
+      if (!master || children(master).length) return notSupported('an unknown section layout or section-specific header');
+      const layout=roots.flatMap(root=>descendants(root,'page-layout')).find(el=>attribute(el,'name')===attribute(master,'page-layout-name'));
+      const props=child(layout??null,'page-layout-properties');
+      if (!props || child(props,'columns')) return notSupported('an unavailable or multi-column section layout');
+      return resolvePage(length(attribute(props,'page-width'))??0,length(attribute(props,'page-height'))??0,{
+        top:length(attribute(props,'margin-top'))??72,right:length(attribute(props,'margin-right'))??72,
+        bottom:length(attribute(props,'margin-bottom'))??72,left:length(attribute(props,'margin-left'))??72,
+      });
+    };
     const styleChain=(name:string|undefined,family:string)=>{
       const chain:Element[]=[];
       const seen=new Set<string>();
@@ -118,7 +135,9 @@ export const odtFormat:DocumentFormat={
           if(setting===off) result.delete(type);
           else if(setting) result.set(type,schema.mark(type));
         }
-        const font=attribute(p,'font-family')??attribute(p,'font-name');
+        const face=attribute(p,'font-name');
+        const font=attribute(p,'font-family')?.replace(/^['"]|['"]$/g,'')??(face?faces.get(face)??face:undefined);
+        if (font) warnings.add('Office typefaces are retained by name. Unavailable fonts use local substitutes.');
         if(font&&/^[\p{L}\p{N} _.-]{1,100}$/u.test(font)) result.set('fontFamily',schema.mark('fontFamily',{family:font}));
         else if(font) warnings.add('Some font names require substitution.');
         const fontSize=attribute(p,'font-size');
@@ -171,7 +190,7 @@ export const odtFormat:DocumentFormat={
             const paragraphs=children(element,'p');
             if(children(element).some(el=>!['creator','date','p'].includes(el.localName))||paragraphs.some(p=>children(p).length))
               return notSupported('formatted or threaded OpenDocument comments');
-            notes.set(name,{body:paragraphs.map(p=>p.textContent??'').join('\n'),author:child(element,'creator')?.textContent??'',date:child(element,'date')?.textContent??''});
+            notes.set(name,{parent:attribute(element,'parent-name'),resolved:attribute(element,'resolved')==='true',body:paragraphs.map(p=>p.textContent??'').join('\n'),author:child(element,'creator')?.textContent??'',date:child(element,'date')?.textContent??''});
             result.push(commentMarker('start',name));
             break;
           }
@@ -181,11 +200,21 @@ export const odtFormat:DocumentFormat={
             result.push(commentMarker('end',name));break;
           }
           case 'draw:frame':{
-            if(attribute(element,'anchor-type')!=='as-char') return notSupported('a floating image');
+            let wrap='inline';
+            if(attribute(element,'anchor-type')!=='as-char') {
+              const graphic=child(definitions.get(attribute(element,'style-name')??'')??null,'graphic-properties');
+              const align=attribute(graphic,'horizontal-pos');
+              if (attribute(element,'anchor-type')!=='paragraph'||!['left','right'].includes(align??'')||
+                attribute(graphic,'vertical-pos')!=='top'||attribute(graphic,'vertical-rel')!=='paragraph'||
+                attribute(graphic,'horizontal-rel')!=='paragraph'||attribute(graphic,'wrap')!=='parallel')
+                return notSupported('a positioned floating image');
+              wrap=align!;
+              warnings.add('Floating images use paragraph alignment. Text wrapping distances may differ.');
+            }
             const image=child(element,'image');
             if(!image||children(element,'image').length!==1) return notSupported('a non-image frame or alternate image');
             result.push(await imageNode(zip,imageBudget,packagePath('',attribute(image,'href')??''),{
-              alt:child(element,'title')?.textContent??attribute(element,'name'),width:(length(attribute(element,'width'))||0)/.75||undefined,height:(length(attribute(element,'height'))||0)/.75||undefined,
+              wrap,alt:child(element,'title')?.textContent??attribute(element,'name'),width:(length(attribute(element,'width'))||0)/.75||undefined,height:(length(attribute(element,'height'))||0)/.75||undefined,
             }));break;
           }
           default:return notSupported('unsupported inline content ('+element.localName+')');
@@ -202,7 +231,14 @@ export const odtFormat:DocumentFormat={
             const name=attribute(el,'style-name');
             const chain=styleChain(name,'paragraph');
             const master=chain.map(definition=>attribute(definition,'master-page-name')).filter(Boolean).at(-1);
-            if(master) usedMasters.add(master);
+            const section=master && currentMaster!==master && result.length>0;
+            if (master && parent===body) {
+              if (section) {
+                result.push(schema.node('page_break',{section:layoutOf(master)}));
+                warnings.add('Section page sizes and margins are preserved. Pagination may differ from Writer.');
+              } else if (!result.length) masterName=master;
+              currentMaster=master;
+            } else if (master && currentMaster!==master) return notSupported('a nested section layout');
             const defs=Object.assign({},...chain.map(style=>Object.fromEntries(Array.from(child(style,'paragraph-properties')?.attributes??[]).map(attr=>[attr.localName,attr.value]))));
             const attrs={align:alignments[defs['text-align']]??'left',rightIndent:length(defs['margin-right'])??0,
               indent:length(defs['margin-left'])??0,firstIndent:length(defs['text-indent'])??0,
@@ -211,7 +247,7 @@ export const odtFormat:DocumentFormat={
             if(defs['line-height']&&!attrs.lineHeight) warnings.add('An exact line height was replaced with the editor default.');
             if(name&&!/^([PT]\d+|FP\d+|Standard|Text_20_body|Title|Subtitle|Heading_20_[1-6])$/.test(name))
               warnings.add('Custom style definitions are converted to editable formatting. Their original names are not retained.');
-            if(defs['break-before']==='page') result.push(schema.node('page_break'));
+            if(!section&&defs['break-before']==='page') result.push(schema.node('page_break'));
             const nativeName=chain.map(definition=>attribute(definition,'name')).reverse().find(id=>/^(Title|Subtitle|Heading_20_[1-6])$/.test(id??''));
             const level=el.localName==='h'?count(attribute(el,'outline-level'),6):Number(nativeName?.match(/Heading_20_([1-6])/)?.[1]??0);
             const id=level?'h'+level:nativeName==='Title'?'title':nativeName==='Subtitle'?'subtitle':'normal';
@@ -243,7 +279,10 @@ export const odtFormat:DocumentFormat={
               if(count(attribute(row,'number-rows-repeated'),1)!==1) return;
               const cells:PMNode[]=[];
               for(const cell of children(row)){
-                if(cell.localName==='covered-table-cell') continue;
+                if(cell.localName==='covered-table-cell') {
+                  if(cell.textContent?.trim()) return notSupported('hidden text in a covered OpenDocument cell');
+                  continue;
+                }
                 if(cell.localName!=='table-cell'||count(attribute(cell,'number-columns-repeated'),1)!==1) return notSupported('a repeated or unsupported table cell');
                 const colspan=count(attribute(cell,'number-columns-spanned'),40);
                 const rowspan=count(attribute(cell,'number-rows-spanned'),50);
@@ -258,7 +297,9 @@ export const odtFormat:DocumentFormat={
               else if(!['table-column','table-columns'].includes(row.localName)) return notSupported('an unsupported table structure');
             }
             warnings.add('Table widths, borders and cell styling may differ.');
-            result.push(schema.node('table',null,rows));break;
+            const table=schema.node('table',null,rows);
+            grid(table);
+            result.push(table);break;
           }
           case 'text:sequence-decls':break;
           default:return notSupported('unsupported document content ('+el.localName+')');
@@ -267,9 +308,6 @@ export const odtFormat:DocumentFormat={
       return result;
     }
     const blocksInOrder=await blocks(body);
-    const masters=roots.flatMap(root=>descendants(root,'master-page'));
-    if(usedMasters.size>1) return notSupported('multiple page layouts or sections');
-    const masterName=[...usedMasters][0]??'Standard';
     const master=masters.find(el=>attribute(el,'name')===masterName)??masters[0];
     const hf=structuredClone(DEFAULT_HEADER_FOOTER);
     for(const part of children(master??null)){
@@ -309,7 +347,7 @@ export const odtFormat:DocumentFormat={
     return {title:filename.replace(/\.odt$/i,''),...readNotes(docFromJSON(documentContent(blocksInOrder,page,hf)),notes),warnings:[...warnings]};
   },
   async export({doc,comments}){
-    checkReviewExport(doc);
+    const renderText=reviewRenderer();
     doc=markNotes(doc,comments);
     const hf=doc.attrs.headerFooter;
     if((hf.headerMargin!==36||hf.footerMargin!==36)&&[hf.header,hf.footer,hf.firstHeader,hf.firstFooter].some(slots=>Object.values(slots).some(Boolean))) return notSupported('custom header or footer offsets');
@@ -317,6 +355,7 @@ export const odtFormat:DocumentFormat={
     if(doc.attrs.page.color!=='#ffffff') return notSupported('a custom page background');
     const zip=new JSZip();
     zip.file('mimetype',mime,{compression:'STORE'});
+    const sections:typeof DEFAULT_PAGE[]=[];
     const styles=new Map<string,string>();
     const listStyles=new Map<string,string>();
     const images:string[]=[];
@@ -330,21 +369,28 @@ export const odtFormat:DocumentFormat={
       const point=marker(node);
       if(point){
         const name='office-note-'+point.id;
-        if(point.edge==='end') return '<office:annotation-end office:name="'+name+'"/>';
         const note=comments[Number(point.id)];
-        return '<office:annotation office:name="'+name+'"><dc:creator>'+escape(note.authorName)+'</dc:creator><dc:date>'+new Date(note.createdAt).toISOString()+'</dc:date>'+
-          note.body.split('\n').map(line=>'<text:p>'+escape(line)+'</text:p>').join('')+'</office:annotation>';
+        const thread=[note,...note.replies];
+        const names=thread.map((_,i)=>i?name+'-reply-'+i:name);
+        if(point.edge==='end') return names.reverse().map(id=>'<office:annotation-end office:name="'+id+'"/>').join('');
+        return thread.map((item,i)=>{
+          const flags=i?' loext:parent-name="'+name+'"':note.resolved?' loext:resolved="true"':'';
+          return '<office:annotation office:name="'+names[i]+'"'+flags+'><dc:creator>'+escape(item.authorName)+'</dc:creator><dc:date>'+new Date(item.createdAt).toISOString()+'</dc:date>'+
+            item.body.split('\n').map(line=>'<text:p>'+escape(line)+'</text:p>').join('')+'</office:annotation>';
+        }).join('');
       }
       if(node.type.name==='hard_break') return '<text:line-break/>';
       if(node.type.name==='image'){
         const image=exportImage(zip,'Pictures',images.length+1,node);
         images.push('<manifest:file-entry manifest:full-path="'+image.path+'" manifest:media-type="'+image.type+'"/>');
-        return '<draw:frame text:anchor-type="as-char" svg:width="'+(node.attrs.width??96)*.75+'pt" svg:height="'+(node.attrs.height??96)*.75+'pt"><svg:title>'+escape(node.attrs.alt??'')+'</svg:title><draw:image xlink:href="'+image.path+'" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>';
+        const position=node.attrs.wrap==='inline'?'text:anchor-type="as-char"':
+          'text:anchor-type="paragraph" draw:style-name="'+style('graphic','<style:graphic-properties style:wrap="parallel" style:vertical-pos="top" style:vertical-rel="paragraph" style:horizontal-pos="'+node.attrs.wrap+'" style:horizontal-rel="paragraph"/>')+'"';
+        return '<draw:frame '+position+' svg:width="'+(node.attrs.width??96)*.75+'pt" svg:height="'+(node.attrs.height??96)*.75+'pt"><svg:title>'+escape(node.attrs.alt??'')+'</svg:title><draw:image xlink:href="'+image.path+'" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>';
       }
       if(!node.isText) return notSupported('an unsupported inline element');
       let body=escape(node.text??'').replace(/ +/g,text=>'<text:s text:c="'+text.length+'"/>').replace(/\t/g,'<text:tab/>');
       const props:string[]=[];
-      const review=node.marks.find(mark=>mark.type===schema.marks.reviewChange);
+
       for(const mark of node.marks){
         const attr=(name:string,value:unknown)=>props.push(name+'="'+escape(value)+'"');
         switch(mark.type.name){
@@ -364,9 +410,9 @@ export const odtFormat:DocumentFormat={
         }
       }
       body=props.length?'<text:span text:style-name="'+style('text','<style:text-properties '+props.join(' ')+'/>')+'">'+body+'</text:span>':body;
-      if(!review) return body;
-      if(node.marks.some(mark=>mark.type===schema.marks.link)||/[\r\n\t]/.test(node.text!))
-        return notSupported('tracked hyperlinks or line controls');
+      return body;
+    }
+    function revision(review:Mark,body:string) {
       const id='change-'+(revisions.length+1);
       const kind=review.attrs.kind;
       const date=dateOf(review);
@@ -385,9 +431,15 @@ export const odtFormat:DocumentFormat={
           const heading=/^h[1-6]$/.test(attrs.style);
           const name=style('paragraph','<style:paragraph-properties fo:text-align="'+escape(attrs.align??'start')+'" fo:margin-left="'+attrs.indent+'pt" fo:text-indent="'+attrs.firstIndent+'pt" fo:margin-top="'+(attrs.spaceBefore??0)+'pt" fo:margin-bottom="'+(attrs.spaceAfter??0)+'pt" fo:margin-right="'+attrs.rightIndent+'pt"'+(attrs.lineHeight?' fo:line-height="'+(attrs.lineHeight*100)+'%"':'')+'/>');
           const tag=heading?'h':'p';
-          return '<text:'+tag+' text:style-name="'+name+'"'+(heading?' text:outline-level="'+attrs.style.slice(1)+'"':'')+'>'+map(node,inline)+'</text:'+tag+'>';
+          return '<text:'+tag+' text:style-name="'+name+'"'+(heading?' text:outline-level="'+attrs.style.slice(1)+'"':'')+'>'+renderText(node,inline,revision)+'</text:'+tag+'>';
         }
-        case 'page_break':return '<text:p text:style-name="'+style('paragraph','<style:paragraph-properties fo:break-before="page"/>')+'"/>';
+        case 'page_break':
+          if (attrs.section) {
+            if (attrs.section.color!=='#ffffff') return notSupported('custom section paper colors');
+            sections.push(attrs.section);
+            return '<text:p text:style-name="Section'+sections.length+'"/>';
+          }
+          return '<text:p text:style-name="'+style('paragraph','<style:paragraph-properties fo:break-before="page"/>')+'"/>';
         case 'ordered_list':case 'bullet_list':{
           const ordered=node.type.name==='ordered_list';
           if(attrs.listStyle!==(ordered?'decimal':'disc')) return notSupported('custom list markers');
@@ -395,11 +447,21 @@ export const odtFormat:DocumentFormat={
           if(!listStyles.has(key)) listStyles.set(key,'List'+(listStyles.size+1));
           return '<text:list text:style-name="'+listStyles.get(key)+'">'+map(node,item=>'<text:list-item>'+map(item,block)+'</text:list-item>')+'</text:list>';
         }
-        case 'table':return '<table:table>'+map(node,block)+'</table:table>';
-        case 'table_row':return '<table:table-row>'+map(node,block)+'</table:table-row>';
-        case 'table_cell':case 'table_header':
-          if(attrs.rowspan!==1) return notSupported('vertically merged table cells');
-          return '<table:table-cell'+(attrs.colspan>1?' table:number-columns-spanned="'+attrs.colspan+'"':'')+'>'+map(node,block)+'</table:table-cell>'+'<table:covered-table-cell/>'.repeat(attrs.colspan-1);
+        case 'table': {
+          const {width,rows}=grid(node);
+          const covered='<table:covered-table-cell/>';
+          const rendered=rows.map(row=>'<table:table-row>'+row.map(({cell,continuation})=>{
+            const {rowspan,colspan}=cell.attrs;
+            if (continuation) return covered.repeat(colspan);
+            const down=rowspan>1?' table:number-rows-spanned="'+rowspan+'"':'';
+            const across=colspan>1?' table:number-columns-spanned="'+colspan+'"':'';
+            return '<table:table-cell'+across+down+'>'+map(cell,block)+'</table:table-cell>'+covered.repeat(colspan-1);
+          }).join('')+'</table:table-row>');
+          let heads=0;
+          while(heads<rows.length&&rows[heads].every(slot=>slot.cell.type.name==='table_header')) heads++;
+          const header=heads?'<table:table-header-rows>'+rendered.splice(0,heads).join('')+'</table:table-header-rows>':'';
+          return '<table:table><table:table-column table:number-columns-repeated="'+width+'"/>'+header+rendered.join('')+'</table:table>';
+        }
         default:return notSupported('an unsupported document structure ('+node.type.name+')');
       }
     }
@@ -419,13 +481,21 @@ export const odtFormat:DocumentFormat={
     const body=map(doc,block);
     const parts=headerOrFooter('header',hf.header)+headerOrFooter('footer',hf.footer)
       +(hf.differentFirstPage?headerOrFooter('header-first',hf.firstHeader,true)+headerOrFooter('footer-first',hf.firstFooter,true):'');
-    const automatic=[...styles].map(([key,name])=>'<style:style style:name="'+name+'" style:family="'+key.slice(0,key.indexOf('|'))+'">'+key.slice(key.indexOf('|')+1)+'</style:style>').join('')
+    if (parts && sections.length) return notSupported('headers or footers on multiple OpenDocument sections');
+    const sectionStyles=sections.map((_,i)=>'<style:style style:name="Section'+(i+1)+'" style:family="paragraph" style:master-page-name="Paper'+i+'"><style:paragraph-properties fo:break-before="page"/></style:style>').join('');
+    const sectionLayouts=sections.map((part,i)=>{
+      const {width,height}=pageDimensionsPt(part);
+      const {top,right,bottom,left}=part.margins;
+      return `<style:page-layout style:name="Layout${i}"><style:page-layout-properties fo:page-width="${width}pt" fo:page-height="${height}pt" style:print-orientation="${part.orientation}" fo:margin-top="${top}pt" fo:margin-right="${right}pt" fo:margin-bottom="${bottom}pt" fo:margin-left="${left}pt"/></style:page-layout>`;
+    }).join('');
+    const sectionMasters=sections.map((_,i)=>`<style:master-page style:name="Paper${i}" style:page-layout-name="Layout${i}"/>`).join('');
+    const automatic=sectionStyles+[...styles].map(([key,name])=>'<style:style style:name="'+name+'" style:family="'+key.slice(0,key.indexOf('|'))+'">'+key.slice(key.indexOf('|')+1)+'</style:style>').join('')
       +[...listStyles].map(([key,name])=>'<text:list-style style:name="'+name+'">'+(key==='bullet'?'<text:list-level-style-bullet text:level="1" text:bullet-char="•"/>':'<text:list-level-style-number text:level="1" style:num-format="1" text:start-value="'+key.slice(7)+'" style:num-suffix="."/>')+'</text:list-style>').join('');
     const page=doc.attrs.page??DEFAULT_PAGE;
     const {width,height}=pageDimensionsPt(page);
     const {top,right,bottom,left}=page.margins;
     zip.file('content.xml',XML+'<office:document-content '+namespaces+'><office:automatic-styles>'+automatic+'</office:automatic-styles><office:body><office:text>'+(revisions.length?'<text:tracked-changes text:track-changes="false">'+revisions.join('')+'</text:tracked-changes>':'')+body+'</office:text></office:body></office:document-content>');
-    zip.file('styles.xml',XML+'<office:document-styles '+namespaces+'><office:automatic-styles>'+automatic+'<style:page-layout style:name="Layout"><style:page-layout-properties fo:page-width="'+width+'pt" fo:page-height="'+height+'pt" style:print-orientation="'+page.orientation+'" fo:margin-top="'+top+'pt" fo:margin-right="'+right+'pt" fo:margin-bottom="'+bottom+'pt" fo:margin-left="'+left+'pt"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="Layout">'+parts+'</style:master-page></office:master-styles></office:document-styles>');
+    zip.file('styles.xml',XML+'<office:document-styles '+namespaces+'><office:automatic-styles>'+automatic+sectionLayouts+'<style:page-layout style:name="Layout"><style:page-layout-properties fo:page-width="'+width+'pt" fo:page-height="'+height+'pt" style:print-orientation="'+page.orientation+'" fo:margin-top="'+top+'pt" fo:margin-right="'+right+'pt" fo:margin-bottom="'+bottom+'pt" fo:margin-left="'+left+'pt"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="Layout">'+parts+'</style:master-page>'+sectionMasters+'</office:master-styles></office:document-styles>');
     zip.file('META-INF/manifest.xml',XML+'<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3"><manifest:file-entry manifest:full-path="/" manifest:media-type="'+mime+'" manifest:version="1.3"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>'+images.join('')+'</manifest:manifest>');
     return new Blob([await zip.generateAsync({type:'arraybuffer',compression:'DEFLATE'})],{type:mime});
   },

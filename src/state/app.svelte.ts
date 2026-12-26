@@ -696,6 +696,8 @@ export class AppState {
 
   async exportAs(format: DocumentFormat) {
     if (!this.editor || !format.export) return;
+    if (format.id === 'odt' && this.comments.some(thread=>thread.replies.length) &&
+      !window.confirm('Some Office clients flatten replies into separate comments when converting ODT to DOCX. Download ODT anyway?')) return;
     if (this.reviewChanges.length && !['fpdoc','docx','odt'].includes(format.id)) {
       this.toast('This format cannot preserve tracked changes. Use DOCX, ODT or a FuzzyPeanut document.', 'error');
       return;

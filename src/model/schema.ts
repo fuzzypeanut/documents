@@ -178,11 +178,13 @@ const nodes: Record<string, NodeSpec> = {
   },
 
   page_break: {
+    attrs: { section: { default: null } },
     group: 'block',
     atom: true,
     selectable: true,
     parseDOM: [{ tag: 'div[data-page-break]' }, { tag: 'div.fp-page-break' }],
-    toDOM: () => ['div', { class: 'fp-page-break', 'data-page-break': 'true', title: 'Page break' }],
+    toDOM: node => ['div', { class: 'fp-page-break', 'data-page-break': 'true',
+      'data-section': node.attrs.section ? 'true' : null, title: node.attrs.section ? 'Section break' : 'Page break' }],
   },
 
   bullet_list: {

@@ -77,7 +77,7 @@ export function documentContent(blocks:PMNode[],page?:PageSetup,headerFooter?:He
 
 export type ImageBudget = { count:number; pixels:number; encodedBytes:number };
 
-export async function imageNode(zip:Package,budget:ImageBudget,path:string,attrs:{alt?:string;width?:number;height?:number}={}) {
+export async function imageNode(zip:Package,budget:ImageBudget,path:string,attrs:{alt?:string;width?:number;height?:number;wrap?:string}={}) {
   if (++budget.count>128) throw new Error('This Office file contains too many images.');
   const file=zip.file(path);
   if (!file) throw new Error('An embedded image is missing from the Office file.');
@@ -99,12 +99,12 @@ export async function imageNode(zip:Package,budget:ImageBudget,path:string,attrs
     budget.encodedBytes+=src.length;
     if (budget.encodedBytes>20*1024*1024) throw new Error('The converted images exceed the combined import limit.');
     return schema.node('image',{src,alt:(attrs.alt??'').slice(0,512),
-      width:attrs.width??raster.width,height:attrs.height??raster.height,wrap:'inline'});
+      width:attrs.width??raster.width,height:attrs.height??raster.height,wrap:attrs.wrap??'inline'});
   } finally {raster.close();}
 }
 
 export function exportImage(zip:Package, dir:string, id:number, node:PMNode) {
-  if (node.attrs.wrap!=='inline') notSupported('floating or wrapped images');
+  if (!['inline','left','right'].includes(node.attrs.wrap)) notSupported('floating or wrapped images');
   const [,type,data]=/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+=*)$/.exec(node.attrs.src)??[];
   if (!type) return notSupported('an image that is not embedded PNG or JPEG');
   const path=`${dir}/image${id}.${type==='jpeg'?'jpg':'png'}`;

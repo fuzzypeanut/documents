@@ -42,13 +42,27 @@ export function dateOf(mark: Mark) {
   return mark.attrs.time ? new Date(mark.attrs.time).toISOString() : '';
 }
 
-/** Each exported change must remain one decision in an independent Office editor. */
-export function checkReviewExport(doc: PMNode) {
+/** Keep one review decision across adjacent formatting runs, never across a block boundary. */
+export function reviewRenderer() {
   const seen = new Set<string>();
-  doc.descendants(node => {
-    const mark = node.marks.find(mark => mark.type === schema.marks.reviewChange);
-    if (!mark) return;
-    if (!node.isText || seen.has(mark.attrs.id)) notSupported('a tracked change spanning multiple formatting runs or paragraphs');
-    seen.add(mark.attrs.id);
-  });
+  return (paragraph: PMNode, inline: (node: PMNode) => string, revision: (mark: Mark, runs: string) => string) => {
+    let result = '';
+    for (let index = 0; index < paragraph.childCount;) {
+      const node = paragraph.child(index++);
+      const mark = node.marks.find(m => m.type === schema.marks.reviewChange);
+      if (!mark) { result += inline(node); continue; }
+      if (seen.has(mark.attrs.id)) return notSupported('non-contiguous or cross-paragraph tracked changes');
+      seen.add(mark.attrs.id);
+      let runs = '';
+      for (let current = node;;) {
+        if (!current.isText || /[\r\n\t]/.test(current.text!) || schema.marks.link.isInSet(current.marks))
+          return notSupported('tracked hyperlinks, objects or line controls');
+        runs += inline(current);
+        if (index >= paragraph.childCount || !mark.isInSet(paragraph.child(index).marks)) break;
+        current = paragraph.child(index++);
+      }
+      result += revision(mark, runs);
+    }
+    return result;
+  };
 }

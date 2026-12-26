@@ -41,6 +41,10 @@ export function validateTree(value: unknown): void {
     }
     if (node.attrs !== undefined) {
       for (const [key, attr] of Object.entries(record(node.attrs))) {
+        if (node.type === 'page_break' && key === 'section') {
+          if (attr !== null) validatePage(attr as PageSetup);
+          continue;
+        }
         if (key === 'page' || key === 'headerFooter') {
           if (node.type !== 'doc') throw new Error('Unexpected page metadata.');
           fields(attr, key === 'page' ? ['size', 'orientation', 'margins', 'color'] :

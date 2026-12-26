@@ -20,6 +20,7 @@ export interface PaginationState {
   pageCount: number;
   /** Document position at which each page starts (page 0 starts at 0). */
   pageStarts: number[];
+  geometry?: PageGeometry[];
 }
 
 export const paginationKey = new PluginKey<PaginationState>('pagination');
@@ -37,6 +38,7 @@ interface Unit {
   node: PMNode;
   kind: UnitKind;
   columns?: number;
+  lastRow?: number;
 }
 
 const CONTAINERS = new Set(['bullet_list', 'ordered_list', 'list_item']);
@@ -158,6 +160,7 @@ export interface LayoutResult {
   decorations: Decoration[];
   pageCount: number;
   pageStarts: number[];
+  geometry?: PageGeometry[];
 }
 
 /** Measures the view (which must currently have no spacers) and computes the spacers needed. */
@@ -167,8 +170,16 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
   const rootRect = root.getBoundingClientRect();
   const scale = root.offsetHeight ? rootRect.height / root.offsetHeight || 1 : 1;
   const toY = (v: number) => (v - rootRect.top) / scale;
-  const pitch = g.height + gap;
-  const contentH = g.contentHeight;
+  const geometry = [g];
+  let current = g;
+  let next = g;
+  let pageTop = 0;
+  const nextTop = () => pageTop + current.height + gap + next.marginTop - current.marginTop;
+  const advance = () => {
+    pageTop = nextTop();
+    current = next;
+    geometry.push(current);
+  };
   const TOL = 1.5;
 
   const decorations: Decoration[] = [];
@@ -189,20 +200,21 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
       }),
     );
     shift += height;
+    advance();
     page++;
     pageStarts.push(anchor);
   };
 
   /** Places a block whose top is `top`: if it falls in a margin or gap, pushes it to the next page. */
   const settle = (top: number, anchor: number, columns?: number): number => {
-    const p = Math.max(page, Math.floor(top / pitch));
-    while (page < p) {
+    while (top >= nextTop()) {
+      advance();
       page++;
       pageStarts.push(anchor);
     }
-    if (top - page * pitch > contentH - TOL) {
-      addSpacer(anchor, (page + 1) * pitch - top, false, columns);
-      return page * pitch;
+    if (top - pageTop > current.contentHeight - TOL) {
+      addSpacer(anchor, nextTop() - top, false, columns);
+      return pageTop;
     }
     return top;
   };
@@ -210,31 +222,36 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
   const units = layoutUnits(doc).flatMap(unit => {
     if (unit.kind !== 'table') return [unit];
     const table = view.nodeDOM(unit.pos) as HTMLElement | null;
-    if (!table || table.getBoundingClientRect().height / scale <= contentH) return [unit];
+    if (!table || table.getBoundingClientRect().height / scale <= g.contentHeight) return [unit];
     // A row boundary is safe only if no cell spans across it.
     const rows: Unit[] = [];
-    let merged = false;
-    unit.node.forEach((node, offset) => {
+    // Keep every group of overlapping vertical merges on a single page.
+    let through = -1;
+    unit.node.forEach((node, offset, index) => {
+      const newGroup = index > through;
       let columns = 0;
       node.forEach(cell => {
         columns += cell.attrs.colspan;
-        merged ||= cell.attrs.rowspan > 1;
+        through = Math.max(through, index + cell.attrs.rowspan - 1);
       });
-      rows.push({ node, pos: unit.pos + offset + 1, kind:'row', columns });
+      const pos = unit.pos + offset + 1;
+      if (newGroup) rows.push({node, pos, kind:'row', columns});
+      else rows[rows.length - 1].lastRow = pos;
     });
-    return merged ? [unit] : rows;
+    return rows;
   });
   for (const unit of units) {
     const dom = view.nodeDOM(unit.pos) as HTMLElement | null;
     if (!dom || dom.nodeType !== 1) continue;
     const rect = dom.getBoundingClientRect();
     let top = toY(rect.top) + shift;
-    let bottom = toY(rect.bottom) + shift;
+    const end = unit.lastRow === undefined ? null : view.nodeDOM(unit.lastRow) as HTMLElement | null;
+    let bottom = toY(end?.getBoundingClientRect().bottom ?? rect.bottom) + shift;
     const anchor = spacerAnchor(doc, unit.pos);
 
     if (forceNext) {
       forceNext = false;
-      const target = (page + 1) * pitch;
+      const target = nextTop();
       if (top < target) {
         const moveBy = target - top;
         addSpacer(anchor, moveBy, false, unit.columns);
@@ -252,17 +269,18 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
     }
 
     if (unit.kind === 'break') {
+      if (unit.node.attrs.section) next = pageGeometry(unit.node.attrs.section);
       forceNext = true;
       continue;
     }
 
-    const limit = () => page * pitch + contentH;
+    const limit = () => pageTop + current.contentHeight;
     if (bottom <= limit() + TOL) continue;
 
-    const atPageTop = top <= page * pitch + TOL;
+    const atPageTop = top <= pageTop + TOL;
     if (unit.kind !== 'text') {
-      if (!atPageTop && bottom - top <= contentH) {
-        addSpacer(anchor, (page + 1) * pitch - top, false, unit.columns);
+      if (!atPageTop && bottom - top <= current.contentHeight) {
+        addSpacer(anchor, nextTop() - top, false, unit.columns);
       }
       continue;
     }
@@ -271,7 +289,7 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
     const startShift = shift;
     const lines = lineBoxes(dom, toY);
     if (!lines.length) {
-      if (!atPageTop) addSpacer(anchor, (page + 1) * pitch - top, false);
+      if (!atPageTop) addSpacer(anchor, nextTop() - top, false);
       continue;
     }
     for (let i = 0; i < lines.length; i++) {
@@ -279,20 +297,20 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
       const lb = lines[i].bottom + shift;
       if (lb <= limit() + TOL) continue;
       if (i === 0) {
-        if (top > page * pitch + TOL) addSpacer(anchor, (page + 1) * pitch - top, false);
+        if (top > pageTop + TOL) addSpacer(anchor, nextTop() - top, false);
         continue;
       }
       const naturalPrevBottom = lines[i - 1].bottom;
       const pos = lineStartPos(view, unit.pos, unit.node, naturalPrevBottom, toY);
       if (pos <= unit.pos + 1 || pos >= unit.pos + 1 + unit.node.content.size) {
-        if (shift === startShift && top > page * pitch + TOL) addSpacer(anchor, (page + 1) * pitch - top, false);
+        if (shift === startShift && top > pageTop + TOL) addSpacer(anchor, nextTop() - top, false);
         break;
       }
-      addSpacer(pos, (page + 1) * pitch - lt, true);
+      addSpacer(pos, nextTop() - lt, true);
     }
   }
 
-  return { decorations, pageCount: page + 1, pageStarts };
+  return { decorations, pageCount: page + 1, pageStarts, geometry };
 }
 
 export function createPagination(options: PaginationOptions) {
@@ -306,15 +324,26 @@ export function createPagination(options: PaginationOptions) {
       return;
     }
     const current = paginationKey.getState(view.state)!;
-    if (current.decorations !== DecorationSet.empty) {
-      view.dispatch(view.state.tr.setMeta(paginationKey, { clear: true }).setMeta('addToHistory', false));
-    }
     const g = pageGeometry(view.state.doc.attrs.page as PageSetup);
+    // Size each section before measuring its line breaks. Preserve these decorations
+    // while adding spacer widgets so the measurement and the edited view agree.
+    const dimensions: Decoration[] = [];
+    let section = g;
+    view.state.doc.forEach((node,pos)=>{
+      if (node.type.name === 'page_break' && node.attrs.section) section = pageGeometry(node.attrs.section);
+      else if (section !== g) dimensions.push(Decoration.node(pos, pos+node.nodeSize, {
+        style: `width:${section.contentWidth}px;position:relative;left:${section.marginLeft-g.marginLeft}px`,
+      }));
+    });
+    if (current.decorations !== DecorationSet.empty || dimensions.length) {
+      const decorations = DecorationSet.create(view.state.doc, dimensions.slice());
+      view.dispatch(view.state.tr.setMeta(paginationKey, {...current, decorations}).setMeta('addToHistory', false));
+    }
     const result = computeLayout(view, g, options.gap);
-    const decorations = DecorationSet.create(view.state.doc, result.decorations);
+    const decorations = DecorationSet.create(view.state.doc, [...dimensions,...result.decorations]);
     view.dispatch(
       view.state.tr
-        .setMeta(paginationKey, { decorations, pageCount: result.pageCount, pageStarts: result.pageStarts })
+        .setMeta(paginationKey, { decorations, pageCount: result.pageCount, pageStarts: result.pageStarts, geometry: result.geometry })
         .setMeta('addToHistory', false),
     );
     options.onLayout?.(paginationKey.getState(view.state)!);

@@ -133,6 +133,9 @@ def test():
         request("POST", fields={"title":"Invalid","content":invalid}, expected=400)
     key = str(uuid4())
     review = {"id":"c0123456789abcdef","quote":"Original","anchor":{"from":1,"to":9},"body":"Imported review"}
+    review.update(resolved=True, replies=[dict(id="r0123456789abcdef", body="Imported reply")])
+    request("POST", fields={**payload, "importedComments":[{**review,"replies":[{**review["replies"][0],"authorId":other}]}]}, expected=400)
+    request("POST", fields={**payload, "importedComments":[{**review,"replies":review["replies"]*2}]}, expected=400)
     payload_with_comments = {**payload,"importedComments":[review]}
     request("POST", fields={**payload,"importedComments":[{**review,"anchor":{"from":1,"to":1000}}]}, expected=400)
     request("POST", fields={**payload,"importedComments":[{**review,"authorId":str(other)}]}, expected=400)
@@ -142,6 +145,9 @@ def test():
     assert request("POST", fields=payload_with_comments, key=key, expected=201) == created
     reviews=request(path=f"comments/{doc_id}")["items"]
     assert len(reviews) == 1
+    assert reviews[0]["thread"]["resolved"] and reviews[0]["thread"]["resolvedAt"]
+    assert reviews[0]["thread"]["replies"][0]["authorId"] == actor
+    assert reviews[0]["thread"]["replies"][0]["body"] == "Imported reply"
     assert reviews[0]["thread"]["body"] == review["body"]
     assert reviews[0]["thread"]["authorId"] == str(actor)
     request(path=f"comments/{doc_id}", org="org-second", expected=404)
@@ -209,6 +215,13 @@ def settings():
     def blank():
         return request("POST", fields={**payload,"useDefaultPage":True}, expected=201)["id"]
     assert request(path=personal) == {"revision":0,"values":{}}
+    section = dict(size="a4",orientation="landscape",margins=dict(top=72,bottom=72,left=72,right=72),color="#ffffff")
+    split = {"type":"page_break","attrs":{"section":section}}
+    mixed = {"type":"doc","content":[{"type":"paragraph"},split,{"type":"paragraph"}]}
+    imported = request("POST",fields={**payload,"content":mixed},expected=201)
+    assert request(id=imported["id"])["content"] == mixed
+    section["orientation"] = "invalid"
+    request("POST",fields={**payload,"content":mixed},expected=400)
     existing = blank()
     assert request(id=existing)["content"] == payload["content"]
     org = change({page:dict(value="letter portrait 72 72 72 72 #ffffff")})

@@ -81,6 +81,7 @@ fn safe_link(value: &Value) -> bool {
 fn attributes(kind: &str, value: &Value) -> bool {
     value.as_object().is_some_and(|obj| obj.iter().all(|(key, value)| match (kind, key.as_str()) {
         ("doc", "page") => page(value),
+        ("page_break", "section") => value.is_null() || page(value),
         ("doc", "headerFooter") => header_footer(value),
         ("paragraph", "style") => choice(value, &["normal","title","subtitle","h1","h2","h3","h4","h5","h6"]),
         ("paragraph", "align") => value.is_null() || choice(value, &["left","right","center","justify"]),
@@ -105,8 +106,8 @@ fn attributes(kind: &str, value: &Value) -> bool {
         ("reviewChange", "kind") => choice(value, &["insertion","deletion"]),
         ("reviewChange", "source") => value.is_null() || short_text(value, 256),
         ("link", "href") => safe_link(value),
-        ("fontFamily", "family") => short_text(value, 64) && value.as_str()
-            .is_some_and(|text| text.bytes().all(|b| b.is_ascii_alphanumeric() || b" -".contains(&b))),
+        ("fontFamily", "family") => short_text(value, 128) && value.as_str()
+            .is_some_and(|text| text.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c))),
         ("fontSize", "size") => number(value, 1.0, 400.0),
         ("color" | "highlight", "color") => color(value),
         _ => false,
