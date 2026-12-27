@@ -571,7 +571,7 @@ export function setPageSetup(page: PageSetup): Command {
   return (state, dispatch) => {
     const {position}=sectionAt(state);
     if (dispatch) dispatch(position<0 ? state.tr.setDocAttribute('page', page)
-      : closeHistory(state.tr).setNodeMarkup(position,undefined,{section:page}));
+      : closeHistory(state.tr).setNodeMarkup(position,undefined,{...state.doc.nodeAt(position)!.attrs,section:page}));
     return true;
   };
 }
@@ -588,7 +588,8 @@ export function replaceDocument(doc: PMNode): Command {
   return (state, dispatch) => {
     if (dispatch) {
       const tr = state.tr.replaceWith(0, state.doc.content.size, doc.content);
-      tr.setDocAttribute('page', doc.attrs.page).setDocAttribute('headerFooter', doc.attrs.headerFooter);
+      tr.setDocAttribute('page', doc.attrs.page).setDocAttribute('headerFooter', doc.attrs.headerFooter)
+        .setDocAttribute('formatChange', doc.attrs.formatChange);
       tr.setSelection(TextSelection.atStart(tr.doc));
       dispatch(tr.scrollIntoView());
     }

@@ -417,8 +417,6 @@ test('Word preserves pending table row insertions and deletions as editable deci
   const picker=page.locator('#fp-import-input');
   await picker.setInputFiles({name:'rows.fpdoc',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(bundle))});
   await expect(page.locator('#fp-title-input')).toHaveValue('Rows');
-  await menu(page,'File','Download','OpenDocument text (.odt)');
-  await expect(page.getByText(/tracked table rows in OpenDocument/)).toBeVisible();
   const download=page.waitForEvent('download');
   await menu(page,'File','Download','Word document (.docx)');
   const buffer=await readFile((await (await download).path())!);

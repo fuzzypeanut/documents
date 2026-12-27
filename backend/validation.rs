@@ -78,6 +78,41 @@ fn safe_link(value: &Value) -> bool {
         (text.starts_with('#') || ["https:", "http:", "mailto:", "tel:"].iter().any(|scheme| text.starts_with(scheme))))
 }
 
+// The properties that rejecting a tracked formatting change restores.
+fn previous_properties(kind: &str, value: &Value) -> bool {
+    let Some(object) = value.as_object() else { return false; };
+    match kind {
+        "paragraph" => {
+            let mut properties = object.clone();
+            let list = properties.remove("list").unwrap_or(Value::Null);
+            let keys = ["style","align","indent","firstIndent","rightIndent","lineHeight","spaceBefore","spaceAfter"];
+            properties.len() == keys.len() && allowed_fields(&properties, &keys)
+                && attributes("paragraph", &Value::Object(properties))
+                && (list.is_null() || list.as_object().is_some_and(|list| allowed_fields(list, &["type","listStyle","order"]))
+                    && choice(&list["type"], &["bullet_list","ordered_list"])
+                    && attributes("ordered_list", &serde_json::json!({"listStyle":list["listStyle"],"order":list["order"]})))
+        },
+        "table_cell" | "table_header" => object.len() == 1 && object.get("background")
+            .is_some_and(|value| value.is_null() || color(value)),
+        "doc" | "page_break" => object.len() == 1 && object.get("page").is_some_and(full_page),
+        _ => false,
+    }
+}
+
+fn full_page(value: &Value) -> bool {
+    page(value) && value.as_object().is_some_and(|value| value.len() == 4)
+        && value["margins"].as_object().is_some_and(|margins| margins.len() == 4)
+}
+
+fn format_change(kind: &str, value: &Value) -> bool {
+    let Some(object) = value.as_object() else { return false; };
+    let mut identity = object.clone();
+    let before = identity.remove("before").unwrap_or(Value::Null);
+    value["kind"] == "formatting" && ["actor","id","time"].iter().all(|key| !value[key].is_null())
+        && attributes("reviewChange", &Value::Object(identity))
+        && (before.is_null() || previous_properties(kind, &before))
+}
+
 fn attributes(kind: &str, value: &Value) -> bool {
     value.as_object().is_some_and(|obj| obj.iter().all(|(key, value)| match (kind, key.as_str()) {
         ("doc", "page") => page(value),
@@ -87,6 +122,8 @@ fn attributes(kind: &str, value: &Value) -> bool {
             choice(&value["kind"], &["insertion","deletion"]) && value["before"].is_null()
             && ["actor","id","time"].iter().all(|key| !value[key].is_null())
             && attributes("reviewChange",value)),
+        ("doc" | "page_break" | "paragraph" | "table_cell" | "table_header", "formatChange") =>
+            value.is_null() || format_change(kind, value),
         ("paragraph", "style") => choice(value, &["normal","title","subtitle","h1","h2","h3","h4","h5","h6"]),
         ("paragraph", "align") => value.is_null() || choice(value, &["left","right","center","justify"]),
         ("paragraph", "indent" | "firstIndent" | "rightIndent" | "spaceBefore" | "spaceAfter") =>
@@ -139,6 +176,7 @@ fn nodes(value: &Value, allowed: &[&str], depth: usize, count: &mut usize) -> bo
     let Some(kind) = object.get("type").and_then(Value::as_str) else { return false; };
     if !allowed.contains(&kind) || !allowed_fields(object, &["type","attrs","content","marks","text"])
         || object.get("attrs").is_some_and(|value| !attributes(kind, value)) { return false; }
+    if kind == "page_break" && value["attrs"]["section"].is_null() && !value["attrs"]["formatChange"].is_null() { return false; }
     if kind == "image" && value["attrs"]["src"].is_null() || kind == "link" && value["attrs"]["href"].is_null() {
         return false;
     }
@@ -168,13 +206,15 @@ fn nodes(value: &Value, allowed: &[&str], depth: usize, count: &mut usize) -> bo
         Some(content) => content.as_array().is_some_and(|items| !children.is_empty()
             && (kind == "paragraph" || !items.is_empty())
             && (kind != "table" || !items.iter().any(|row| !row["attrs"]["rowChange"].is_null()) ||
-                (items.iter().any(|row| row["attrs"]["rowChange"].is_null()) &&
-                    items.iter().all(|row| row["content"].as_array().is_some_and(|cells|
-                        cells.iter().all(|cell| cell["attrs"]["rowspan"].is_null() || cell["attrs"]["rowspan"]==1)))))
+                items.iter().all(|row| row["content"].as_array().is_some_and(|cells|
+                    cells.iter().all(|cell| cell["attrs"]["rowspan"].is_null() || cell["attrs"]["rowspan"]==1))))
+            // A pending break at the end of a list item joins the next item.
+            && (!matches!(kind, "bullet_list" | "ordered_list") || items.last().and_then(|item| item["content"].as_array())
+                .and_then(|blocks| blocks.last()).is_none_or(|block| block["attrs"]["breakChange"].is_null()))
             && items.iter().enumerate().all(|(i,node)| {
                 nodes(node, children, depth + 1, count) &&
                     (node["attrs"]["breakChange"].is_null() ||
-                        (kind=="doc" && items.get(i+1).is_some_and(|next| next["type"]=="paragraph")))
+                        items.get(i+1).map_or(kind == "list_item", |next| next["type"]=="paragraph"))
             })),
     }
 }
@@ -193,6 +233,14 @@ pub(super) fn review_transition(before: Option<&Value>, after: &Value, actor: uu
         }
     }
     fn collect<'a>(node: &'a Value, found: &mut HashMap<&'a str, (&'a Value, String, &'static str)>) -> bool {
+        let formatting=&node["attrs"]["formatChange"];
+        if !formatting.is_null() {
+            let Some(id)=formatting["id"].as_str() else {return false;};
+            // One decision may cover several nodes. Count them so a peer cannot extend it.
+            let entry=found.entry(id).or_insert_with(|| (formatting,String::new(),"formatChange"));
+            if entry.0!=formatting || entry.2!="formatChange" {return false;}
+            entry.1.push('.');
+        }
         let property=if node["type"]=="table_row" {"rowChange"} else {"breakChange"};
         let boundary=&node["attrs"][property];
         if !boundary.is_null() {

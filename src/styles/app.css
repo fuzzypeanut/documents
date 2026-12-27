@@ -327,5 +327,6 @@ body {
 @media print { .fp-peer-cursor { display: none; } .fp-peer-selection { background: transparent; } }
 
 .fp-editor .fp-review-formatting { text-decoration: underline dotted var(--accent); text-underline-offset: .18em; }
+.fp-editor [data-format-change] { box-shadow: -4px 0 0 -1px var(--accent); }
 .fp-editor [data-break-change]::after { content: '¶'; color: var(--accent); }
 .fp-editor [data-break-change="deletion"]::after { text-decoration: line-through; }

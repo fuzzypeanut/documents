@@ -1,3 +1,4 @@
+import { PARAGRAPH_PROPERTIES } from './formatting';
 import { PAPER_SIZES, validateMargins, type PageSetup } from './page';
 
 export const MAX_IMPORT_BYTES = 24 * 1024 * 1024;
@@ -29,6 +30,30 @@ export function validatePage(page: PageSetup) {
     !colorAllowed(page.color) || validateMargins(page)) throw new Error('Invalid page setup.');
 }
 
+/** Check the properties a rejected formatting change would restore. */
+function validatePrior(type: string, value: unknown) {
+  const prior = record(value);
+  const keys = type === 'paragraph' ? [...PARAGRAPH_PROPERTIES] : type === 'table_cell' || type === 'table_header' ? ['background'] :
+    type === 'doc' || type === 'page_break' ? ['page'] : [];
+  if (!keys.length || keys.some(key => !(key in prior))) throw new Error('Invalid previous formatting.');
+  fields(prior, type === 'paragraph' ? [...keys, 'list'] : keys);
+  if ('page' in prior) return validatePage(prior.page as PageSetup);
+  const { list, ...attrs } = prior;
+  if (type === 'paragraph') {
+    if (!['normal','title','subtitle','h1','h2','h3','h4','h5','h6'].includes(String(attrs.style)) ||
+        ![null,'left','right','center','justify'].includes(attrs.align as string | null)) throw new Error('Invalid previous formatting.');
+    for (const key of PARAGRAPH_PROPERTIES.slice(2)) {
+      const number = attrs[key];
+      if (number !== null && (typeof number !== 'number' || !Number.isFinite(number) || Math.abs(number) > 2000)) throw new Error('Invalid previous formatting.');
+    }
+    if (list != null) {
+      const { type: kind, listStyle, order } = fields(list, ['type', 'listStyle', 'order']);
+      if (!['bullet_list','ordered_list'].includes(String(kind)) || typeof listStyle !== 'string' || !/^[a-z\d-]{1,32}$/i.test(listStyle) ||
+          !Number.isInteger(order) || Number(order) < 0 || Number(order) > 100_000) throw new Error('Invalid previous list.');
+    }
+  } else if (attrs.background !== null && !colorAllowed(attrs.background)) throw new Error('Invalid previous formatting.');
+}
+
 export function validateTree(value: unknown): void {
   let count = 0;
   let bytes = 0;
@@ -43,6 +68,15 @@ export function validateTree(value: unknown): void {
       for (const [key, attr] of Object.entries(record(node.attrs))) {
         if (node.type === 'page_break' && key === 'section') {
           if (attr !== null) validatePage(attr as PageSetup);
+          continue;
+        }
+        if (key === 'formatChange') {
+          if (attr === null) continue;
+          const { before, ...identity } = record(attr);
+          if (identity.kind !== 'formatting' || !identity.id || !identity.actor || identity.time === undefined ||
+              (node.type === 'page_break' && !(node.attrs as Record<string, unknown>).section)) throw new Error('Invalid formatting revision.');
+          visit({ type: 'reviewChange', attrs: identity }, depth + 1, true);
+          if (before != null) validatePrior(String(node.type), before);
           continue;
         }
         if (key === 'page' || key === 'headerFooter') {
@@ -107,14 +141,15 @@ export function validateTree(value: unknown): void {
       if (node[field] === undefined) continue;
       const children = node[field];
       if (!Array.isArray(children) || children.length > 100_000) throw new Error('Invalid document structure.');
-      if (node.type==='table' && children.some(row=>row?.attrs?.rowChange)) {
-        if (!children.some(row=>!row?.attrs?.rowChange) ||
-            children.some(row=>row?.content?.some((cell:any)=>(cell?.attrs?.rowspan??1)!==1)))
-          throw new Error('Tracked table rows need one unchanged row and no vertical merges.');
-      }
+      if (node.type==='table' && children.some(row=>row?.attrs?.rowChange) &&
+          children.some(row=>row?.content?.some((cell:any)=>(cell?.attrs?.rowspan??1)!==1)))
+        throw new Error('Tracked table rows cannot have vertical merges.');
+      if (['bullet_list','ordered_list'].includes(String(node.type)) && children.at(-1)?.content?.at(-1)?.attrs?.breakChange)
+        throw new Error('A tracked paragraph break needs a following paragraph.');
       children.forEach((child,index)=>{
         visit(child,depth+1,field==='marks');
-        if (child.attrs?.breakChange && (node.type!=='doc' || children[index+1]?.type!=='paragraph'))
+        const joinsNextItem = node.type==='list_item' && index===children.length-1;
+        if (child.attrs?.breakChange && !joinsNextItem && children[index+1]?.type!=='paragraph')
           throw new Error('A tracked paragraph break needs a following paragraph.');
       });
     }

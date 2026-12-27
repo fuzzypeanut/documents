@@ -1,0 +1,60 @@
+# PRD 0049 — Documents Office fidelity
+
+Status: **Done.** Microsoft Word results are a manual owner item. The rest of Documents Increment 4. The [Documents PRD](0014-documents-native.md) holds the shared context, and [0014-4](0014-4-documents-office-interoperability.md) holds the first qualified subset and the gates O1 to O5 and R1 to R4.
+
+## Requirements
+
+Each of these is an explicit acceptance gate in the Documents PRD that the first subset did not meet:
+
+- Section breaks and section-specific page layouts.
+- Advanced pagination, including multi-page tables.
+- Floating objects and advanced image positioning.
+- Full tracked-review interchange with DOCX and ODT.
+- Threaded comment interchange.
+- Font fidelity and broader compatibility, with the fixtures of gate O4 and independent Office-compatible clients.
+
+Each needs real document fixtures, explicit warnings or refusal for unsupported content, and the verification rules of gate O4. Results with actual Microsoft Office are manual and go on the [owner checklist](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/docs/owner-checklist.md#client-interoperability).
+
+## Provisional decisions
+
+These took the recommended answer and wait for the owner's confirmation:
+
+- A construct that stops conversion with a message and keeps the original file satisfies "explicit warnings or refusal".
+- "Full" tracked review means every property the editor can hold. A tracked change to anything else is never accepted or rejected silently: conversion stops.
+- OpenDocument has no element for tracked table rows, page setup, cell color or the previous state of formatting. Documents stores those in extension attributes and warns that other editors may drop them.
+
+## What each requirement covers
+
+| Requirement | Kept and verified | Refused with a message |
+| --- | --- | --- |
+| Section breaks and layouts | Next-page sections with their own paper and margins. Later sections share the document's header and footer. | Continuous sections, columns, custom paper sizes, headers that differ between sections, restarted page numbers. |
+| Advanced pagination | Tables that cross pages repeat their header and keep merged rows together. A paragraph keeps at least two lines on each side of a page boundary. | None. A merged row group taller than a page and "keep with next" follow the editor's own layout. |
+| Floating objects and images | Inline, centered, and left or right wrapped images. Text distances are approximate. | Fixed offsets, shapes, text boxes, cropping. |
+| Tracked review | Text; character and paragraph formatting; paragraph breaks in body text, headings, lists and cells; list membership; table rows and whole proposed tables; cell color; paper size and margins. | Table layout, merged cells, vertical merges in a table with row changes, nested list levels, tracked objects and links. |
+| Threaded comments | Replies, resolved state and the selected range. A comment may start inside a tracked change in Word. | Nested threads, which neither Word nor Documents creates. |
+| Fonts and compatibility | Font names, theme fonts and substitution warnings. Named styles, nested and continued lists, Word page fields and header tabs. | Footnotes, content controls, custom numbering formats, embedded objects. |
+
+Two cases convert with a warning instead. A Word move opens as a deletion and an insertion. A Writer change that crosses paragraphs opens as one decision for each text part and paragraph break.
+
+## Evidence, 2026-12-27
+
+- **Round trips.** The [fidelity browser tests](../../tests/e2e/fidelity.spec.ts) save each sample as DOCX and ODT, reopen it and compare the whole document. They then accept and reject every change in both the original and the reopened copy and compare the results.
+- **Word structure.** Packages written the way Word writes them cover tracked rows with tracked text inside, comments that divide a change, comment identifier parts, style numbering, page fields and inherited section headers.
+- **Service.** [The backend fixture](../../tests/backend.py) refuses invalid previous properties, a forged author, and a peer who extends or rewrites another person's decision. A peer can still decide it.
+- **Collaboration.** Unit tests cover suggesting, editing around a pending decision, undoing a proposal, and two clients that converge after a peer rejects it.
+- **Independent client.** LibreOffice Writer 24.2.7.2 opened every sample. The [verifier](../../tests/fixtures/office/verify-writer.py) checks page counts and sizes, replies, table headers and revision markers in both directions. Files that Writer saved again are retained in [`fidelity/writer`](../../tests/fixtures/office/fidelity/writer/), and the browser tests reopen and decide them.
+- **Schema.** Every generated DOCX part except the Microsoft comment extension passed the ISO/IEC 29500-4 transitional WordprocessingML schema in a one-time local check.
+
+Observed limits in Writer 24.2.7.2:
+
+| Writer action | Result |
+| --- | --- |
+| Saves a DOCX | Keeps text, break, character and paragraph formatting decisions. Drops table row, page setup and cell color decisions. Documents warns about rows before the DOCX download. |
+| Saves an ODT | Keeps text and break decisions, and character formatting without its previous state. Drops the extension attributes. Documents warns before the ODT download. |
+| Converts an ODT with replies to DOCX | Keeps the text and flattens the thread. Documents warns before the ODT download. |
+
+Exact rendering and embedded fonts are not qualified: font availability and metrics differ by client.
+
+Regenerate the samples with `OFFICE_OUTPUT=/writable/folder bash tests/e2e.sh office fidelity`. The three `writer-*.odt` files and `fidelity/writer/paragraphs.odt` came from Writer converting small synthetic DOCX files. Other software may discard the extension attributes when it saves a document again, after which a formatting change can only be accepted.
+
+These checks do not qualify a Registry installation or Microsoft Word.

@@ -211,7 +211,7 @@ export class AppState {
       reviewTransaction: (state, transaction) => {
         const reviewed = reviewTransaction(state, transaction, this.mode, this.services.user.id);
         if (!reviewed) this.toast(this.mode === 'suggesting' ? unsupportedSuggestion :
-          'Accept or reject the pending change before replacing its text.');
+          'Accept or reject the pending change before replacing its text or structure.');
         return reviewed;
       },
       onTransaction: (tr, state) => this.onTransaction(tr, state),
@@ -696,10 +696,10 @@ export class AppState {
 
   async exportAs(format: DocumentFormat) {
     if (!this.editor || !format.export) return;
-    if (format.id === 'docx' && this.reviewChanges.some(entry=>entry.ranges[0].row!==undefined) &&
+    if (format.id === 'docx' && this.reviewChanges.some(entry=>entry.ranges[0].scope==='row') &&
       !window.confirm('LibreOffice Writer may discard pending table row decisions when saving this Word document. Keep a FuzzyPeanut copy for review. Download DOCX anyway?')) return;
-    if (format.id === 'odt' && this.reviewChanges.some(entry=>entry.change.kind==='formatting') &&
-      !window.confirm('Other editors may discard prior formatting when saving this document. Keep a FuzzyPeanut copy to retain the option to reject changes. Download ODT anyway?')) return;
+    if (format.id === 'odt' && this.reviewChanges.some(entry=>entry.change.kind==='formatting' || entry.ranges[0].scope==='row') &&
+      !window.confirm('OpenDocument has no standard form for some pending decisions. Other editors may discard table row, page setup and formatting decisions when saving this document. Keep a FuzzyPeanut copy to retain the option to reject changes. Download ODT anyway?')) return;
     if (format.id === 'odt' && this.comments.some(thread=>thread.replies.length) &&
       !window.confirm('Some Office clients flatten replies into separate comments when converting ODT to DOCX. Download ODT anyway?')) return;
     if (this.reviewChanges.length && !['fpdoc','docx','odt'].includes(format.id)) {
@@ -1132,6 +1132,7 @@ export class AppState {
     const view = this.editor.view;
     const transaction = decideChanges(view.state, accept, id);
     if (transaction) view.dispatch(transaction);
+    else this.toast('This decision depends on another pending change or on formatting the file did not keep. Decide the related changes first.', 'error');
   }
 
   async exportPdf() {

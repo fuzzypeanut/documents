@@ -1,9 +1,11 @@
-import type {Node as PMNode} from 'prosemirror-model';
+import type {Mark,Node as PMNode} from 'prosemirror-model';
 import type JSZip from 'jszip';
 import {bitmap} from '../../model/raster';
 import {docFromJSON, docToJSON} from '../../model/document';
 import {DEFAULT_PAGE, PAPER_SIZES, validateMargins, type PageSetup, type HeaderFooterSetup} from '../../model/page';
+import {breakHasTarget} from '../../model/formatting';
 import {schema} from '../../model/schema';
+import {DEFAULT_FONT,styleDef} from '../../model/styles';
 
 export type Package = JSZip;
 export const XML = '<?xml version="1.0" encoding="UTF-8"?>';
@@ -68,8 +70,8 @@ export function resolvePage(width:number,height:number,margins:PageSetup['margin
   return page;
 }
 
-export function documentContent(blocks:PMNode[],page?:PageSetup,headerFooter?:HeaderFooterSetup) {
-  const doc=schema.node('doc',{...(page&&{page}),...(headerFooter&&{headerFooter})},blocks.length?blocks:[schema.node('paragraph')]);
+export function documentContent(blocks:PMNode[],page?:PageSetup,headerFooter?:HeaderFooterSetup,formatChange:unknown=null) {
+  const doc=schema.node('doc',{...(page&&{page}),...(headerFooter&&{headerFooter}),formatChange},blocks.length?blocks:[schema.node('paragraph')]);
   const content=docToJSON(doc);
   docFromJSON(content);
   return content;
@@ -116,6 +118,28 @@ export function guardArchive(zip:Package) {
   if (Object.keys(zip.files).some(name=>/(^|\/)(vbaProject[^/]*|embeddings|activex|scripts|basic|Object ?\d+)(\/|$)/i.test(name))) {
     notSupported('macros, scripts or embedded objects');
   }
+}
+
+/** A pending paragraph mark can only be decided while a paragraph follows it. */
+export function checkBreaks<T extends readonly PMNode[]>(blocks:T):T {
+  const visit=(node:PMNode,parent:PMNode,index:number,list:PMNode|null,itemIndex:number)=>{
+    if (node.attrs.breakChange && !breakHasTarget(parent,index,list,itemIndex))
+      notSupported('a tracked paragraph mark beside a table, list or section boundary');
+    if (!node.isTextblock) node.forEach((item,_,i)=>visit(item,node,i,node.type===schema.nodes.list_item?parent:null,index));
+  };
+  const doc=schema.nodes.doc.create(null,blocks);
+  doc.forEach((node,_,index)=>visit(node,doc,index,null,0));
+  return blocks;
+}
+
+/** Formatting the editor's own paragraph style already supplies is not repeated on every run. */
+export function withoutStyleMarks(marks:Mark[],style:string) {
+  const def=styleDef(style);
+  return marks.filter(mark=>!(
+    (mark.type.name==='fontFamily'&&mark.attrs.family===DEFAULT_FONT)||
+    (mark.type.name==='fontSize'&&mark.attrs.size===def.fontSize)||
+    (mark.type.name==='color'&&mark.attrs.color.toLowerCase()===(def.color??'#000000'))||
+    (mark.type.name==='italic'&&def.italic)));
 }
 
 /** The selected file remains local. Saving a copy never reserializes or opens the package. */

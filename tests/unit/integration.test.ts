@@ -143,6 +143,37 @@ describe('collaboration authority', () => {
     expect(pendingChanges(a.doc).map(item=>item.change.actor)).toEqual(['b']);
   });
 
+  it('converges a paragraph and page decision with a peer edit, then a peer rejection', async () => {
+    const authority = new MemoryCollabAuthority();
+    const { doc, version } = await authority.snapshot('structure');
+    const base = docFromJSON(doc);
+    const client = (clientID: string) => EditorState.create({ doc: base, plugins: [collab({ version, clientID })] });
+    let a = client('a'), b = client('b');
+    const sync = async (state: EditorState) => {
+      for (let round = 0; round < 5; round++) {
+        const updates = await authority.stepsSince('structure', getVersion(state));
+        if (updates.steps.length) state = state.apply(receiveTransaction(state, updates.steps.map(step => Step.fromJSON(schema, step)), updates.clientIDs));
+        const next = sendableSteps(state);
+        if (!next) return state;
+        await authority.push('structure', next.version, JSON.parse(JSON.stringify(next.steps)), next.clientID);
+      }
+      throw new Error('Review clients did not converge');
+    };
+    const page = { ...base.attrs.page, size: 'a4' };
+    a = a.apply(reviewTransaction(a, a.tr.setNodeMarkup(0, undefined, { ...a.doc.firstChild!.attrs, align: 'center' }), 'suggesting', 'a')!);
+    a = a.apply(reviewTransaction(a, a.tr.setDocAttribute('page', page), 'suggesting', 'a')!);
+    b = b.apply(reviewTransaction(b, b.tr.insertText('Peer text', 1), 'editing', 'b')!);
+    a = await sync(a); b = await sync(b); a = await sync(a);
+    expect(a.doc.eq(b.doc)).toBe(true);
+    expect(pendingChanges(b.doc).map(entry => entry.ranges[0].scope)).toEqual(['page', 'paragraph']);
+    b = await sync(b.apply(decideChanges(b, false)!));
+    a = await sync(a);
+    expect(a.doc.eq(b.doc)).toBe(true);
+    expect(a.doc.attrs.page).toEqual(base.attrs.page);
+    expect(a.doc.firstChild!.attrs.align).toBeNull();
+    expect(a.doc.textContent).toBe('Peer text');
+  });
+
   it('converges two clients editing concurrently', async () => {
     const authority = new MemoryCollabAuthority();
     const { doc, version } = await authority.snapshot('d');
@@ -220,7 +251,7 @@ describe('formatting and structural decisions',()=>{
   it('accepts and rejects both paragraph splits and joins',()=>{
     const state=start();
     const split=state.apply(reviewTransaction(state,state.tr.split(3),'suggesting','actor')!);
-    expect(pendingChanges(split.doc)[0].ranges[0].boundary).toBe(true);
+    expect(pendingChanges(split.doc)[0].ranges[0].scope).toBe('break');
     expect(split.apply(decideChanges(split,false)!).doc.eq(state.doc)).toBe(true);
     const accepted=split.apply(decideChanges(split,true)!);
     expect(accepted.doc.childCount).toBe(2);

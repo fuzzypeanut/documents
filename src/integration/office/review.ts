@@ -4,10 +4,11 @@ import { docFromJSON, docToJSON, newId, type DocContentJSON } from '../../model/
 import { schema } from '../../model/schema';
 import type { ChangeKind } from '../../engine/review';
 import { notSupported } from './common';
+import { marker } from './notes';
 
-const importedActor = '00000000-0000-0000-0000-000000000000';
+export const importedActor = '00000000-0000-0000-0000-000000000000';
 
-export function sourceChange(kind: ChangeKind, author = '', date = '', before: unknown[]|null=null) {
+export function sourceChange(kind: ChangeKind, author = '', date = '', before: unknown[]|Record<string, unknown>|null=null) {
   const parsed = date ? Date.parse(date) : 0;
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > 253_402_300_799_999) return notSupported('an invalid tracked-change date');
   const source = author.trim();
@@ -20,14 +21,16 @@ export function attributeImportedReview(content: DocContentJSON, actor: string) 
   const doc = docFromJSON(content);
   const transform = new Transform(doc);
   const ids = new Map<string,string>();
+  const claim = (change: Record<string, unknown>) => {
+    const id = ids.get(change.id as string) ?? newId('s');
+    ids.set(change.id as string, id);
+    return { ...change, id, actor, source: change.source ?? 'Imported reviewer' };
+  };
+  if (doc.attrs.formatChange) transform.setDocAttribute('formatChange', claim(doc.attrs.formatChange));
   doc.descendants((node, position) => {
-    const field=node.type===schema.nodes.table_row?'rowChange':'breakChange';
-    const change=node.attrs[field];
-    if (change) {
-      transform.setNodeMarkup(position,undefined,{...node.attrs,[field]:{
-        ...change,id:newId('s'),actor,source:change.source??'Imported reviewer',
-      }});
-    }
+    const pending=(['rowChange','breakChange','formatChange'] as const).filter(field=>node.attrs[field]);
+    if (pending.length) transform.setNodeMarkup(position,undefined,{...node.attrs,
+      ...Object.fromEntries(pending.map(field=>[field,claim(node.attrs[field])]))});
     const mark = node.marks.find(mark => mark.type === schema.marks.reviewChange);
     if (!mark || !node.isText) return;
     let id = ids.get(mark.attrs.id);
@@ -50,16 +53,23 @@ export function dateOf(mark: Mark) {
 }
 
 /** Keep one review decision across adjacent formatting runs, never across a block boundary. */
-export function reviewRenderer() {
+export function reviewRenderer(divisible = false) {
   const seen = new Set<string>();
   return (paragraph: PMNode, inline: (node: PMNode) => string, revision: (mark: Mark, runs: string) => string) => {
     let result = '';
+    // Word can repeat one change on both sides of a comment anchor. Import joins the parts again.
+    let last: string | undefined;
     for (let index = 0; index < paragraph.childCount;) {
       const node = paragraph.child(index++);
       const mark = node.marks.find(m => m.type === schema.marks.reviewChange);
-      if (!mark) { result += inline(node); continue; }
-      if (seen.has(mark.attrs.id)) return notSupported('non-contiguous or cross-paragraph tracked changes');
+      if (!mark) {
+        if (!marker(node)) last = undefined;
+        result += inline(node);
+        continue;
+      }
+      if (seen.has(mark.attrs.id) && !(divisible && last === mark.attrs.id)) return notSupported('non-contiguous or cross-paragraph tracked changes');
       seen.add(mark.attrs.id);
+      last = mark.attrs.id;
       let runs = '';
       for (let current = node;;) {
         if (!current.isText || /[\r\n\t]/.test(current.text!) || schema.marks.link.isInSet(current.marks))

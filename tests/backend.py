@@ -241,14 +241,57 @@ def settings():
     pending["content"][0]["content"][0].pop("content")
     request("PUT",path="sharing/"+table_id,fields={"recipient":other,"role":"revoked"})
     table["content"][0]["content"].pop()
+    assert request(id=request("POST",fields={**payload,"content":table},expected=201)["id"])["content"] == table
+    merged={**row,"content":[{**row["content"][0],"attrs":dict(rowspan=2)}]}
+    table["content"][0]["content"].append(merged)
     request("POST",fields={**payload,"content":table},expected=400)
-    table["content"][0]["content"].append(row)
+    table["content"][0]["content"][1]=row
     boundary["actor"] = other
     request("POST",fields={**payload,"content":table},expected=400)
     request("POST",fields={**payload,"content":review},expected=400)
     boundary["actor"] = actor
     format_change["before"] = [dict(type="image")]
     request("POST",fields={**payload,"content":review},expected=400)
+    plain = dict(style="normal",align=None,indent=0,firstIndent=0,rightIndent=0,lineHeight=None,spaceBefore=None,spaceAfter=None)
+    paper = dict(size="a4",orientation="portrait",margins=dict(top=72,bottom=72,left=72,right=72),color="#ffffff")
+    pending = lambda digit, before, **extra: {**dict(id="s"+digit*16,actor=actor,kind="formatting",source=None,time=1234,before=before),**extra}
+    shaded = dict(type="table_cell",attrs=dict(background="#ffeeaa",formatChange=pending("b",dict(background=None))),content=[dict(type="paragraph")])
+    item = lambda **attrs: dict(type="list_item",content=[dict(type="paragraph",attrs=attrs)])
+    boundary = dict(id="sdddddddddddddddd",actor=actor,kind="insertion",source=None,time=1234)
+    structured = dict(type="doc",attrs=dict(page=paper,formatChange=pending("a",dict(page={**paper,"size":"letter"}))),content=[
+        dict(type="paragraph",attrs=dict(align="center",formatChange=pending("c",{**plain,"list":dict(type="bullet_list",listStyle="disc",order=1)}))),
+        dict(type="paragraph",attrs=dict(align="center",formatChange=pending("c",{**plain,"list":dict(type="bullet_list",listStyle="disc",order=1)}))),
+        dict(type="bullet_list",content=[item(breakChange=boundary),item()]),
+        dict(type="table",content=[dict(type="table_row",content=[shaded])]),
+        dict(type="page_break",attrs=dict(section=paper,formatChange=pending("e",dict(page=paper)))), dict(type="paragraph")])
+    structured_id = request("POST",fields={**payload,"content":structured},expected=201)["id"]
+    assert request(id=structured_id)["content"] == structured
+    def altered(edit):
+        copy = json.loads(json.dumps(structured))
+        edit(copy, copy["content"])
+        return {**payload,"content":copy}
+    first = lambda content: content[0]["attrs"]["formatChange"]
+    for edit in (
+        lambda doc, content: first(content)["before"].update(style="unknown"),
+        lambda doc, content: first(content)["before"].pop("indent"),
+        lambda doc, content: first(content)["before"].update(extra=1),
+        lambda doc, content: first(content)["before"]["list"].update(type="table"),
+        lambda doc, content: first(content).update(kind="insertion"),
+        lambda doc, content: first(content).update(actor=other),
+        lambda doc, content: doc["attrs"]["formatChange"]["before"]["page"].pop("margins"),
+        lambda doc, content: content[2]["content"].pop(),
+        lambda doc, content: content[3]["content"][0]["content"][0]["attrs"]["formatChange"].update(before=dict(background="red;x")),
+        lambda doc, content: content[4]["attrs"].update(section=None),
+    ):
+        request("POST",fields=altered(edit),expected=400)
+    request("PUT",path="sharing/"+structured_id,fields={"recipient":other,"role":"editor"})
+    # A peer cannot extend, rewrite or invent a decision in the author's name, but can decide it.
+    extend = altered(lambda doc, content: content.append(dict(type="paragraph",attrs=dict(formatChange=first(content)))))
+    rewrite = altered(lambda doc, content: [part["attrs"]["formatChange"]["before"].update(indent=36) for part in content[:2]])
+    for fields in (extend, rewrite):
+        request("PUT",structured_id,fields,1,who=other,expected=400)
+    request("PUT",structured_id,altered(lambda doc, content: [part["attrs"].pop("formatChange") for part in content[:2]]),1,who=other)
+    print("PASS paragraph, list, cell and page decisions keep valid previous properties and their author")
     print("PASS paragraph and row decisions and prior marks reject invalid styles and forged authors or text")
     existing = blank()
     assert request(id=existing)["content"] == payload["content"]

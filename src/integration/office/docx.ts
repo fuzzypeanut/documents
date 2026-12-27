@@ -8,7 +8,10 @@ import {schema} from '../../model/schema';
 import {DEFAULT_HEADER_FOOTER, DEFAULT_PAGE, pageDimensionsPt, type HeaderFooterContent} from '../../model/page';
 import type {DocumentFormat,ExportInput} from '../types';
 import {openOfficeArchive} from './archive';
-import {XML,attribute,child,children,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml} from './common';
+import {LIST_STEP,listBuilder,wordList,wordNumbering,type WordList} from './numbering';
+import {PARAGRAPH_PROPERTIES,type ListMembership} from '../../model/formatting';
+import {DEFAULT_FONT,DEFAULT_FONT_SIZE,PARAGRAPH_STYLES,styleDef} from '../../model/styles';
+import {XML,attribute,checkBreaks,child,children,withoutStyleMarks,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml} from './common';
 
 const word='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const relation='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -48,6 +51,46 @@ function splitMoves(root:Element) {
   return moves.length>0;
 }
 
+/** Word marks a tracked row and also its text. The row decision covers both when the same author made them. */
+function foldRowText(root:Element) {
+  for (const row of descendants(root,'tr')) {
+    const change=children(row,'trPr').flatMap(props=>children(props)).find(el=>['ins','del'].includes(el.localName));
+    if (!change) continue;
+    for (const inner of descendants(row,change.localName)) {
+      if (inner===change || attribute(inner,'author')!==attribute(change,'author')) continue;
+      if (inner.parentElement?.localName==='rPr') {inner.remove();continue;}
+      if (inner.parentElement?.localName!=='p') continue;
+      for (const part of descendants(inner,'delText')) {
+        const text=root.ownerDocument.createElementNS(word,'w:t');
+        text.textContent=part.textContent;
+        part.replaceWith(text);
+      }
+      inner.replaceWith(...Array.from(inner.childNodes));
+    }
+  }
+}
+
+const NOTE_PARTS=['commentRangeStart','commentRangeEnd'];
+/** The nearest earlier sibling, looking past comment anchors, which may divide one change. */
+function precedingContent(node:Element) {
+  let previous=node.previousElementSibling;
+  while (previous && (NOTE_PARTS.includes(previous.localName) ||
+    (previous.localName==='r' && !!child(previous,'commentReference') && children(previous).every(el=>['rPr','commentReference'].includes(el.localName)))))
+    previous=previous.previousElementSibling;
+  return previous;
+}
+const sameOrigin=(a:Element|null,b:Element|null)=>!!a&&!!b&&a.localName===b.localName&&
+  attribute(a,'author')===attribute(b,'author')&&attribute(a,'date')===attribute(b,'date');
+
+const serialize=(node:Element)=>new XMLSerializer().serializeToString(node);
+/** Compare two property lists after leaving out the parts the caller handles itself. */
+function sameProperties(a:Element|null,b:Element|null,except:string[]) {
+  const values=(node:Element|null)=>children(node).filter(el=>!except.includes(el.localName)&&!el.localName.endsWith('Change')).map(serialize).sort();
+  return JSON.stringify(values(a))===JSON.stringify(values(b));
+}
+const PAGE_PARTS=['pgSz','pgMar'];
+const PARAGRAPH_PARTS=['pStyle','numPr','spacing','ind','jc','rPr','sectPr'];
+
 async function readDocx(file:Blob,filename:string) {
   if (file.size>16*1024*1024) throw new Error('DOCX packages must be 16 MiB or smaller.');
   const zip=await openOfficeArchive(await file.arrayBuffer());
@@ -56,6 +99,7 @@ async function readDocx(file:Blob,filename:string) {
   const root=(await xml(zip,'word/document.xml'))!;
   if (root.namespaceURI!==word || root.localName!=='document') return notSupported('an unsupported Word document format');
   const moved=splitMoves(root);
+  foldRowText(root);
   for (const [tag,label] of Object.entries({altChunk:'embedded alternate content',footnoteReference:'footnotes',endnoteReference:'endnotes',object:'embedded objects',pict:'legacy drawings',sdt:'content controls',instrText:'advanced fields',fldSimple:'advanced fields'})) {
     if (descendants(root,tag).length) notSupported(label);
   }
@@ -63,13 +107,15 @@ async function readDocx(file:Blob,filename:string) {
   for (const change of changes) {
     if (change.parentElement?.localName==='trPr' && change.parentElement.parentElement?.localName==='tr' &&
         change.parentElement.parentElement.parentElement?.localName==='tbl' && !children(change).length) continue;
-    if (change.parentElement?.localName==='rPr' && change.parentElement.parentElement?.localName==='pPr' &&
-        change.parentElement.parentElement.parentElement?.nextElementSibling?.localName==='p' && !children(change).length) continue;
+    if (change.parentElement?.localName==='rPr' && change.parentElement.parentElement?.localName==='pPr' && !children(change).length) continue;
     const expected=change.localName==='ins'?'t':'delText';
     if (change.parentElement?.localName!=='p' || !children(change).length ||
       children(change).some(run=>run.localName!=='r'||children(run).some(part=>!['rPr',expected].includes(part.localName))))
       return notSupported('tracked changes outside supported Word paragraph text');
   }
+  // Formatting of an invisible paragraph mark has no text to show or decide.
+  const markFormatting=descendants(root,'rPrChange').filter(change=>change.parentElement?.parentElement?.localName==='pPr');
+  for (const change of markFormatting) change.remove();
   const formatting=descendants(root,'rPrChange');
   for(const change of formatting) {
     const run=change.parentElement?.parentElement;
@@ -78,21 +124,20 @@ async function readDocx(file:Blob,filename:string) {
         children(change.parentElement,'rPrChange').length!==1)
       return notSupported('nested or non-text formatting revisions');
   }
-  if (['pPrChange','sectPrChange','tblPrChange','tblGridChange','trPrChange','tcPrChange','numberingChange','cellIns','cellDel','cellMerge','customXmlInsRangeStart','customXmlDelRangeStart'].some(tag=>descendants(root,tag).length))
-    return notSupported('tracked formatting or structural changes');
-  if (Object.keys(zip.files).some(name=>/\/comments(?:Extensible|Ids)\.xml$/i.test(name)))
-    return notSupported('extended Word comment metadata');
+  if (['tblPrChange','tblGridChange','trPrChange','numberingChange','cellIns','cellDel','cellMerge','customXmlInsRangeStart','customXmlDelRangeStart'].some(tag=>descendants(root,tag).length))
+    return notSupported('tracked changes to table layout, merged cells or legacy numbering');
   const body=child(root,'body');
   if (!body) throw new Error('DOCX document body is missing.');
-  const sections=descendants(root,'sectPr');
+  const sections=descendants(root,'sectPr').filter(part=>part.parentElement?.localName!=='sectPrChange');
+  const columns=(part:Element)=>Number(attribute(child(part,'cols'),'num')??1)>1;
+  if (sections.some(columns)) return notSupported('a multi-column Word section');
   if (sections.length>100 || sections.some(part=>part.parentElement!==body && (
       part.parentElement?.localName!=='pPr'||part.parentElement.parentElement?.parentElement!==body)))
     return notSupported('nested or excessive Word sections');
   const split=sections.filter(part=>part.parentElement!==body);
-  if (split.length && (!child(body,'sectPr') || sections.some(part=>
-      !['nextPage',undefined].includes(value(part,'type'))||children(part,'headerReference').length||
-      children(part,'footerReference').length||Number(attribute(child(part,'cols'),'num')??1)>1)))
-    return notSupported('continuous, multi-column or individually numbered headers and footers in Word sections');
+  if (split.length && (!child(body,'sectPr') || sections.slice(1).some(part=>
+      !['nextPage',undefined].includes(value(part,'type'))||attribute(child(part,'pgNumType'),'start')!==undefined)))
+    return notSupported('a continuous or separately numbered Word section');
   const relationships=await xml(zip,'word/_rels/document.xml.rels',true);
   if (children(relationships,'Relationship').some(ref=>attribute(ref,'TargetMode')==='External'&&!attribute(ref,'Type')?.endsWith('/hyperlink')))
     return notSupported('an external resource reference');
@@ -141,6 +186,7 @@ async function readDocx(file:Blob,filename:string) {
   if (split.length) warnings.add('Section paper sizes and margins are preserved. Pagination may differ from Word.');
   if (formatting.length) warnings.add('Pending Word character formatting can be accepted or rejected.');
   if (moved) warnings.add('A tracked move opens as a separate deletion and insertion. Accept or reject both sides together.');
+  if (markFormatting.length) warnings.add('Tracked formatting of paragraph marks changes no visible text and is not kept.');
   if (changes.length) warnings.add('Pending Word text changes remain editable. Imported changes are stored under your account, with source author names and dates retained as supplied by the file.');
   if (notes.size) warnings.add('Word comments will be saved under your account. Original author and date labels are preserved inside the comment text.');
   if (descendants(root,'rPr').some(prop=>children(prop).some(el=>!['rStyle','b','i','u','strike','rFonts','sz','color','shd','vertAlign','highlight','lang','szCs','bCs','iCs','rtl','noProof'].includes(el.localName))))
@@ -191,25 +237,35 @@ async function readDocx(file:Blob,filename:string) {
     return [...result.values()];
   }
 
-  async function paragraph(element:Element):Promise<PMNode[]> {
-    const props=child(element,'pPr');
+  const numberingOf=wordNumbering(numbering,warnings);
+  /** Read the numbering that applies directly or through the paragraph style. */
+  function listOf(props:Element|null,count=true):WordList|null {
+    const chain=styleChain(value(props,'pStyle')??'Normal').map(style=>child(style,'pPr'));
+    const sources=[...chain,props].map(prop=>child(prop,'numPr')).filter(Boolean) as Element[];
+    const id=sources.map(num=>value(num,'numId')).filter(Boolean).at(-1);
+    const level=sources.map(num=>value(num,'ilvl')).filter(Boolean).at(-1);
+    return id && id!=='0' ? numberingOf(id,level,count) : null;
+  }
+  function paragraphAttributes(props:Element|null,list:WordList|null) {
     const styleId=value(props,'pStyle');
     const chain=styleChain(styleId??'Normal');
     const styleName=editorStyle(value(chain.at(-1)??null,'name')??styleId??'Normal');
-    if (styleId && styleName==='normal' && !/^normal$|^defaultparagraphfont$/i.test(styleId))
+    if (styleId && styleName==='normal' && !/^normal$|^defaultparagraphfont$|^listparagraph$/i.test(styleId))
       warnings.add('Custom paragraph styles were imported as editable formatting; their style names are not retained.');
-    const attrs:Record<string,unknown>={style:styleName};
+    const attrs:Record<string,unknown>={style:styleName,align:null,indent:0,firstIndent:0,rightIndent:0,lineHeight:null,spaceBefore:null,spaceAfter:null};
+    let left:number|undefined;
     for (const prop of [...chain.map(style=>child(style,'pPr')),props]) {
+      if (prop===props && list?.indent!==undefined) left=list.indent;
       const align=value(prop,'jc');
-      if (align && ['left','center','right','both'].includes(align)) attrs.align=align==='both'?'justify':align;
+      const known=align && ({left:'left',start:'left',center:'center',right:'right',end:'right',both:'justify'} as Record<string,string>)[align];
+      if (known) attrs.align=known==='left'?null:known;
       const indentation=child(prop,'ind');
-      const left=numeric(attribute(indentation,'left')??attribute(indentation,'start'),20);
+      left=numeric(attribute(indentation,'left')??attribute(indentation,'start'),20)??left;
       const right=numeric(attribute(indentation,'right')??attribute(indentation,'end'),20);
       const first=numeric(attribute(indentation,'firstLine'),20);
       const hanging=numeric(attribute(indentation,'hanging'),20);
-      if (left!==undefined) attrs.indent=left;
       if (right!==undefined) attrs.rightIndent=right;
-      if (first!==undefined||hanging!==undefined) attrs.firstIndent=first??-hanging!;
+      if (first!==undefined||hanging!==undefined) attrs.firstIndent=hanging!==undefined?-hanging:first;
       const spacing=child(prop,'spacing');
       for (const [key,source] of [['spaceBefore','before'],['spaceAfter','after']] as const) {
         const number=numeric(attribute(spacing,source),20);
@@ -219,10 +275,47 @@ async function readDocx(file:Blob,filename:string) {
       if (line && (!attribute(spacing,'lineRule')||attribute(spacing,'lineRule')==='auto')) attrs.lineHeight=line;
       else if (line) warnings.add('An exact Word line height was converted to the default line height.');
     }
+    if (left!==undefined) attrs.indent=list?left-LIST_STEP*(list.level+1):left;
+    // The hanging part of a list paragraph holds its marker, which the editor places itself.
+    if (list && Number(attrs.firstIndent)<0) attrs.firstIndent=0;
+    const def=styleDef(styleName);
+    if (attrs.spaceBefore===def.spaceBefore) attrs.spaceBefore=null;
+    if (attrs.spaceAfter===def.spaceAfter) attrs.spaceAfter=null;
+    return {attrs,chain,styleId,styleName};
+  }
+  const membership=(list:WordList|null):ListMembership|null=>list&&{type:list.type,listStyle:list.listStyle,order:list.order};
+  function paragraphChange(props:Element|null,attrs:Record<string,unknown>,list:WordList|null) {
+    const records=children(props,'pPrChange');
+    if (!records.length) return null;
+    const old=child(records[0],'pPr');
+    if (records.length>1) return notSupported('conflicting Word paragraph formatting changes');
+    const oldList=listOf(old,false);
+    const before=paragraphAttributes(old,oldList).attrs;
+    const moved=oldList?.key!==list?.key||oldList?.level!==list?.level;
+    if (moved && (oldList?.level||list?.level)) return notSupported('a tracked change of a nested Word list level');
+    if (!sameProperties(old,props,PARAGRAPH_PARTS)) {
+      if (!moved && PARAGRAPH_PROPERTIES.every(key=>before[key]===attrs[key]))
+        return notSupported('a tracked change to Word paragraph settings the editor cannot show');
+      warnings.add('Some tracked Word paragraph settings have no equivalent in the editor. Only the visible formatting can be rejected.');
+    }
+    if (!moved && PARAGRAPH_PROPERTIES.every(key=>before[key]===attrs[key])) return null;
+    warnings.add('Pending Word paragraph formatting can be accepted or rejected.');
+    return sourceChange('formatting',attribute(records[0],'author'),attribute(records[0],'date'),{...before,...(moved&&{list:membership(oldList)})}).attrs;
+  }
+
+  async function paragraph(element:Element,list:WordList|null):Promise<PMNode[]> {
+    const props=child(element,'pPr');
+    const {attrs,chain,styleName}=paragraphAttributes(props,list);
     const result:PMNode[]=[];
     let inline:PMNode[]=[];
-    const flush=()=>{result.push(schema.node('paragraph',attrs,inline));inline=[];};
+    const change=paragraphChange(props,attrs,list);
+    const flush=()=>{result.push(schema.node('paragraph',{...attrs,formatChange:change},inline));inline=[];};
+    let lastReview:Mark|undefined;
     if (child(props,'pageBreakBefore') && !['0','false','off'].includes(value(props,'pageBreakBefore')??'')) result.push(schema.node('page_break'));
+    function marksOf(run:Element,prop:Element|null,link?:string) {
+      const character=styleChain(value(child(run,'rPr'),'rStyle')).map(style=>child(style,'rPr'));
+      return withoutStyleMarks(runMarks([defaults,...chain.map(style=>child(style,'rPr')),...character,prop].filter((p):p is Element=>!!p),link),styleName);
+    }
     async function appendRun(run:Element,link?:string,review?:Mark) {
       const prop=child(run,'rPr');
       const format=child(prop,'rPrChange');
@@ -230,11 +323,14 @@ async function readDocx(file:Blob,filename:string) {
         const old=child(format,'rPr')!;
         if (children(old).some(n=>!['b','i','u','strike','rFonts','sz','color','shd','vertAlign','lang','szCs','bCs','iCs'].includes(n.localName)))
           return notSupported('unavailable previous run formatting');
-        review=sourceChange('formatting',attribute(format,'author'),attribute(format,'date'),runMarks([old]).map(m=>m.toJSON()));
+        const before=marksOf(run,old).map(m=>m.toJSON());
+        review=sourceChange('formatting',attribute(format,'author'),attribute(format,'date'),before);
+        const earlier=child(child(precedingContent(run),'rPr'),'rPrChange');
+        if (lastReview && sameOrigin(earlier,format) && JSON.stringify(lastReview.attrs.before)===JSON.stringify(before)) review=lastReview;
+        lastReview=review;
       }
-      const characterStyle=value(prop,'rStyle');
-      if (characterStyle) warnings.add('Custom character styles were imported as editable formatting; their style names are not retained.');
-      const marks=runMarks([defaults,...chain.map(style=>child(style,'rPr')), ...styleChain(characterStyle).map(style=>child(style,'rPr')),prop].filter((p):p is Element=>!!p),link);
+      if (value(prop,'rStyle') && !child(run,'commentReference')) warnings.add('Custom character styles were imported as editable formatting; their style names are not retained.');
+      const marks=marksOf(run,prop,link);
       for (const part of children(run)) {
         if (review) {
           if (part.localName==='t'||part.localName==='delText') {
@@ -289,7 +385,9 @@ async function readDocx(file:Blob,filename:string) {
         if (!notes.has(id)) return notSupported('a missing Word comment');
         inline.push(commentMarker(node.localName==='commentRangeStart'?'start':'end',id));
       } else if (node.localName==='ins'||node.localName==='del') {
-        const review=sourceChange(node.localName==='ins'?'insertion':'deletion',attribute(node,'author'),attribute(node,'date'));
+        const review=lastReview && sameOrigin(precedingContent(node),node)?lastReview:
+          sourceChange(node.localName==='ins'?'insertion':'deletion',attribute(node,'author'),attribute(node,'date'));
+        lastReview=review;
         for(const run of children(node,'r')) await appendRun(run,undefined,review);
       } else if (node.localName==='r') await appendRun(node);
       else if (node.localName==='hyperlink') {
@@ -304,7 +402,7 @@ async function readDocx(file:Blob,filename:string) {
     if (inline.length || !result.length) flush();
     const boundaries=children(child(props,'rPr')).filter(n=>['ins','del'].includes(n.localName));
     if (boundaries.length) {
-      if (boundaries.length!==1||result.length!==1||element.parentElement!==body||child(props,'numPr')||child(props,'sectPr'))
+      if (boundaries.length!==1||result.length!==1||child(props,'sectPr'))
         return notSupported('an overlapping Word paragraph revision');
       const boundary=boundaries[0];
       const change=sourceChange(boundary.localName==='ins'?'insertion':'deletion',attribute(boundary,'author'),attribute(boundary,'date'));
@@ -315,35 +413,28 @@ async function readDocx(file:Blob,filename:string) {
 
   async function blocks(elements:Element[]):Promise<PMNode[]> {
     const output:PMNode[]=[];
-    let list:{id:string;type:string;start:number;items:PMNode[]}|undefined;
-    const flush=()=>{
-      if (list) output.push(schema.node(list.type,{order:list.start},list.items));
-      list=undefined;
-    };
+    const lists=listBuilder();
+    const flush=()=>{output.push(...lists.flush());};
     for (const element of elements) {
       if (element.localName==='p') {
-        const content=await paragraph(element);
+        const list=listOf(child(element,'pPr'));
+        const content=await paragraph(element,list);
         const boundary=child(child(element,'pPr'),'sectPr');
         if (boundary) {
+          // Writer puts the boundary on the last list item, so the list ends with its section.
+          if (list) {
+            if (content.some(node=>node.type.name!=='paragraph')) return notSupported('page breaks within Word lists');
+            output.push(...lists.add(list,content));
+          }
           flush();
-          if (child(child(element,'pPr'),'numPr')) return notSupported('a Word section boundary in a list');
-          if (children(element).some(item=>item.localName!=='pPr')) output.push(...content);
-          output.push(schema.node('page_break',{section:sectionPage(sections[sections.indexOf(boundary)+1])}));
+          if (!list && children(element).some(item=>item.localName!=='pPr')) output.push(...content);
+          const next=sections[sections.indexOf(boundary)+1];
+          output.push(schema.node('page_break',{section:sectionPage(next),formatChange:pageChange(next)}));
           continue;
         }
-        const num=child(child(element,'pPr'),'numPr');
-        const id=value(num,'numId');
-        if (id && id!=='0') {
-          if (value(num,'ilvl') && value(num,'ilvl')!=='0') return notSupported('nested Word list numbering');
-          const instance=children(numbering,'num').find(n=>attribute(n,'numId')===id);
-          const abstract=children(numbering,'abstractNum').find(n=>attribute(n,'abstractNumId')===value(instance??null,'abstractNumId'));
-          const level=children(abstract??null,'lvl').find(n=>attribute(n,'ilvl')==='0')??null;
-          const format=value(level,'numFmt');
-          if (!['bullet','decimal'].includes(format??'') || child(instance??null,'lvlOverride')) return notSupported('custom Word list numbering');
-          const type=format==='bullet'?'bullet_list':'ordered_list';
-          if (!list || list.id!==id) {flush(); list={id,type,start:numeric(value(level,'start'))??1,items:[]};}
+        if (list) {
           if (content.some(node=>node.type.name!=='paragraph')) return notSupported('page breaks within Word lists');
-          list.items.push(schema.node('list_item',null,content));
+          output.push(...lists.add(list,content));
         } else {flush();output.push(...content);}
       } else if (element.localName==='tbl') {
         flush();
@@ -364,7 +455,12 @@ async function readDocx(file:Blob,filename:string) {
             const props=child(cell,'tcPr');
             if (child(props,'hMerge')) return notSupported('legacy horizontal Word merges');
             const content=await blocks(children(cell).filter(el=>el.localName!=='tcPr'));
-            const background=attribute(child(props,'shd'),'fill');
+            const background=shadeOf(props);
+            const tracked=child(props,'tcPrChange');
+            const old=child(tracked,'tcPr');
+            if (tracked && (!sameProperties(old,props,['shd','tcW']) || shadeOf(old)===background))
+              return notSupported('a tracked change to Word cell layout');
+            const change=tracked?sourceChange('formatting',attribute(tracked,'author'),attribute(tracked,'date'),{background:shadeOf(old)}).attrs:null;
             const colspan=numeric(value(props,'gridSpan'))??1;
             if (!Number.isInteger(colspan)||colspan<1 || colspan>100) return notSupported('an invalid Word table span');
             const start=col;
@@ -385,7 +481,7 @@ async function readDocx(file:Blob,filename:string) {
               }
             }
             cells.push(schema.node(child(child(row,'trPr'),'tblHeader')?'table_header':'table_cell',{
-              colspan,background:background&&/^[a-f\d]{6}$/i.test(background)?'#'+background:null,
+              colspan,background,formatChange:change,
             },content.length?content:[schema.node('paragraph')]));
           }
           for (const start of merges.keys()) if (!continued.has(start)) merges.delete(start);
@@ -393,8 +489,8 @@ async function readDocx(file:Blob,filename:string) {
           rows.push(cells);
         }
         if (!rows.length) return notSupported('an empty Word table');
-        if (revisions.some(Boolean) && (revisions.every(Boolean) || rows.some(row=>row.some(cell=>cell.attrs.rowspan>1))))
-          return notSupported('tracked table rows with no unchanged row or with vertical merges');
+        if (revisions.some(Boolean) && (rows.some(row=>row.some(cell=>cell.attrs.rowspan>1))))
+          return notSupported('tracked table rows with vertical merges');
         const table=schema.node('table',null,rows.map((row,index)=>schema.node('table_row',{rowChange:revisions[index]?.attrs??null},row)));
         grid(table);
         output.push(table);
@@ -405,6 +501,20 @@ async function readDocx(file:Blob,filename:string) {
     return output;
   }
 
+  function shadeOf(props:Element|null) {
+    const fill=attribute(child(props,'shd'),'fill');
+    return fill&&/^[a-f\d]{6}$/i.test(fill)?'#'+fill.toLowerCase():null;
+  }
+  function pageChange(section:Element|null) {
+    const tracked=child(section,'sectPrChange');
+    if (!tracked) return null;
+    const old=child(tracked,'sectPr');
+    const page=sectionPage(old), current=sectionPage(section);
+    if (!sameProperties(old,section,[...PAGE_PARTS,'headerReference','footerReference']) || JSON.stringify(page)===JSON.stringify(current))
+      return notSupported('a tracked change to Word section settings other than paper size and margins');
+    warnings.add('Pending Word page setup can be accepted or rejected.');
+    return sourceChange('formatting',attribute(tracked,'author'),attribute(tracked,'date'),{page}).attrs;
+  }
   function sectionPage(section:Element|null) {
     const size=child(section,'pgSz'),margins=child(section,'pgMar');
     return size?resolvePage(numeric(attribute(size,'w'),20)??612,numeric(attribute(size,'h'),20)??792,{
@@ -412,44 +522,78 @@ async function readDocx(file:Blob,filename:string) {
       bottom:numeric(attribute(margins,'bottom'),20)??72,left:numeric(attribute(margins,'left'),20)??72,
     }):DEFAULT_PAGE;
   }
-  const section=child(body,'sectPr');
+  const section=sections[0]??null;
   const margins=child(section,'pgMar');
   const page=sectionPage(sections[0]??null);
   const headerFooter=structuredClone(DEFAULT_HEADER_FOOTER);
-  headerFooter.differentFirstPage=!!child(section,'titlePg');
   headerFooter.startNumber=numeric(attribute(child(section,'pgNumType'),'start'))??1;
   headerFooter.headerMargin=numeric(attribute(margins,'header'),20)??36;
   headerFooter.footerMargin=numeric(attribute(margins,'footer'),20)??36;
-  for (const type of ['header','footer'] as const) {
-    for (const reference of children(section,type+'Reference')) {
-      const side=attribute(reference,'type');
-      if (!['first','default'].includes(side??'')) return notSupported('different even-page headers or footers');
-      const ref=relationshipsById.get(attribute(reference,'id'));
-      if (!ref || attribute(ref,'TargetMode')==='External' || !attribute(ref,'Type')?.endsWith('/'+type)) return notSupported('an external header or footer');
-      const part=(await xml(zip,packagePath('word/',attribute(ref,'Target')??'')))!;
-      const slots=(side==='first'?headerFooter[type==='header'?'firstHeader':'firstFooter']:headerFooter[type]);
-      for (const paragraph of children(part)) {
-        if (paragraph.localName!=='p') return notSupported('a table or object in a Word header or footer');
-        const align=value(child(paragraph,'pPr'),'jc');
-        const slot=align==='center'||align==='right'?align:'left';
-        let text='';
-        for (const run of children(paragraph)) {
-          if (run.localName==='pPr') continue;
-          if (run.localName==='fldSimple') {
-            const field=(attribute(run,'instr')??'').trim();
-            if (field==='PAGE') text+='{page}';
-            else if (field==='NUMPAGES') text+='{pages}';
+  const evenSetting=child(await xml(zip,'word/settings.xml',true),'evenAndOddHeaders');
+  const evenPages=!!evenSetting&&!['0','false','off'].includes(attribute(evenSetting,'val')??'');
+  async function readSlots(reference:Element,type:'header'|'footer'):Promise<HeaderFooterContent> {
+    const ref=relationshipsById.get(attribute(reference,'id'));
+    if (!ref || attribute(ref,'TargetMode')==='External' || !attribute(ref,'Type')?.endsWith('/'+type)) return notSupported('an external header or footer');
+    const part=(await xml(zip,packagePath('word/',attribute(ref,'Target')??'')))!;
+    const slots:HeaderFooterContent={left:'',center:'',right:''};
+    const order=['left','center','right'] as const;
+    const unwrap=(node:Element):Element[]=>children(node).flatMap(el=>el.localName==='sdt'?unwrap(child(el,'sdtContent')!):[el]);
+    const token=(source:string)=>{
+      const field=source.trim().split(/\s+/)[0]?.toUpperCase();
+      return field==='PAGE'?'{page}':field==='NUMPAGES'?'{pages}':notSupported('an unsupported Word header or footer field');
+    };
+    for (const paragraph of unwrap(part)) {
+      if (paragraph.localName!=='p') return notSupported('a table or object in a Word header or footer');
+      const align=value(child(paragraph,'pPr'),'jc');
+      let slot=align==='center'?1:align==='right'||align==='end'?2:0;
+      const texts=['','',''];
+      let field:{code:string;result:boolean}|undefined;
+      for (const run of unwrap(paragraph)) {
+        if (['pPr','bookmarkStart','bookmarkEnd','proofErr'].includes(run.localName)) continue;
+        if (run.localName==='fldSimple') {texts[slot]+=token(attribute(run,'instr')??'');continue;}
+        if (run.localName!=='r') return notSupported('a complex Word header or footer');
+        if (children(child(run,'rPr')).some(el=>!['noProof','lang','rStyle'].includes(el.localName))) warnings.add('Header and footer text formatting is not kept.');
+        for (const item of children(run)) {
+          if (['rPr','lastRenderedPageBreak'].includes(item.localName)) continue;
+          if (item.localName==='fldChar') {
+            const kind=attribute(item,'fldCharType');
+            if (kind==='begin' && !field) field={code:'',result:false};
+            else if (kind==='separate' && field) field.result=true;
+            else if (kind==='end' && field) {texts[slot]+=token(field.code);field=undefined;}
             else return notSupported('an unsupported Word header or footer field');
-          } else if (run.localName==='r' && children(run).every(part=>['rPr','t'].includes(part.localName))) {
-            text+=children(run,'t').map(t=>t.textContent).join('');
-          } else return notSupported('a complex Word header or footer');
+          } else if (item.localName==='instrText' && field) field.code+=item.textContent;
+          else if (field) {if (!field.result) return notSupported('an unsupported Word header or footer field');}
+          else if (item.localName==='t') texts[slot]+=item.textContent;
+          // Word aligns the center and right parts of a header with tabs.
+          else if (item.localName==='tab' && slot<2 && (!align||align==='left'||align==='start')) slot++;
+          else return notSupported('a complex Word header or footer');
         }
-        if (slots[slot] && text) return notSupported('a multi-line Word header or footer');
-        slots[slot]+=text;
       }
+      if (field) return notSupported('an unsupported Word header or footer field');
+      texts.forEach((text,index)=>{
+        if (slots[order[index]] && text) return notSupported('a multi-line Word header or footer');
+        slots[order[index]]+=text;
+      });
     }
+    return slots;
   }
-  const parsed=docFromJSON(documentContent(await blocks(children(body)),page,headerFooter));
+  for (const [index,part] of sections.entries()) {
+    const first=!!child(part,'titlePg')&&!['0','false','off'].includes(value(part,'titlePg')??'');
+    if (index===0) headerFooter.differentFirstPage=first;
+    for (const type of ['header','footer'] as const) for (const reference of children(part,type+'Reference')) {
+      const side=attribute(reference,'type');
+      if (side==='even' && !evenPages) continue;
+      if (side==='first' && !first) continue;
+      if (!['first','default'].includes(side??'')) return notSupported('different even-page headers or footers');
+      const slots=await readSlots(reference,type);
+      const key=side==='first'?(type==='header'?'firstHeader':'firstFooter'):type;
+      if (index===0) headerFooter[key]=slots;
+      else if (side==='first' || JSON.stringify(headerFooter[key])!==JSON.stringify(slots)) return notSupported('headers or footers that differ between Word sections');
+    }
+    // Later sections share the document header. A separate first page would replace it there.
+    if (index>0 && first) return notSupported('headers or footers that differ between Word sections');
+  }
+  const parsed=docFromJSON(documentContent(checkBreaks(await blocks(children(body))),page,headerFooter,pageChange(section)));
   return {title:filename.replace(/\.docx$/i,''),...readNotes(parsed,notes),warnings:[...warnings]};
 }
 
@@ -461,7 +605,7 @@ function color(raw:string) {
 }
 
 async function writeDocx({doc,comments}:ExportInput) {
-  const renderText=reviewRenderer();
+  const renderText=reviewRenderer(true);
   doc=markNotes(doc,comments);
   const zip=new JSZip();
   const refs:string[]=[];
@@ -540,31 +684,49 @@ async function writeDocx({doc,comments}:ExportInput) {
     const date=dateOf(review);
     return '<w:'+tag+' w:id="'+(++changeNumber)+'" w:author="'+escape(authorOf(review))+'"'+(date?' w:date="'+date+'"':'')+'>'+run+'</w:'+tag+'>';
   }
-  function blocks(node:PMNode,list?:number):string {
+  function paragraphProperties(a:Record<string,any>,list?:{id:number;level:number}) {
+    const align=a.align?`<w:jc w:val="${a.align==='justify'?'both':escape(a.align)}"/>`:'';
+    const spacing=`<w:spacing${a.spaceBefore!=null?` w:before="${twips(a.spaceBefore)}"`:''}${a.spaceAfter!=null?` w:after="${twips(a.spaceAfter)}"`:''}${a.lineHeight?` w:line="${Math.round(a.lineHeight*240)}" w:lineRule="auto"`:''}/>`;
+    const left=a.indent+(list?LIST_STEP*(list.level+1):0);
+    const first=list&&!a.firstIndent?-LIST_STEP/2:a.firstIndent;
+    const ind=`<w:ind w:left="${twips(left)}" w:right="${twips(a.rightIndent)}" ${first<0?`w:hanging="${twips(-first)}"`:`w:firstLine="${twips(first)}"`}/>`;
+    return `<w:pStyle w:val="${wordStyle(a.style)}"/>${list?`<w:numPr><w:ilvl w:val="${list.level}"/><w:numId w:val="${list.id}"/></w:numPr>`:''}${spacing}${ind}${align}`;
+  }
+  function listDefinition(list:ListMembership,level:number) {
+    const id=lists.length+1;
+    lists.push(wordList(id,list,level));
+    return id;
+  }
+  const changed=(mark:unknown)=>identity(schema.marks.reviewChange.create(mark as Record<string,unknown>));
+  function requirePrior(change:{before?:unknown}):Record<string,any> {
+    return change.before as Record<string,any>|null??notSupported('a formatting change without its previous state');
+  }
+  function blocks(node:PMNode,list?:{id:number;level:number}):string {
     if (node.type.name==='paragraph') {
       const a=node.attrs;
       let boundary='';
       if (a.breakChange) {
-        if (list) return notSupported('a tracked list boundary');
         const mark=schema.marks.reviewChange.create(a.breakChange);
         const tag=mark.attrs.kind==='insertion'?'ins':'del';
         boundary='<w:rPr><w:'+tag+' '+identity(mark)+'/></w:rPr>';
       }
-      const align=a.align?`<w:jc w:val="${a.align==='justify'?'both':escape(a.align)}"/>`:'';
-      const spacing=`<w:spacing${a.spaceBefore!=null?` w:before="${twips(a.spaceBefore)}"`:''}${a.spaceAfter!=null?` w:after="${twips(a.spaceAfter)}"`:''}${a.lineHeight?` w:line="${Math.round(a.lineHeight*240)}" w:lineRule="auto"`:''}/>`;
-      const ind=`<w:ind w:left="${twips(a.indent)}" w:right="${twips(a.rightIndent)}" ${a.firstIndent<0?`w:hanging="${twips(-a.firstIndent)}"`:`w:firstLine="${twips(a.firstIndent)}"`}/>`;
-      return `<w:p><w:pPr><w:pStyle w:val="${wordStyle(a.style)}"/>${list?`<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${list}"/></w:numPr>`:''}${spacing}${ind}${align}${boundary}</w:pPr>${renderText(node,inline,revision)}</w:p>`;
+      let previous='';
+      if (a.formatChange) {
+        const {list:old,...before}=requirePrior(a.formatChange);
+        const was=old===undefined?list:old===null?undefined:{id:listDefinition(old,0),level:0};
+        previous='<w:pPrChange '+changed(a.formatChange)+'><w:pPr>'+paragraphProperties(before,was)+'</w:pPr></w:pPrChange>';
+      }
+      return `<w:p><w:pPr>${paragraphProperties(a,list)}${boundary}${previous}</w:pPr>${renderText(node,inline,revision)}</w:p>`;
     }
     if (node.type.name==='page_break') return '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
     if (node.type.name==='bullet_list'||node.type.name==='ordered_list') {
-      const type=node.type.name==='bullet_list'?'bullet':'decimal';
-      if (node.attrs.listStyle!==(type==='bullet'?'disc':'decimal')) return notSupported('custom list markers');
-      const id=lists.length+1;
-      lists.push(`<w:abstractNum w:abstractNumId="${id}"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="${node.attrs.order??1}"/><w:numFmt w:val="${type}"/><w:lvlText w:val="${type==='bullet'?'•':'%1.'}"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum>`);
-      return map(node,item=>{
-        if (item.childCount!==1) return notSupported('nested lists or multiple paragraphs within a list item');
-        return blocks(item.firstChild!,id);
-      });
+      const level=list?list.level+1:0;
+      if (level>8) return notSupported('lists nested more than nine levels');
+      const id=listDefinition({type:node.type.name,listStyle:node.attrs.listStyle,order:node.attrs.order??1},level);
+      return map(node,item=>map(item,(block,index)=>{
+        if (index && !['bullet_list','ordered_list'].includes(block.type.name)) return notSupported('multiple paragraphs or objects within a list item');
+        return blocks(block,{id,level});
+      }));
     }
     if (node.type.name==='table') {
       const {width,rows}=grid(node);
@@ -577,12 +739,21 @@ async function writeDocx({doc,comments}:ExportInput) {
         const change=mark?'<w:'+tag+' '+identity(schema.marks.reviewChange.create(mark))+'/>':'';
         return '<w:trPr>'+header+change+'</w:trPr>';
       }
-      return '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid>'+'<w:gridCol/>'.repeat(width)+'</w:tblGrid>'+rows.map((row,index)=>
+      const borders=['top','left','bottom','right','insideH','insideV'].map(side=>'<w:'+side+' w:val="single" w:sz="6" w:space="0" w:color="000000"/>').join('');
+      const margins=['top','left','bottom','right'].map(side=>'<w:'+side+' w:w="100" w:type="dxa"/>').join('');
+      return '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>'+borders+'</w:tblBorders><w:tblCellMar>'+margins+'</w:tblCellMar></w:tblPr><w:tblGrid>'+'<w:gridCol/>'.repeat(width)+'</w:tblGrid>'+rows.map((row,index)=>
         '<w:tr>'+rowProperties(index)+row.map(({cell,continuation})=>{
           const merge=continuation?'<w:vMerge/>':cell.attrs.rowspan>1?'<w:vMerge w:val="restart"/>':'';
           const span=cell.attrs.colspan>1?`<w:gridSpan w:val="${cell.attrs.colspan}"/>`:'';
           const fill=cell.attrs.background?`<w:shd w:val="clear" w:fill="${color(cell.attrs.background)}"/>`:'';
-          return '<w:tc><w:tcPr>'+span+merge+fill+'</w:tcPr>'+(continuation?'<w:p/>':map(cell,node=>blocks(node)))+'</w:tc>';
+          let previous='';
+          if (cell.attrs.formatChange && !continuation) {
+            const old=requirePrior(cell.attrs.formatChange).background;
+            previous='<w:tcPrChange '+changed(cell.attrs.formatChange)+'><w:tcPr>'+span+merge+(old?`<w:shd w:val="clear" w:fill="${color(old)}"/>`:'')+'</w:tcPr></w:tcPrChange>';
+          }
+          // Word requires a paragraph at the end of every cell.
+          const end=cell.lastChild?.type.name==='paragraph'?'':'<w:p/>';
+          return '<w:tc><w:tcPr>'+span+merge+fill+previous+'</w:tcPr>'+(continuation?'<w:p/>':map(cell,node=>blocks(node))+end)+'</w:tc>';
         }).join('')+'</w:tr>').join('')+'</w:tbl>';
     }
     return notSupported(`unsupported editor block (${node.type.name})`);
@@ -611,20 +782,30 @@ async function writeDocx({doc,comments}:ExportInput) {
   if (hf.differentFirstPage) {
     headerOrFooter('header','first',hf.firstHeader);headerOrFooter('footer','first',hf.firstFooter);
   }
-  function layout(page:typeof DEFAULT_PAGE) {
+  function layout(page:typeof DEFAULT_PAGE,change?:{before?:unknown}|null,extras=''):string {
     if (page.color!=='#ffffff') return notSupported('a custom page background');
     const dimensions=pageDimensionsPt(page);
     const m=page.margins;
-    return `<w:sectPr>${refsTags.join('')}<w:pgSz w:w="${twips(dimensions.width)}" w:h="${twips(dimensions.height)}" w:orient="${page.orientation}"/><w:pgMar w:top="${twips(m.top)}" w:right="${twips(m.right)}" w:bottom="${twips(m.bottom)}" w:left="${twips(m.left)}" w:header="${twips(hf.headerMargin)}" w:footer="${twips(hf.footerMargin)}" w:gutter="0"/><w:pgNumType w:start="${hf.startNumber}"/>${hf.differentFirstPage?'<w:titlePg/>':''}</w:sectPr>`;
+    const paper=`<w:pgSz w:w="${twips(dimensions.width)}" w:h="${twips(dimensions.height)}" w:orient="${page.orientation}"/><w:pgMar w:top="${twips(m.top)}" w:right="${twips(m.right)}" w:bottom="${twips(m.bottom)}" w:left="${twips(m.left)}" w:header="${twips(hf.headerMargin)}" w:footer="${twips(hf.footerMargin)}" w:gutter="0"/>`;
+    return paper+extras+(change?'<w:sectPrChange '+changed(change)+'><w:sectPr>'+layout(requirePrior(change).page,null,extras)+'</w:sectPr></w:sectPrChange>':'');
   }
+  let activeChange=doc.attrs.formatChange;
+  // Later sections inherit the first section's headers and continue its page numbers.
+  let position=0;
+  const sectionProperties=()=>{
+    const references=position?'':refsTags.join('');
+    const extras=position?'':`<w:pgNumType w:start="${hf.startNumber}"/>${hf.differentFirstPage?'<w:titlePg/>':''}`;
+    position++;
+    return '<w:sectPr>'+references+layout(active,activeChange,extras)+'</w:sectPr>';
+  };
   const rendered=map(doc,node=>{
     if (node.type.name!=='page_break'||!node.attrs.section) return blocks(node);
-    if (refsTags.length || hf.startNumber!==1) return notSupported('individual headers or numbering in Word sections');
-    const previous=layout(active);
+    const previous=sectionProperties();
     active=node.attrs.section;
+    activeChange=node.attrs.formatChange;
     return '<w:p><w:pPr>'+previous+'</w:pPr></w:p>';
   });
-  const section=layout(active);
+  const section=sectionProperties();
   if (comments.length) {
     rel('comments','comments.xml');
     parts.push('<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>');
@@ -657,8 +838,14 @@ async function writeDocx({doc,comments}:ExportInput) {
   zip.file('word/_rels/document.xml.rels',`${XML}<Relationships xmlns="${rels}">${refs.join('')}</Relationships>`);
   zip.file('_rels/.rels',`${XML}<Relationships xmlns="${rels}"><Relationship Id="rId1" Type="${relation}/officeDocument" Target="word/document.xml"/></Relationships>`);
   zip.file('word/numbering.xml',`${XML}<w:numbering xmlns:w="${word}">${lists.join('')}${lists.map((_,i)=>`<w:num w:numId="${i+1}"><w:abstractNumId w:val="${i+1}"/></w:num>`).join('')}</w:numbering>`);
-  const styles=['normal','title','subtitle','h1','h2','h3','h4','h5','h6'];
-  zip.file('word/styles.xml',`${XML}<w:styles xmlns:w="${word}">${styles.map((name,i)=>`<w:style w:type="paragraph" w:styleId="${wordStyle(name)}"${i===0?' w:default="1"':''}><w:name w:val="${wordStyle(name)}"/>${i===0?'':'<w:basedOn w:val="Normal"/>'}${i>=3?`<w:pPr><w:outlineLvl w:val="${i-3}"/></w:pPr>`:''}${i>0?`<w:rPr><w:b/><w:sz w:val="${[22,48,30,36,30,26,24,22,22][i]}"/></w:rPr>`:''}</w:style>`).join('')}</w:styles>`);
+  const fonts=`<w:rFonts w:ascii="${DEFAULT_FONT}" w:hAnsi="${DEFAULT_FONT}" w:cs="${DEFAULT_FONT}"/>`;
+  const styles=PARAGRAPH_STYLES.map(def=>{
+    const id=wordStyle(def.id), normal=def.id==='normal';
+    const props=normal?'':`<w:pPr><w:keepNext/><w:spacing w:before="${twips(def.spaceBefore)}" w:after="${twips(def.spaceAfter)}"/>${/^h/.test(def.id)?`<w:outlineLvl w:val="${def.outlineLevel!-1}"/>`:''}</w:pPr>`;
+    const text=normal?'':`<w:rPr>${def.italic?'<w:i/>':''}${def.color?`<w:color w:val="${def.color.slice(1)}"/>`:''}<w:sz w:val="${def.fontSize*2}"/></w:rPr>`;
+    return `<w:style w:type="paragraph" w:styleId="${id}"${normal?' w:default="1"':''}><w:name w:val="${id.replace(/^Heading/,'heading ')}"/>${normal?'':'<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'}<w:qFormat/>${props}${text}</w:style>`;
+  }).join('');
+  zip.file('word/styles.xml',`${XML}<w:styles xmlns:w="${word}"><w:docDefaults><w:rPrDefault><w:rPr>${fonts}<w:sz w:val="${DEFAULT_FONT_SIZE*2}"/></w:rPr></w:rPrDefault></w:docDefaults>${styles}</w:styles>`);
   zip.file('[Content_Types].xml',`${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>${parts.join('')}</Types>`);
   const bytes=await zip.generateAsync({type:'arraybuffer',compression:'DEFLATE'});
   return new Blob([bytes],{type:mime});
