@@ -60,7 +60,7 @@ impl office::Provider for App {
     async fn create(&self, tx: &mut Transaction<'_,Postgres>, who: &Claims, title: &str, source: Option<&[u8]>)
         -> Result<office::Resource,office::Fault>
     {
-        let (content, action) = if let Some(bytes) = source {
+        let (mut content, action) = if let Some(bytes) = source {
             let bundle: Bundle = serde_json::from_slice(bytes).map_err(|_| office::FAILED)?;
             // Import cannot attribute an existing discussion to its original canonical users.
             // Reject rather than flatten or impersonate them.
@@ -72,6 +72,9 @@ impl office::Provider for App {
         } else {
             (json!({"type":"doc","content":[{"type":"paragraph"}]}),"create")
         };
+        if source.is_none() {
+            settings::apply_default(tx, who, &mut content).await?;
+        }
         let id = Uuid::new_v4();
         insert_document(tx,who,id,title,&content,Vec::new()).await.map_err(|error| {
             if source.is_some() && error.0==StatusCode::BAD_REQUEST { office::FAILED } else { error.into() }

@@ -215,6 +215,12 @@ def settings():
     request("PUT", path="settings/organization", fields=org, expected=403)
     request("PUT", path="settings/organization", fields=org, admin=True)
     assert request(id=blank())["content"]["attrs"]["page"]["size"] == "letter"
+    # Files creates blank documents through the resources capability.
+    def from_files(org="org-first"):
+        made = request("POST", path="resources", fields={"title":"From Files"}, org=org, expected=201)["reference"]["id"]
+        return request(id=made, org=org)["content"].get("attrs", {}).get("page", {}).get("size")
+    assert from_files() == "letter"
+    assert from_files("org-second") is None
     update = change({page:dict(value="a4 landscape 24 24 24 24 #ffffff"),theme:"dark"})
     saved = request("PUT", path=personal, fields=update)
     assert saved == request("PUT", path=personal, fields=update)
@@ -227,6 +233,8 @@ def settings():
     server = change({page:dict(value="legal portrait 48 48 48 48 #ffffff",locked=True)})
     request("PUT", path="settings/server", fields=server, admin=True)
     request("PUT", path=personal, fields=change({page:None},1), expected=403)
+    request("PUT", path="settings/organization", fields=change({page:None},1), admin=True, expected=403)
+    assert from_files() == from_files("org-second") == "legal"
     assert request(id=blank())["content"]["attrs"]["page"]["size"] == "legal"
     assert request(id=chosen)["content"]["attrs"]["page"]["size"] == "a4"
     imported = request("POST",fields=payload,expected=201)

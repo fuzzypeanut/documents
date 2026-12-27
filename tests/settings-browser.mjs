@@ -55,13 +55,14 @@ async function pageDefault() {
     const {mount} = await import('/main.js');
     const id = crypto.randomUUID();
     const content = {type:'doc', content:[{type:'paragraph'}]};
-    window.writes = []; window.creates = []; window.effective = null;
+    window.writes = []; window.creates = []; window.effective = null; window.offline = false;
     window.start = async () => {
       await window.instance?.unmount();
       window.instance = await mount(document.querySelector('main'), {
         organization:'example', location:'/document/' + id, user:{actorId:'one'}, navigate:()=>true,
         async request(path, options) {
           const body = options?.body && JSON.parse(options.body);
+          if (window.offline && path.startsWith('/settings/')) throw new Error('offline');
           if (path === '/settings/effective') return {values:{[setup]:window.effective}};
           if (path === '/settings/personal') {
             if (body) window.writes.push(body);
@@ -106,6 +107,23 @@ async function pageDefault() {
   const [created] = await page.evaluate(() => window.creates);
   assert.equal(created.useDefaultPage, true);
   assert.equal(await page.evaluate(() => window.writes.length), 1);
+  // O-4 in the real editor: settings are unreachable, and the document opens with the last known values.
+  await page.evaluate(() => { window.offline = true; return window.start(); });
+  await page.locator('.fp-editor').waitFor();
+  const notice = page.getByText(/Settings could not be loaded/);
+  await notice.waitFor();
+  const box = await notice.boundingBox();
+  assert.ok(box.y >= 0 && box.y + box.height <= page.viewportSize().height, `notice outside the window: ${JSON.stringify(box)}`);
+  await command('Page setup…');
+  assert.equal(await dialog.getByText('Default controlled by organization').isVisible(), true);
+  await dialog.getByRole('button', {name:'Cancel'}).click();
+  // Without a choice, the editor follows the workspace theme.
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await page.locator('.fp-app[data-theme=dark]').waitFor();
+  await page.getByRole('button', {name:'Switch to light theme'}).waitFor();
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  await page.locator('.fp-app[data-theme=light]').waitFor();
+  console.log('PASS the editor opens without the settings service, says so and follows the workspace theme');
   console.log('PASS personal page default, organization lock and server-applied page on a new document');
 }
 const read = page => page.locator("button[aria-label=\"Grid view\"]").getAttribute("aria-pressed", {timeout:5000});
