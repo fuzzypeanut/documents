@@ -586,8 +586,9 @@ export class AppState {
     if (this.connector) {
       if (this.collaborationFrozen) return false;
       if (this.titlePending || this.titleWrite) return this.save();
-      if (this.connector.pending()) await this.connector.sync(true);
-      return !this.connector.pending() && !this.collaborationFrozen;
+      const connector=this.connector;
+      if (connector.pending()) await connector.sync(true);
+      return !connector.pending() && !this.collaborationFrozen;
     }
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
