@@ -40,6 +40,7 @@ source components/deploy/tests/sharing-identity-stub.sh
 start_sharing_identity "$root" "$project" "${project}_postgres" "$postgres" "$python"
 docker run -d --name "$project-authorization" --network "${project}_postgres" --network-alias fp-client \
     --user 999:999 -v "$root/client:/run/fp:ro" -v "$root/client:/fixture:ro" -e FP_DATABASE_URL_FILE=/run/fp/authorization-runtime \
+    -e FP_DELEGATION_ISSUER=fixture-issuer -e FP_SETTINGS_GATEWAY_ISSUER=admin-gateway -e FP_SETTINGS_ADMIN_ORGANIZATION=org-first \
     -e FP_WORKLOAD_TRUST_FILE=/run/fp/trust -e FP_INSTALLATION_CEILING_FILE=/run/fp/ceiling \
     -e FP_SHARING_DIRECTORY_ADMISSION_FILE=/run/fp/sharing-admission.json -e FP_SHARING_IDENTITY_ORIGIN=https://identity:8443 \
     -e FP_SHARING_IDENTITY_CA_FILE=/run/fp/ca.crt -e FP_SHARING_IDENTITY_KEY_FILE=/run/fp/sharing-identity.key \
@@ -51,3 +52,40 @@ docker run -d --name "$project-documents" --network "${project}_postgres" --netw
 fixture crud || { docker logs "$project-documents"; docker logs "$project-authorization"; exit 1; }
 docker restart "$project-documents" >/dev/null
 fixture persisted
+# A successful diagnosis writes one content-free receipt. Denials add none.
+compose exec -T postgres sh -ec 'export PGUSER=postgres PGPASSWORD="$(cat /run/fp/admin-password)"
+    psql -X -v ON_ERROR_STOP=1 -d fp_documents -At' <<'SQL' | grep -Fx '1|1'
+SELECT count(*), count(*) FILTER (WHERE actor='bffffa2f-48e8-4113-9d7c-d0c24c34b64e'
+    AND subject=actor AND organization='org-first' AND occurred_at IS NOT NULL)
+FROM editor_setting_audit WHERE operation='diagnosis';
+SQL
+echo "PASS only the authorized diagnosis recorded its actor, subject, organization and time"
+compose exec -T postgres sh -ec 'export PGUSER=postgres PGPASSWORD="$(cat /run/fp/admin-password)"
+    psql -X -v ON_ERROR_STOP=1 -d fp_documents -At' <<'SQL' | grep -Fx 'f|f|t'
+SELECT has_table_privilege(runtime, 'editor_setting_audit', 'UPDATE, DELETE, TRUNCATE'),
+       has_table_privilege(runtime, 'editor_setting_receipt', 'UPDATE, DELETE, TRUNCATE'),
+       has_table_privilege(runtime, 'editor_setting_audit', 'INSERT')
+FROM (SELECT rolname AS runtime FROM pg_roles WHERE rolname IN ('fp_documents_r', 'fp_documents_runtime')) roles;
+SQL
+echo "PASS the application cannot change its settings receipts or audit rows"
+
+# Validate only the synthetic settings transcript. Keep service keys out of this container.
+docker run --rm -i -v "$tests/manifest-requirements.lock:/requirements.lock:ro" \
+    -v "$PWD/contracts/settings/v1.openapi.json:/settings.json:ro" \
+    -v "$root/client/settings.jsonl:/responses:ro" "$python" sh -se <<'CHECK'
+pip install -q --disable-pip-version-check --no-cache-dir --require-hashes -r /requirements.lock
+python - <<'PYTEST'
+import json
+from pathlib import Path
+from jsonschema import Draft202012Validator
+contract = json.loads(Path('/settings.json').read_text())
+seen = set()
+for line in Path('/responses').read_text().splitlines():
+    schema, instance = json.loads(line)
+    Draft202012Validator({**contract, "$ref": "#/components/schemas/" + schema},
+                         format_checker=Draft202012Validator.FORMAT_CHECKER).validate(instance)
+    seen.add(schema)
+assert seen == {"Snapshot", "Write", "Effective", "Diagnosis", "Conflict"}, seen
+print("PASS live settings exchanges conform to the platform settings v1 contract")
+PYTEST
+CHECK

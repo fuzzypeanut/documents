@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { encodePage } from '../../preferences';
   import Modal from '../controls/Modal.svelte';
   import { PAPER_SIZES, validateMargins, measurementUnits, type PageSetup, type PaperSizeId, DEFAULT_PAGE } from '../../model/page';
   import { setPageSetup } from '../../engine/commands';
@@ -51,9 +52,11 @@
     onclose();
     app.run(setPageSetup(next));
   }
-  function setDefault() {
+  async function setDefault() {
     if (error) return;
-    localStorage.setItem('fp-default-page', JSON.stringify(next));
+    if (app.services.preferences) {
+      if (!await app.services.preferences.save({ pageSetup: encodePage(next) })) return;
+    } else localStorage.setItem('fp-default-page', JSON.stringify(next));
     app.toast('Saved as the default for new documents.');
   }
   function reset() {
@@ -95,7 +98,10 @@
   {#if error}<p class="err" role="alert">{error}</p>{/if}
   {#snippet actions()}
     <button type="button" class="fp-btn fp-btn-text" onclick={reset}>Reset</button>
-    <button type="button" class="fp-btn fp-btn-text" disabled={!!error} onclick={setDefault}>Set as default</button>
+    <button type="button" class="fp-btn fp-btn-text" disabled={!!error || !!app.services.preferences?.locked('pageSetup')} onclick={setDefault}>Set as default</button>
+    {#if app.services.preferences?.locked('pageSetup')}
+      <span>Default controlled by {app.services.preferences.locked('pageSetup')}</span>
+    {/if}
     <span style="flex:1"></span>
     <button type="button" class="fp-btn fp-btn-text" onclick={onclose}>Cancel</button>
     <button type="button" class="fp-btn fp-btn-primary" disabled={!!error} onclick={apply}>OK</button>

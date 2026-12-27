@@ -50,13 +50,16 @@ def prepare():
                    workload: {"public_key_file":"/run/fp/readiness.pub","scopes":["authorization:sharing-directory"]}})
     write("sharing-admission.json", [dict(issuer=workload, route=resource(org), action=action,
                                         resourceType="document", groupIds=[]) for org in ("org-first","org-second")])
-    write("ceiling", {"allow":[action]})
+    grants = ["platform.settings." + name for name in ("server.manage","organization.manage","diagnose")]
+    write("ceiling", {"allow":[action, *grants]})
     # The same actor has the same route permission in both organizations.
     for org in ("org-first", "org-second"):
-        write(f"policy-{org}", dict(organization={"allow":[action]}, groups={},
-            members={who:{"scopes":{"allow":[action]}} for who in (actor, other)},
+        place = dict(organizationId=org, owner="fp.authorization", type="platform.organization", id=org, capabilityVersion="1.0.0")
+        write(f"policy-{org}", dict(organization={"allow":[action, *grants]}, groups={},
+            members={who:{"scopes":{"allow":[action, *grants] if who == actor else [action]}} for who in (actor, other)},
             sharing_directory={"visibleAccounts":[actor, other]},
-            entitlements=[dict(actorId=who, action=action, effect="allow", resource=resource(org)) for who in (actor, other)]))
+            entitlements=[dict(actorId=who, action=action, effect="allow", resource=resource(org)) for who in (actor, other)]
+            + [dict(actorId=actor, action=a, effect="allow", resource=place) for a in grants]))
     write("gateway-ca.crt", (root/"ca.crt").read_text())
     write("application.json", dict(databaseUrl=(root/"documents-runtime").read_text(),
             authorizationOrigin="https://fp-client:8443", workloadIdentity=workload))
@@ -80,10 +83,10 @@ def token(org, who, **extra):
         signed = run("openssl","pkeyutl","-sign","-rawin","-inkey","issuer.pem","-in",message.name)
     return payload + "." + encoded(signed)
 
-def request(method="GET", id=None, fields=None, revision=None, key=None, org="org-first", who=actor, expected=200, params=None, path="documents"):
+def request(method="GET", id=None, fields=None, revision=None, key=None, org="org-first", who=actor, expected=200, params=None, path="documents", admin=False):
     tls = ssl.create_default_context(cafile=root/"ca.crt")
     tls.load_cert_chain(root/"tls.crt",root/"tls.key")
-    headers = {"Authorization":"Bearer "+token(org, who),"Content-Type":"application/json"}
+    headers = {"Authorization":"Bearer "+token(org, who, **({"delegated_by":"admin-gateway"} if admin else {})),"Content-Type":"application/json"}
     if method != "GET":
         headers["Idempotency-Key"] = key or str(uuid4())
     if revision:
@@ -98,7 +101,15 @@ def request(method="GET", id=None, fields=None, revision=None, key=None, org="or
         answer = error
     with answer:
         assert answer.status == expected, (method, answer.status, expected)
-        return json.load(answer)
+        result = json.load(answer)
+        if path.startswith("settings/") and expected in (200, 409):
+            schema = "Conflict" if expected == 409 else "Diagnosis" if "/diagnosis/" in path else (
+                "Effective" if path.endswith("/effective") else "Snapshot")
+            with (root/"settings.jsonl").open("a") as transcript:
+                if method == "PUT":
+                    print(json.dumps(["Write", fields]), file=transcript)
+                print(json.dumps([schema, result]), file=transcript)
+        return result
 
 def wait_for_documents():
     for _ in range(30):
@@ -192,9 +203,61 @@ def test():
     request("DELETE", doomed, revision=1)
     request(id=doomed, expected=404)
     request(id=doomed, params={"revision":1}, expected=404)
+    settings()
     write("persistent-id", doc_id)
     write("persistent-draft-key", draft)
     print("PASS Documents CRUD, revision history, stale edits, exact replay and actor and tenant isolation")
+
+def settings():
+    page = "org.fuzzypeanut.documents.page-setup"
+    theme = "org.fuzzypeanut.documents.theme"
+    personal = "settings/personal"
+    def change(values, revision=0):
+        return dict(requestId=str(uuid4()),revision=revision,values=values)
+    payload = dict(title="Private title",content={"type":"doc","content":[{"type":"paragraph"}]})
+    def blank():
+        return request("POST", fields={**payload,"useDefaultPage":True}, expected=201)["id"]
+    assert request(path=personal) == {"revision":0,"values":{}}
+    existing = blank()
+    assert request(id=existing)["content"] == payload["content"]
+    org = change({page:dict(value="letter portrait 72 72 72 72 #ffffff")})
+    request("PUT", path="settings/organization", fields=org, expected=403)
+    request("PUT", path="settings/organization", fields=org, admin=True)
+    assert request(id=blank())["content"]["attrs"]["page"]["size"] == "letter"
+    # Files creates blank documents through the resources capability.
+    def from_files(org="org-first"):
+        made = request("POST", path="resources", fields={"title":"From Files"}, org=org, expected=201)["reference"]["id"]
+        return request(id=made, org=org)["content"].get("attrs", {}).get("page", {}).get("size")
+    assert from_files() == "letter"
+    assert from_files("org-second") is None
+    update = change({page:dict(value="a4 landscape 24 24 24 24 #ffffff"),theme:"dark"})
+    saved = request("PUT", path=personal, fields=update)
+    assert saved == request("PUT", path=personal, fields=update)
+    request("PUT", path=personal, fields=change({theme:"light"}), expected=409)
+    request("PUT", path=personal, fields={**update,"values":{theme:"light"}}, expected=409)
+    assert request(path=personal, who=other)["values"] == {}
+    assert request(path=personal, org="org-second")["values"] == {}
+    chosen = blank()
+    assert request(id=chosen)["content"]["attrs"]["page"]["size"] == "a4"
+    server = change({page:dict(value="legal portrait 48 48 48 48 #ffffff",locked=True)})
+    request("PUT", path="settings/server", fields=server, admin=True)
+    request("PUT", path=personal, fields=change({page:None},1), expected=403)
+    request("PUT", path="settings/organization", fields=change({page:None},1), admin=True, expected=403)
+    assert from_files() == from_files("org-second") == "legal"
+    assert request(id=blank())["content"]["attrs"]["page"]["size"] == "legal"
+    assert request(id=chosen)["content"]["attrs"]["page"]["size"] == "a4"
+    imported = request("POST",fields=payload,expected=201)
+    assert request(id=imported["id"])["content"] == payload["content"]
+    assert request(id=existing)["content"] == payload["content"]
+    report = "settings/diagnosis/" + actor
+    request(path=report, expected=403)
+    request(path=report, admin=True, who=other, expected=403)
+    diagnosis = request(path=report, admin=True)
+    assert diagnosis == request(path="settings/effective")
+    assert diagnosis["values"][page]["source"] == "server"
+    assert diagnosis["values"][theme] == dict(value="dark",source="personal")
+    assert "Private title" not in json.dumps(diagnosis)
+    print("PASS settings grants, diagnosis, isolation, replay, locked defaults and unchanged existing/imported content")
 
 def persisted():
     wait_for_documents()

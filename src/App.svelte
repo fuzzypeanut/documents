@@ -28,8 +28,13 @@
   // svelte-ignore state_referenced_locally
   if (!services.native) (window as unknown as { fpDocs: AppState }).fpDocs = app;
 
-  let systemDark = $state(typeof matchMedia !== 'undefined' && matchMedia('(prefers-color-scheme: dark)').matches);
-  const theme = $derived(app.theme === 'system' ? (systemDark ? 'dark' : 'light') : app.theme);
+  const scheme = typeof matchMedia !== 'undefined' ? matchMedia('(prefers-color-scheme: dark)') : undefined;
+  const syncTheme = () => {
+    app.systemDark = services.native ? document.documentElement.dataset.theme === 'dark' : !!scheme?.matches;
+  };
+  // svelte-ignore state_referenced_locally
+  syncTheme();
+  const theme = $derived(app.dark ? 'dark' : 'light');
   $effect(() => {
     if (!services.native) document.documentElement.dataset.theme = theme;
   });
@@ -43,9 +48,9 @@
   );
 
   onMount(() => {
-    const mq = matchMedia('(prefers-color-scheme: dark)');
-    const onScheme = () => (systemDark = mq.matches);
-    mq.addEventListener('change', onScheme);
+    scheme?.addEventListener('change', syncTheme);
+    const workspaceTheme = new MutationObserver(syncTheme);
+    if (services.native) workspaceTheme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     const keys = globalKeyHandler(app);
     const onKey = (e: KeyboardEvent) => {
       if (services.native && !e.composedPath().includes(workspace)) return;
@@ -77,7 +82,8 @@
     };
     window.addEventListener('hashchange', onHash);
     return () => {
-      mq.removeEventListener('change', onScheme);
+      scheme?.removeEventListener('change', syncTheme);
+      workspaceTheme.disconnect();
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('beforeprint', before);
       window.removeEventListener('afterprint', after);

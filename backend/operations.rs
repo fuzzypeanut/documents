@@ -23,6 +23,8 @@ struct DocumentInput {
     content: Value,
     #[serde(default)]
     imported_comments: Vec<comments::ImportedComment>,
+    #[serde(default)]
+    use_default_page: bool,
 }
 
 #[derive(sqlx::FromRow, Serialize)]
@@ -185,7 +187,7 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
         } else {
         let mut input: DocumentInput = serde_json::from_slice(&body).map_err(|_| INVALID)?;
         input.title = valid_title(input.title)?;
-        if !validation::document(&input.content) || (action != "create" && !input.imported_comments.is_empty()) { return Err(INVALID); }
+        if (input.use_default_page && (action != "create" || !input.imported_comments.is_empty())) || !validation::document(&input.content) || (action != "create" && !input.imported_comments.is_empty()) { return Err(INVALID); }
         Some(input)
         }
     };
@@ -238,7 +240,11 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
     };
     match action {
         "create" => {
-            let input = input.ok_or(INVALID)?;
+            let mut input = input.ok_or(INVALID)?;
+            if input.use_default_page {
+                settings::apply_default(&mut tx, who, &mut input.content).await?;
+                if !validation::document(&input.content) { return Err(INVALID); }
+            }
             insert_document(&mut tx,who,id,&input.title,&input.content,input.imported_comments).await?;
         }
         "duplicate" => {

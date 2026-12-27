@@ -14,7 +14,8 @@
   };
   type View = 'personal' | 'recent' | 'shared' | 'starred';
   type Page = { items: Entry[]; nextCursor: string | null };
-  let { request, navigate, base, actor }: {
+  let { request, navigate, base, actor, preferences }: {
+    preferences: import('../../preferences').Preferences;
     request: <T>(path: string, options?: RequestInit) => Promise<T>;
     navigate: (path: string) => boolean;
     base: string;
@@ -154,7 +155,7 @@
     }
   }
   onMount(() => {
-    try { density = localStorage.getItem('fp.documents.library') === 'grid' ? 'grid' : 'list'; } catch { /* optional preference */ }
+    density = preferences.read('libraryLayout', 'list');
     void load();
     return () => { pending?.abort(); clearTimeout(timer); };
   });
@@ -172,7 +173,7 @@
   }
   function changeDensity(next: string) {
     density = next;
-    try { localStorage.setItem('fp.documents.library', next); } catch { /* optional preference */ }
+    void preferences.save({ libraryLayout: next });
   }
   function next() {
     if (!page.nextCursor) return;
@@ -196,7 +197,7 @@
     try {
       const receipt = await request<{id:string}>('/documents', {
         method:'POST', headers:headers(actionKey),
-        body:JSON.stringify({title:'Untitled document',content:docToJSON(emptyDoc())}),
+        body:JSON.stringify({title:'Untitled document',content:docToJSON(emptyDoc()),useDefaultPage:true}),
       });
       actionKey = undefined;
       navigate(editorPath(receipt.id));

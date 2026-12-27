@@ -95,8 +95,9 @@ export class NativeDocumentRepository implements DocumentRepository {
     }
   }
 
-  save(doc: StoredDocument, importedComments?: CommentThread[]): Promise<string> {
-    const body = documentWrite(doc.title, doc.content, importedComments);
+  save(doc: StoredDocument, importedComments?: CommentThread[], useDefaultPage = false): Promise<string> {
+    const content = documentWrite(doc.title, doc.content, importedComments);
+    const body = useDefaultPage ? JSON.stringify({ ...JSON.parse(content), useDefaultPage }) : content;
     return this.write(doc.id, async () => {
       const earlier = this.pending.get(doc.id);
       let id = doc.id;
