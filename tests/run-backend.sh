@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+tests=$(cd "$(dirname "$0")" && pwd)
+cd "${FP_PLATFORM_DIR:?Set FP_PLATFORM_DIR to the pinned platform}"
 root=$(mktemp -d /tmp/fp-documents-test.XXXXXXXX)
 project="fp-documents-$(basename "$root" | cut -d . -f 2 | tr '[:upper:]' '[:lower:]')"
 export FP_SECRETS_DIR="$root"
@@ -19,7 +21,7 @@ docker run --rm --network none -v "$root:/fixtures" -v "$PWD/components/deploy/t
     --entrypoint sh "$postgres" /tests/make-fixtures.sh
 fixture() {
     docker run --rm --network "${project}_postgres" --user 999:999 -v "$root/client:/fixture" \
-        -v "$PWD/components/documents/tests:/tests:ro" "$python" python -B /tests/backend.py "$@"
+        -v "$tests:/tests:ro" "$python" python -B /tests/backend.py "$@"
 }
 compose up -d --wait postgres
 fixture prepare

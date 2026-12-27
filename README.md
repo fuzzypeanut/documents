@@ -1,5 +1,19 @@
 # FuzzyPeanut Documents
 
+[Application PRDs](prds/README.md)
+
+## Standalone builds
+
+Run from this repository with Docker. The backend uses the Rust SDK and Office provider from the platform revision in `compat/suite.json`. The frontend uses the design system at the same revision. Update the Cargo manifest, lockfile and suite pin together.
+
+```sh
+docker build -f Web.Dockerfile .
+docker build --target test .
+docker build .
+```
+
+The web build checks types, runs unit tests and builds both the standalone editor and the native module. The final web image carries the native distribution under `/dist`. Signed installation and retained-data qualification remain open under PRD 0052.
+
 A paginated, browser-based word processor for the FuzzyPeanut groupware suite, built with **Svelte 5, TypeScript and Vite** on top of the **ProseMirror** editing toolkit. It runs standalone (documents are kept in the browser) and is designed to be embedded in FuzzyPeanut, which supplies identity, storage, sharing and collaboration through the TypeScript interfaces described below.
 
 Google Docs was the functional benchmark; the interface, icons, sample content and code are original.
@@ -119,7 +133,7 @@ Runtime dependencies: `svelte` (MIT), `prosemirror-*` including `prosemirror-tab
 
 Being explicit about the gaps:
 
-> This list describes the standalone editor build. The signed native application adds DOCX and ODT import and download, direct PDF download, suggesting mode with tracked review, network collaboration and enforced sharing. See [Native development candidate](#native-development-candidate) and the [verification record](../../docs/verification-documents.md).
+> This list describes the standalone editor build. The signed native application adds DOCX and ODT import and download, direct PDF download, suggesting mode with tracked review, network collaboration and enforced sharing. See [Native development candidate](#native-development-candidate) and the [verification record](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/docs/verification-documents.md).
 
 * **Tables and images move to the next page as a whole**; a table or image taller than one page overflows the bottom margin instead of splitting across pages. No widow/orphan control or "keep with next".
 * **Headers and footers are plain text** in three slots (left, centre, right) with fields; no rich formatting or images in them. One header/footer set per document (plus first page), no section breaks, columns or per-section orientation.
@@ -138,11 +152,11 @@ Being explicit about the gaps:
 
 The signed module mounts in the Shell and uses its scoped application request function. The personal Documents backend owns its PostgreSQL schema and has separate migration and runtime identities. The private API stores content and bounded PNG assets, records durable revisions and mutation receipts, and uses delegation verified by Authorization. The native browser rasterizes supported local image uploads and draws the persisted PNG through canvas. The Shell CSP stays in force. Opening a stale revision offers an explicit draft download or reload of the saved version.
 
-From the FuzzyPeanut root, build the backend with `docker build -f components/documents/Dockerfile -t fuzzypeanut-documents:implementation .` and the frontend with `docker build -f components/documents/Web.Dockerfile -t fuzzypeanut-documents-web:implementation .`. The frontend artifact is `/dist/main.js`. Provision `fp_documents` with the existing independent database provisioner. The backend's `migrate` command takes `FP_DATABASE_URL_FILE`. Connected runtime configuration uses the existing fence-bound workload bundle, including `application.json`.
+From the Documents repository root, build the backend with `docker build -f Dockerfile -t fuzzypeanut-documents:implementation .` and the frontend with `docker build -f Web.Dockerfile -t fuzzypeanut-documents-web:implementation .`. The frontend artifact is `/dist/main.js`. Provision `fp_documents` with the existing independent database provisioner. The backend's `migrate` command takes `FP_DATABASE_URL_FILE`. Connected runtime configuration uses the existing fence-bound workload bundle, including `application.json`.
 
-Run `bash components/documents/tests/run-backend.sh` against the isolated image. For signed composition, stage the exact OCI blobs and use `package.py BLOBS IMAGE@DIGEST FRONTEND PUBLISHER_KEY OUTPUT_MANIFEST --version RELEASE`. The default fixture key ID is `org.fuzzypeanut.documents-fixture-key`. Admit it only in the disposable Registry. Verify, approve and activate the package through the standard Registry and controller operations. The browser harness expects a synthetic account and the two disposable localhost Shell origins. Use the separate application and administration session boundaries.
+Run `FP_PLATFORM_DIR=/path/to/platform bash tests/run-backend.sh` against the isolated image. For signed composition, stage the exact OCI blobs and use `package.py BLOBS IMAGE@DIGEST FRONTEND PUBLISHER_KEY OUTPUT_MANIFEST --version RELEASE`. The default fixture key ID is `org.fuzzypeanut.documents-fixture-key`. Admit it only in the disposable Registry. Verify, approve and activate the package through the standard Registry and controller operations. The browser harness expects a synthetic account and the two disposable localhost Shell origins. Use the separate application and administration session boundaries.
 
-[Private API](documents.openapi.json) · [License inventory and distribution obligations](LICENSING.md) · [Delivery and acceptance](../../prds/Done/0014-documents-native.md)
+[Private API](documents.openapi.json) · [License inventory and distribution obligations](LICENSING.md) · [Delivery and acceptance](prds/Done/0014-documents-native.md)
 
 ### Native document library and review
 
@@ -168,9 +182,11 @@ Run `node tests/collaboration-browser.mjs {group|draft|measure}` in the signed b
 
 ## Files and Mail
 
-Documents provides the optional `org.fuzzypeanut.documents.resources` 1.0.0 capability ([contract](../../contracts/capabilities/office-resources.openapi.json)). When Files and Mail are installed after it in the same organization:
+Documents provides the optional `org.fuzzypeanut.documents.resources` 1.0.0 capability ([contract](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/contracts/capabilities/office-resources.openapi.json)). When Files and Mail are installed after it in the same organization:
 
 - Files can create a document from a folder, or link an existing one, and open it here.
 - Mail can attach a copy of a document, directly or through its Files link.
 
-Copies are exported only in the native `.fpdoc` format (`application/vnd.fuzzypeanut.document+json`), up to 8 MiB. Standard formats such as DOCX, ODT and PDF are available from the editor's own export, not through the capability. Every request, including each chunk of an export, rechecks the member's current access to the document, and a copy grants the recipient no access to the original. [Interoperability record](../../docs/evidence/native-interoperability-integration/README.md)
+Copies are exported only in the native `.fpdoc` format (`application/vnd.fuzzypeanut.document+json`), up to 8 MiB. Standard formats such as DOCX, ODT and PDF are available from the editor's own export, not through the capability. Every request, including each chunk of an export, rechecks the member's current access to the document, and a copy grants the recipient no access to the original. [Interoperability record](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/docs/evidence/native-interoperability-integration/README.md)
+
+Pull requests use the platform revision in `compat/suite.json`. Weekly and manually dispatched CI test the same application against the newest platform `v*` tag's contracts and deployment fixtures (main until the first tag). The SDK and design system stay pinned. These checks do not authorize a release or change the suite manifest.
