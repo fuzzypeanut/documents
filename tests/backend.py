@@ -163,16 +163,24 @@ def test():
     assert [(item["id"], item["displayName"]) for item in recipients] == [(other, "Document recipient")]
     request("POST", path=sharing+"/recipients", fields={"query":"owner"}, who=other, expected=404)
     peer_client=str(uuid4())
+    # The bundle has no draftKey, so the installation's own key protects recovery drafts, per account and document.
+    draft_path=f"draft-key/{doc_id}"
+    draft=request(path=draft_path)["key"]
+    assert len(base64.urlsafe_b64decode(draft+"=")) == 32
+    request(path=draft_path,who=other,expected=404)
+    request(path=draft_path,org="org-second",expected=404)
     peer_mark={**review_mark,"attrs":{**review_mark["attrs"],"id":"sabcdef0123456789","actor":other}}
     decision={"stepType":"removeMark","from":1,"to":11,"mark":review_mark}
     version=accepted["version"]
     for role in ("viewer","commenter"):
         request("PUT",path=sharing,fields={"recipient":other,"role":role})
         assert request(path=col_path,params={"version":version},who=other)["role"] == role
+        request(path=draft_path,who=other,expected=403)
         request("POST",path=col_path,fields={"version":version,"clientId":peer_client,"steps":[decision]},who=other,expected=403)
     request("PUT",path=sharing,fields={"recipient":other,"role":"editor"})
     accepted_by_peer=request("POST",path=col_path,fields={"version":version,"clientId":peer_client,"steps":[decision,change(peer_mark)]},who=other)
     assert accepted_by_peer["accepted"]
+    assert request(path=draft_path,who=other)["key"] != draft
     result=request(path=col_path,params={"version":version})
     assert result["steps"] == [decision,change(peer_mark)]
     assert request(id=doc_id)["content"]["content"][0]["content"][0]["marks"]==[peer_mark]
@@ -185,6 +193,7 @@ def test():
     request(id=doomed, expected=404)
     request(id=doomed, params={"revision":1}, expected=404)
     write("persistent-id", doc_id)
+    write("persistent-draft-key", draft)
     print("PASS Documents CRUD, revision history, stale edits, exact replay and actor and tenant isolation")
 
 def persisted():
@@ -194,7 +203,8 @@ def persisted():
     assert request(id=doc_id, params={"revision":1})["title"] == "First draft"
     assert request(id=doc_id)["content"]["content"][0]["content"][0]["marks"][0]["type"] == "reviewChange"
     assert request(path=f"comments/{doc_id}")["items"][0]["thread"]["body"] == "Imported review"
-    print("PASS Documents, imported reviews and revision history survive runtime restart")
+    assert request(path=f"draft-key/{doc_id}")["key"] == (root/"persistent-draft-key").read_text()
+    print("PASS Documents, imported reviews, revision history and the draft protection key survive runtime restart")
 
 if __name__ == "__main__":
     {"prepare":prepare,"crud":test,"persisted":persisted}[sys.argv[1]]()
