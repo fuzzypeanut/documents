@@ -6,6 +6,19 @@ type Slot = { cell: PMNode; continuation: boolean };
 
 /** The editor stores each cell once. Office formats also address covered rows. */
 export function grid(table: PMNode) {
+  // Measure the grid first. The table map allocates every slot of it.
+  const covered = new Map<number, number>();
+  let width = 0;
+  table.forEach((row, _, index) => {
+    let used = covered.get(index) ?? 0;
+    covered.delete(index);
+    row.forEach(cell => {
+      used += cell.attrs.colspan;
+      for (let next = 1; next < cell.attrs.rowspan; next++) covered.set(index + next, (covered.get(index + next) ?? 0) + cell.attrs.colspan);
+    });
+    width = Math.max(width, used);
+  });
+  if (width > 100 || width * table.childCount > 100_000) return notSupported('an invalid or oversized Office table');
   const layout = TableMap.get(table);
   if (layout.problems?.length || layout.width > 100 || layout.width * layout.height > 100_000)
     return notSupported('an invalid or oversized Office table');

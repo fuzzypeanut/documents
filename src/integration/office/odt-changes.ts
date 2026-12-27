@@ -1,6 +1,7 @@
 import type { Mark } from 'prosemirror-model';
 import { attribute, child, children, descendants, notSupported } from './common';
 import { sourceChange } from './review';
+import type { ImportBudget } from './limits';
 
 /** Attributes that carry decisions OpenDocument has no element for. Other editors may drop them on save. */
 export const REVIEW_NS = 'urn:fuzzypeanut:documents:review:1';
@@ -24,7 +25,7 @@ const isEmpty = (node: Element) => !node.childNodes.length;
  * Read the tracked changes of an OpenDocument body. A change that crosses paragraphs becomes one text change
  * in each paragraph and one change for each paragraph break, which is how the editor and Word store it.
  */
-export function readTrackedChanges(body: Element, warnings: Set<string>) {
+export function readTrackedChanges(body: Element, warnings: Set<string>, budget: ImportBudget) {
   const changes = new Map<string, TextChange>();
   const structures = new Map<string, StructureChange>();
   const breaks = new Map<Element, Mark>();
@@ -61,7 +62,10 @@ export function readTrackedChanges(body: Element, warnings: Set<string>) {
     // These markers only make a paragraph decision visible in other editors.
     if (structures.get(id)?.scope === 'paragraph') { element.remove(); continue; }
     if (!changes.has(id) || !isParagraph(element.parentElement)) return notSupported('tracked changes outside paragraph text');
-    occurrences.set(id, [...(occurrences.get(id) ?? []), element]);
+    const seen = occurrences.get(id) ?? [];
+    // A change has one marker or a pair of them.
+    if (seen.push(element) > 2) return notSupported('unpaired or complex OpenDocument tracked changes');
+    occurrences.set(id, seen);
   }
 
   let sequence = 0;
@@ -78,6 +82,7 @@ export function readTrackedChanges(body: Element, warnings: Set<string>) {
   };
   let divided = false;
   for (const [id, change] of [...changes]) {
+    budget.check();
     const spans = occurrences.get(id) ?? [];
     const kind = change.mark.attrs.kind;
     if (kind === 'deletion') {

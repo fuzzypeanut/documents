@@ -5,6 +5,7 @@ import {docFromJSON, docToJSON} from '../../model/document';
 import {DEFAULT_PAGE, PAPER_SIZES, validateMargins, type PageSetup, type HeaderFooterSetup} from '../../model/page';
 import {breakHasTarget} from '../../model/formatting';
 import {schema} from '../../model/schema';
+import {budgetOf,byteLength,truncateBytes} from './limits';
 import {DEFAULT_FONT,styleDef} from '../../model/styles';
 
 export type Package = JSZip;
@@ -31,6 +32,9 @@ export async function xml(zip:Package, name:string, optional=false):Promise<Elem
   const bytes=await file.async('uint8array');
   const source=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
   if (/<!\s*(DOCTYPE|ENTITY)/i.test(source) || source.includes('\0')) notSupported('XML document types or entities');
+  const budget=budgetOf(zip);
+  budget.parse(source);
+  await budget.pause();
   const parsed=new DOMParser().parseFromString(source,'application/xml');
   if (parsed.doctype || parsed.getElementsByTagNameNS('*','parsererror').length) throw new Error('Malformed Office XML.');
   const stack:[Element,number][]=[[parsed.documentElement,0]];
@@ -38,7 +42,10 @@ export async function xml(zip:Package, name:string, optional=false):Promise<Elem
   while (stack.length) {
     const [element,depth]=stack.pop()!;
     if (++count>100_000 || depth>40 || element.attributes.length>100) throw new Error('Office XML exceeds structural limits.');
-    for (const next of children(element)) stack.push([next,depth+1]);
+    const inside=children(element);
+    // The converter reads properties and styles again for each paragraph that uses them.
+    if (inside.length>100 && /(Pr|-properties|^style|^list-style|^abstractNum|^num)$/.test(element.localName)) throw new Error('Office XML exceeds structural limits.');
+    for (const next of inside) stack.push([next,depth+1]);
   }
   return parsed.documentElement;
 }
@@ -51,11 +58,14 @@ export function packagePath(base:string,target:string) {
 }
 
 export function safeLink(url:string) {
-  if (!/^(https?:\/\/|mailto:)/i.test(url) || /[\u0000-\u0020\u007f]/.test(url) || url.length>2048) notSupported('an unsafe or unsupported hyperlink');
+  if (!/^(https?:\/\/|mailto:)/i.test(url) || /[\u0000-\u0020\u007f-\u009f]/.test(url) || byteLength(url)>2048) notSupported('an unsafe or unsupported hyperlink');
   const parsed=new URL(url);
   if (parsed.username || parsed.password) notSupported('a hyperlink containing credentials');
   return url;
 }
+
+/** Font names the service accepts. Its limit counts bytes. */
+export const fontAllowed = (family:string) => /^[\p{L}\p{N} ._-]+$/u.test(family) && byteLength(family)<=128;
 
 export function resolvePage(width:number,height:number,margins:PageSetup['margins']):PageSetup {
   const orientation=width>height?'landscape':'portrait';
@@ -71,6 +81,8 @@ export function resolvePage(width:number,height:number,margins:PageSetup['margin
 }
 
 export function documentContent(blocks:PMNode[],page?:PageSetup,headerFooter?:HeaderFooterSetup,formatChange:unknown=null) {
+  for (const slots of headerFooter?[headerFooter.header,headerFooter.footer,headerFooter.firstHeader,headerFooter.firstFooter]:[])
+    if (Object.values(slots).some(text=>byteLength(text)>1000)) notSupported('a header or footer that is too long');
   const doc=schema.node('doc',{...(page&&{page}),...(headerFooter&&{headerFooter}),formatChange},blocks.length?blocks:[schema.node('paragraph')]);
   const content=docToJSON(doc);
   docFromJSON(content);
@@ -98,9 +110,10 @@ export async function imageNode(zip:Package,budget:ImageBudget,path:string,attrs
     if (!context) throw new Error('Could not prepare an embedded image.');
     context.drawImage(raster,0,0);
     const src=canvas.toDataURL('image/png');
+    budgetOf(zip).produce(src.length);
     budget.encodedBytes+=src.length;
     if (budget.encodedBytes>20*1024*1024) throw new Error('The converted images exceed the combined import limit.');
-    return schema.node('image',{src,alt:(attrs.alt??'').slice(0,512),
+    return schema.node('image',{src,alt:truncateBytes(attrs.alt??'',512),
       width:attrs.width??raster.width,height:attrs.height??raster.height,wrap:attrs.wrap??'inline'});
   } finally {raster.close();}
 }

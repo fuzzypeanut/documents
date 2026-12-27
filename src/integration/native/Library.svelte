@@ -225,7 +225,7 @@
         notice = 'Import canceled. Your original file is still available.';
         return;
       }
-      const title = result.title?.replace(/[\u0000-\u001f\u007f]/g, '').trim() || 'Imported document';
+      const title = result.title?.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim() || 'Imported document';
       if (new TextEncoder().encode(title).length > 256) throw new Error('Shorten the filename before importing.');
       const receipt = await request<{id:string}>('/documents', {
         method: 'POST',

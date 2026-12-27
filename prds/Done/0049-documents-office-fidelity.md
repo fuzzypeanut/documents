@@ -45,6 +45,8 @@ Two cases convert with a warning instead. A Word move opens as a deletion and an
 - **Independent client.** LibreOffice Writer 24.2.7.2 opened every sample. The [verifier](../../tests/fixtures/office/verify-writer.py) checks page counts and sizes, replies, table headers and revision markers in both directions. Files that Writer saved again are retained in [`fidelity/writer`](../../tests/fixtures/office/fidelity/writer/), and the browser tests reopen and decide them.
 - **Schema.** Every generated DOCX part except the Microsoft comment extension passed the ISO/IEC 29500-4 transitional WordprocessingML schema in a one-time local check.
 
+- **Import limits.** Conversion counts XML elements before parsing, measures a table before mapping it, and charges expanded text, links and images to one 24 MiB budget. It yields to the browser between slices of work and stops after 30 seconds. Header, font, link and image description limits count bytes, as the service does. [Unit](../../tests/unit/office-limits.test.ts) and [browser](../../tests/e2e/office-limits.spec.ts) tests cover each limit with hostile files.
+
 Observed limits in Writer 24.2.7.2:
 
 | Writer action | Result |

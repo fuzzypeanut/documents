@@ -9,11 +9,12 @@ import {round} from '../../model/units';
 import {DEFAULT_HEADER_FOOTER, DEFAULT_PAGE, emptyHeaderFooter, pageDimensionsPt, type HeaderFooterContent} from '../../model/page';
 import type {DocumentFormat} from '../types';
 import {openOfficeArchive} from './archive';
+import {budgetOf} from './limits';
 import {extension,readTrackedChanges,REVIEW_NS} from './odt-changes';
 import {LIST_STEP,bulletStyle,displayedBullet,displayedNumber,knownBullet,numberStyle} from './numbering';
 import {type ListMembership} from '../../model/formatting';
 import {DEFAULT_FONT,DEFAULT_FONT_SIZE,PARAGRAPH_STYLES,styleDef} from '../../model/styles';
-import {XML,attribute,checkBreaks,child,children,withoutStyleMarks,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml} from './common';
+import {XML,attribute,checkBreaks,child,children,withoutStyleMarks,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml,fontAllowed} from './common';
 
 const mime='application/vnd.oasis.opendocument.text';
 const ns={fp:REVIEW_NS,loext:'urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0',dc:'http://purl.org/dc/elements/1.1/',office:'urn:oasis:names:tc:opendocument:xmlns:office:1.0',text:'urn:oasis:names:tc:opendocument:xmlns:text:1.0',style:'urn:oasis:names:tc:opendocument:xmlns:style:1.0',table:'urn:oasis:names:tc:opendocument:xmlns:table:1.0',draw:'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0',fo:'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0',svg:'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0',xlink:'http://www.w3.org/1999/xlink'};
@@ -41,7 +42,8 @@ export const odtFormat:DocumentFormat={
     if(file.size>16*1024*1024) throw new Error('ODT packages must be 16 MiB or smaller.');
     const zip=await openOfficeArchive(await file.arrayBuffer());
     guardArchive(zip);
-  const imageBudget={count:0,pixels:0,encodedBytes:0};
+    const budget=budgetOf(zip);
+    const imageBudget={count:0,pixels:0,encodedBytes:0};
     if(await zip.file('mimetype')?.async('string')!==mime) return notSupported('an unsupported OpenDocument format');
     const content=(await xml(zip,'content.xml'))!;
     const manifest=await xml(zip,'META-INF/manifest.xml',true);
@@ -57,11 +59,13 @@ export const odtFormat:DocumentFormat={
     const body=child(child(content,'body'),'text');
     if(!body) throw new Error('ODT document body is missing.');
     const warnings=new Set<string>();
-    const {changes,structures,breaks}=readTrackedChanges(body,warnings);
+    const {changes,structures,breaks}=readTrackedChanges(body,warnings,budget);
     const roots=[styles,content].filter((root):root is Element=>!!root);
     const collect=(tag:string)=>new Map(roots.flatMap(root=>descendants(root,tag)).map(el=>[attribute(el,'name'),el]));
     const definitions=collect('style');
     const lists=collect('list-style');
+    const defaults=new Map(roots.flatMap(root=>descendants(root,'default-style')).reverse().map(el=>[attribute(el,'family'),el]));
+    const layouts=new Map(roots.flatMap(root=>descendants(root,'page-layout')).reverse().map(el=>[attribute(el,'name'),el]));
     if(changes.size) warnings.add('Pending OpenDocument text changes remain editable. Imported changes are stored under your account, with source author names and dates retained as supplied by the file.');
     const faces=new Map(roots.flatMap(root=>descendants(root,'font-face')).map(face=>[
       attribute(face,'name'),attribute(face,'font-family')?.replace(/^['"]|['"]$/g,''),
@@ -71,7 +75,7 @@ export const odtFormat:DocumentFormat={
     let masterName='Standard';
     let currentMaster=masterName;
     const pageLayout=(name:string|undefined,header=false,footer=false)=>{
-      const layout=roots.flatMap(root=>descendants(root,'page-layout')).find(el=>attribute(el,'name')===name)??null;
+      const layout=layouts.get(name)??null;
       const props=child(layout,'page-layout-properties');
       if (!props) return null;
       if (Number(attribute(child(props,'columns'),'column-count')??1)>1) return notSupported('a multi-column section layout');
@@ -125,8 +129,8 @@ export const odtFormat:DocumentFormat={
         chain.unshift(style);
         name=attribute(style,'parent-style-name');
       }
-      const defaults=roots.flatMap(root=>descendants(root,'default-style')).find(el=>attribute(el,'family')===family);
-      if(defaults) chain.unshift(defaults);
+      const fallback=defaults.get(family);
+      if(fallback) chain.unshift(fallback);
       return chain;
     };
     function marks(styles:Element[], inherited:Mark[]):Mark[] {
@@ -141,7 +145,7 @@ export const odtFormat:DocumentFormat={
         const face=attribute(p,'font-name');
         const font=attribute(p,'font-family')?.replace(/^['"]|['"]$/g,'')??(face?faces.get(face)??face:undefined);
         if (font) warnings.add('Office typefaces are retained by name. Unavailable fonts use local substitutes.');
-        if(font&&/^[\p{L}\p{N} _.-]{1,100}$/u.test(font)) result.set('fontFamily',schema.mark('fontFamily',{family:font}));
+        if(font&&fontAllowed(font)) result.set('fontFamily',schema.mark('fontFamily',{family:font}));
         else if(font) warnings.add('Some font names require substitution.');
         const fontSize=attribute(p,'font-size');
         if(fontSize?.endsWith('%')) warnings.add('Relative font sizes may differ.');
@@ -170,8 +174,13 @@ export const odtFormat:DocumentFormat={
       const result:PMNode[]=[];
       let insertion: string | undefined;
       for(const item of Array.from(parent.childNodes)){
+        await budget.pause();
         const marksHere=insertion?[...active,changes.get(insertion)!.mark]:active;
-        if(item.nodeType===3&&item.textContent){result.push(schema.text(item.textContent,marksHere));continue;}
+        if(item.nodeType===3&&item.textContent){
+          budget.produce(item.textContent.length+marksHere.reduce((size,mark)=>size+(mark.attrs.href?.length??0),0));
+          result.push(schema.text(item.textContent,marksHere));
+          continue;
+        }
         if(item.nodeType!==1) continue;
         const element=item as Element;
         const tag=nodeName(element);
@@ -193,7 +202,13 @@ export const odtFormat:DocumentFormat={
           }
           case 'text:span':result.push(...await inline(element,marks(styleChain(attribute(element,'style-name'),'text'),marksHere)));break;
           case 'text:a':result.push(...await inline(element,[...marksHere,schema.mark('link',{href:safeLink(attribute(element,'href')??'')})]));break;
-          case 'text:s':result.push(schema.text(' '.repeat(count(attribute(element,'c'),4096)),marksHere));break;
+          case 'text:s':{
+            // One short element can stand for thousands of spaces.
+            const spaces=count(attribute(element,'c'),4096);
+            budget.produce(spaces);
+            result.push(schema.text(' '.repeat(spaces),marksHere));
+            break;
+          }
           case 'text:tab':result.push(schema.text('\t',active));break;
           case 'text:line-break':result.push(schema.node('hard_break'));break;
           case 'text:soft-page-break':break;
@@ -270,11 +285,13 @@ export const odtFormat:DocumentFormat={
       return type?{list:{type:type as ListMembership['type'],listStyle,order:Number(order)}}:notSupported('an invalid previous list');
     }
     const numbered=new Map<string,number>();
+    let sectionCount=0;
     async function blocks(parent:Element,depth=0,definition:Element|null=null,listName?:string):Promise<PMNode[]> {
       const result:PMNode[]=[];
       for(const el of children(parent)){
         switch(nodeName(el)){
           case 'text:p':case 'text:h':{
+            await budget.pause();
             const name=attribute(el,'style-name');
             const level=el.localName==='h'?count(attribute(el,'outline-level'),6):undefined;
             const {attrs,chain,defs}=paragraphAttributes(name,level,depth,definition);
@@ -282,6 +299,7 @@ export const odtFormat:DocumentFormat={
             const section=master && currentMaster!==master && result.length>0;
             if (master && parent===body) {
               if (section) {
+                if (++sectionCount>100) return notSupported('excessive section layouts');
                 result.push(schema.node('page_break',{section:layoutOf(master),formatChange:pageDecision(master)}));
                 warnings.add('Section page sizes and margins are preserved. Pagination may differ from Writer.');
               } else if (!result.length) masterName=master;
@@ -338,7 +356,9 @@ export const odtFormat:DocumentFormat={
             const readRow=async(row:Element,header:boolean)=>{
               if(count(attribute(row,'number-rows-repeated'),1)!==1) return;
               const cells:PMNode[]=[];
-              for(const cell of children(row)){
+              const source=children(row);
+              if(source.length>100) return notSupported('an invalid or oversized Office table');
+              for(const cell of source){
                 if(cell.localName==='covered-table-cell') {
                   if(cell.textContent?.trim()) return notSupported('hidden text in a covered OpenDocument cell');
                   continue;
@@ -394,6 +414,7 @@ export const odtFormat:DocumentFormat={
           const el=item as Element;
           if(nodeName(el)==='text:page-number') value+='{page}';
           else if(nodeName(el)==='text:page-count') value+='{pages}';
+          else if(value.length>1000) return notSupported('a header or footer that is too long');
           else if(nodeName(el)==='text:s') value+=' '.repeat(count(attribute(el,'c'),1024));
           else return notSupported('formatted or dynamic content in a header or footer');
         }

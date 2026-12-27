@@ -744,6 +744,8 @@ export class AppState {
     const keepOriginal = ['docx','odt'].includes(format.id) ? {label:'Download original',run:()=>downloadOriginal(file)} : undefined;
     try {
       const result = await format.import(file, file.name);
+      // The open document stays editable during a long conversion.
+      if (!await this.flushSave()) return;
       if (result.warnings?.length && !window.confirm(result.warnings.join("\n") + "\n\nContinue importing?")) {
         if (keepOriginal) this.toast('Import canceled. Your original file is still available.', 'info', keepOriginal);
         return;
@@ -950,7 +952,7 @@ export class AppState {
       state = this.editor.state;
     }
     const id = newId('c');
-    const quote = state.doc.textBetween(state.selection.from, state.selection.to, ' ').slice(0, 200);
+    const quote = [...state.doc.textBetween(state.selection.from, state.selection.to, ' ').slice(0, 400)].slice(0, 200).join('');
     if (this.services.native) {
       if (!quote.trim()) { this.toast('Select some text to comment on.'); return; }
       this.draftComment = {id,quote,anchor:{from:state.selection.from,to:state.selection.to}};

@@ -8,10 +8,11 @@ import {schema} from '../../model/schema';
 import {DEFAULT_HEADER_FOOTER, DEFAULT_PAGE, pageDimensionsPt, type HeaderFooterContent} from '../../model/page';
 import type {DocumentFormat,ExportInput} from '../types';
 import {openOfficeArchive} from './archive';
+import {budgetOf} from './limits';
 import {LIST_STEP,listBuilder,wordList,wordNumbering,type WordList} from './numbering';
 import {PARAGRAPH_PROPERTIES,type ListMembership} from '../../model/formatting';
 import {DEFAULT_FONT,DEFAULT_FONT_SIZE,PARAGRAPH_STYLES,styleDef} from '../../model/styles';
-import {XML,attribute,checkBreaks,child,children,withoutStyleMarks,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml} from './common';
+import {XML,attribute,checkBreaks,child,children,withoutStyleMarks,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml,fontAllowed} from './common';
 
 const word='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const relation='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -95,6 +96,7 @@ async function readDocx(file:Blob,filename:string) {
   if (file.size>16*1024*1024) throw new Error('DOCX packages must be 16 MiB or smaller.');
   const zip=await openOfficeArchive(await file.arrayBuffer());
   guardArchive(zip);
+  const budget=budgetOf(zip);
   const imageBudget={count:0,pixels:0,encodedBytes:0};
   const root=(await xml(zip,'word/document.xml'))!;
   if (root.namespaceURI!==word || root.localName!=='document') return notSupported('an unsupported Word document format');
@@ -103,6 +105,8 @@ async function readDocx(file:Blob,filename:string) {
   for (const [tag,label] of Object.entries({altChunk:'embedded alternate content',footnoteReference:'footnotes',endnoteReference:'endnotes',object:'embedded objects',pict:'legacy drawings',sdt:'content controls',instrText:'advanced fields',fldSimple:'advanced fields'})) {
     if (descendants(root,tag).length) notSupported(label);
   }
+  // Two anchors for each of the 100 comments. Changes look back past the anchors beside them.
+  if (NOTE_PARTS.some(tag=>descendants(root,tag).length>100)) return notSupported('invalid Word comments');
   const changes=[...descendants(root,'ins'),...descendants(root,'del')];
   for (const change of changes) {
     if (change.parentElement?.localName==='trPr' && change.parentElement.parentElement?.localName==='tr' &&
@@ -191,7 +195,11 @@ async function readDocx(file:Blob,filename:string) {
   if (notes.size) warnings.add('Word comments will be saved under your account. Original author and date labels are preserved inside the comment text.');
   if (descendants(root,'rPr').some(prop=>children(prop).some(el=>!['rStyle','b','i','u','strike','rFonts','sz','color','shd','vertAlign','highlight','lang','szCs','bCs','iCs','rtl','noProof'].includes(el.localName))))
     warnings.add('Some Word text effects are unavailable in the editor and may look different.');
-  const styleChain=(id:string|undefined):Element[]=>{
+  const chains=new Map<string|undefined,Element[]>();
+  const styleChain=(start:string|undefined):Element[]=>{
+    const known=chains.get(start);
+    if (known) return known;
+    let id=start;
     const seen=new Set<string>(),chain:Element[]=[];
     while (id && styles.has(id)) {
       if (seen.has(id) || chain.length>=16) return notSupported('cyclic or deeply nested Word styles');
@@ -200,9 +208,12 @@ async function readDocx(file:Blob,filename:string) {
       chain.unshift(style);
       id=value(style,'basedOn');
     }
+    chains.set(start,chain);
     return chain;
   };
 
+  const themeFont=(part:string)=>attribute(child(child(scheme??null,part),'latin'),'typeface');
+  const themeFonts={major:themeFont('majorFont'),minor:themeFont('minorFont')};
   function runMarks(props:Element[],link?:string) {
     const result=new Map<string,Mark>();
     if (link) result.set('link',schema.mark('link',{href:link}));
@@ -217,11 +228,11 @@ async function readDocx(file:Blob,filename:string) {
       const fonts=child(prop,'rFonts');
       const themeName=attribute(fonts,'asciiTheme')??attribute(fonts,'hAnsiTheme');
       const family=attribute(fonts,'ascii')??attribute(fonts,'hAnsi')??
-        (themeName?attribute(child(child(scheme??null,themeName.startsWith('major')?'majorFont':'minorFont'),'latin'),'typeface'):undefined);
+        (themeName?themeFonts[themeName.startsWith('major')?'major':'minor']:undefined);
       if (themeName&&!family) warnings.add('A theme font could not be resolved. The default font is used.');
       if (family) warnings.add('Office typefaces are retained by name. Unavailable fonts use local substitutes.');
       if (family) {
-        if (/^[\p{L}\p{N} ._-]{1,100}$/u.test(family)) result.set('fontFamily',schema.mark('fontFamily',{family}));
+        if (fontAllowed(family)) result.set('fontFamily',schema.mark('fontFamily',{family}));
         else warnings.add('An unrecognized font name was replaced with the editor default.');
       }
       const size=numeric(value(prop,'sz'),2);
@@ -304,6 +315,7 @@ async function readDocx(file:Blob,filename:string) {
   }
 
   async function paragraph(element:Element,list:WordList|null):Promise<PMNode[]> {
+    await budget.pause();
     const props=child(element,'pPr');
     const {attrs,chain,styleName}=paragraphAttributes(props,list);
     const result:PMNode[]=[];
@@ -317,6 +329,8 @@ async function readDocx(file:Blob,filename:string) {
       return withoutStyleMarks(runMarks([defaults,...chain.map(style=>child(style,'rPr')),...character,prop].filter((p):p is Element=>!!p),link),styleName);
     }
     async function appendRun(run:Element,link?:string,review?:Mark) {
+      await budget.pause();
+      budget.produce((run.textContent?.length??0)+(link?.length??0));
       const prop=child(run,'rPr');
       const format=child(prop,'rPrChange');
       if (format) {
@@ -454,6 +468,7 @@ async function readDocx(file:Blob,filename:string) {
           for (const cell of children(row,'tc')) {
             const props=child(cell,'tcPr');
             if (child(props,'hMerge')) return notSupported('legacy horizontal Word merges');
+            if (col>=100) return notSupported('an invalid Word table span');
             const content=await blocks(children(cell).filter(el=>el.localName!=='tcPr'));
             const background=shadeOf(props);
             const tracked=child(props,'tcPrChange');
@@ -531,7 +546,10 @@ async function readDocx(file:Blob,filename:string) {
   headerFooter.footerMargin=numeric(attribute(margins,'footer'),20)??36;
   const evenSetting=child(await xml(zip,'word/settings.xml',true),'evenAndOddHeaders');
   const evenPages=!!evenSetting&&!['0','false','off'].includes(attribute(evenSetting,'val')??'');
+  const readParts=new Map<string,HeaderFooterContent>();
   async function readSlots(reference:Element,type:'header'|'footer'):Promise<HeaderFooterContent> {
+    const known=readParts.get(attribute(reference,'id')??'');
+    if (known) return known;
     const ref=relationshipsById.get(attribute(reference,'id'));
     if (!ref || attribute(ref,'TargetMode')==='External' || !attribute(ref,'Type')?.endsWith('/'+type)) return notSupported('an external header or footer');
     const part=(await xml(zip,packagePath('word/',attribute(ref,'Target')??'')))!;
@@ -575,6 +593,7 @@ async function readDocx(file:Blob,filename:string) {
         slots[order[index]]+=text;
       });
     }
+    readParts.set(attribute(reference,'id')??'',slots);
     return slots;
   }
   for (const [index,part] of sections.entries()) {

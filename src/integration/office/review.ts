@@ -17,31 +17,23 @@ export function sourceChange(kind: ChangeKind, author = '', date = '', before: u
   return schema.marks.reviewChange.create({ id: newId('s'), actor: importedActor, kind, time: parsed, before, source: source || null });
 }
 
+/** Store imported changes under the importing account in one pass. The file's author name stays as the source. */
 export function attributeImportedReview(content: DocContentJSON, actor: string) {
-  const doc = docFromJSON(content);
-  const transform = new Transform(doc);
   const ids = new Map<string,string>();
   const claim = (change: Record<string, unknown>) => {
     const id = ids.get(change.id as string) ?? newId('s');
     ids.set(change.id as string, id);
-    return { ...change, id, actor, source: change.source ?? 'Imported reviewer' };
+    return { ...change, id, actor,
+      source: change.source ?? (change.actor === importedActor ? 'Imported reviewer' : change.actor === actor ? null : change.actor) };
   };
-  if (doc.attrs.formatChange) transform.setDocAttribute('formatChange', claim(doc.attrs.formatChange));
-  doc.descendants((node, position) => {
-    const pending=(['rowChange','breakChange','formatChange'] as const).filter(field=>node.attrs[field]);
-    if (pending.length) transform.setNodeMarkup(position,undefined,{...node.attrs,
-      ...Object.fromEntries(pending.map(field=>[field,claim(node.attrs[field])]))});
-    const mark = node.marks.find(mark => mark.type === schema.marks.reviewChange);
-    if (!mark || !node.isText) return;
-    let id = ids.get(mark.attrs.id);
-    if (!id) { id = newId('s'); ids.set(mark.attrs.id, id); }
-    transform.removeMark(position, position + node.nodeSize, mark);
-    transform.addMark(position, position + node.nodeSize, mark.type.create({
-      ...mark.attrs, id, actor,
-      source: mark.attrs.source ?? (mark.attrs.actor === importedActor ? 'Imported reviewer' : mark.attrs.actor === actor ? null : mark.attrs.actor),
-    }));
-  });
-  return transform.docChanged ? docToJSON(transform.doc) : content;
+  const visit = (node: any): any => {
+    const pending = ['rowChange','breakChange','formatChange'].filter(field => node.attrs?.[field]);
+    return { ...node,
+      ...(pending.length && { attrs: { ...node.attrs, ...Object.fromEntries(pending.map(field => [field, claim(node.attrs[field])])) } }),
+      ...(node.marks && { marks: node.marks.map((mark: any) => mark.type === 'reviewChange' ? { ...mark, attrs: claim(mark.attrs) } : mark) }),
+      ...(node.content && { content: node.content.map(visit) }) };
+  };
+  return visit(content) as DocContentJSON;
 }
 
 export function authorOf(mark: Mark) {

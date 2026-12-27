@@ -32,13 +32,20 @@ export type WordList = ListMembership & { key: string; level: number; indent?: n
 export function wordNumbering(numbering: Element | null, warnings: Set<string>) {
   const counters = new Map<string, number>();
   const started = new Set<string>();
+  const byId = (tag: string, key: string) => {
+    const found = new Map<string, Element>();
+    for (const node of children(numbering, tag)) if (!found.has(attribute(node, key) ?? '')) found.set(attribute(node, key) ?? '', node);
+    return found;
+  };
+  const instances = byId('num', 'numId');
+  const abstracts = byId('abstractNum', 'abstractNumId');
   const val = (node: Element | null, name: string) => attribute(child(node, name), 'val');
   /** `count` is false for the previous state of a tracked change, which must not advance the numbers. */
   return (id: string, levelText: string | undefined, count: boolean): WordList => {
     const level = Number(levelText ?? 0);
-    const instance = children(numbering, 'num').find(n => attribute(n, 'numId') === id) ?? null;
+    const instance = instances.get(id) ?? null;
     const abstractId = val(instance, 'abstractNumId');
-    const abstract = children(numbering, 'abstractNum').find(n => attribute(n, 'abstractNumId') === abstractId) ?? null;
+    const abstract = abstracts.get(abstractId ?? '') ?? null;
     if (!Number.isInteger(level) || level < 0 || level >= LEVELS || !abstract) return notSupported('missing or invalid Word list numbering');
     const override = children(instance, 'lvlOverride').find(n => attribute(n, 'ilvl') === String(level)) ?? null;
     const definition = child(override, 'lvl') ?? children(abstract, 'lvl').find(n => attribute(n, 'ilvl') === String(level)) ?? null;
