@@ -33,7 +33,7 @@ export const pageCount = (page: Page) => page.locator('.fp-page').count();
 export async function menu(page: Page, top: string, ...path: string[]) {
   await page.getByRole('navigation', { name: 'Menu bar' }).getByRole('button', { name: top, exact: true }).dispatchEvent('mousedown');
   for (let i = 0; i < path.length; i++) {
-    const el = page.locator('.fp-menu').last().locator('.fp-menu-item', { has: page.locator('.fp-menu-label', { hasText: new RegExp(`^${escape(path[i])}$`) }) }).first();
+    const el = page.getByRole('menu').last().locator('.fp-menu-item', { has: page.locator('.fp-menu-label', { hasText: new RegExp(`^${escape(path[i])}$`) }) }).first();
     if (i < path.length - 1) await el.hover();
     else await el.click();
   }
