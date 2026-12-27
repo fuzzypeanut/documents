@@ -7,6 +7,7 @@ import { NativeComments } from './integration/native/comments';
 import { LocalDraftJournal } from './integration/native/drafts';
 import { NativeCollaboration } from './integration/native/collaboration';
 import { NativeDocumentRepository, NativeRevisionService } from './integration/native/documents';
+import { timedRequest } from './integration/native/request';
 import type { Role } from './integration/types';
 import { builtInFormats } from './integration/local/formats';
 
@@ -22,6 +23,7 @@ interface Context {
 
 export async function mount(target: HTMLElement, context: Context) {
   const document = target.ownerDocument;
+  const request = timedRequest((path, options) => context.request(path, options));
   const root = document.createElement('div');
   const route = /^\/document\/([a-f0-9-]{36})$/i.exec(context.location.split('?')[0]);
   root.className = route ? 'fp-documents-host' : 'fp-documents-host fp-documents-library-host';
@@ -46,7 +48,7 @@ export async function mount(target: HTMLElement, context: Context) {
     }`);
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   target.append(root);
-  const preferences = new Preferences((path, options) => context.request(path, options), context.organization, context.user.actorId, target);
+  const preferences = new Preferences(request, context.organization, context.user.actorId, target);
   await preferences.load();
   const detach = () => {
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter(candidate => candidate !== sheet);
@@ -62,25 +64,25 @@ export async function mount(target: HTMLElement, context: Context) {
     }
     const instance = route
       ? mountComponent(App, { target: root, props: { services: {
-        native: true, user, preferences, documents: new NativeDocumentRepository(context.request),
-        comments: new NativeComments(context.request, user.id),
-        collaboration: new NativeCollaboration(context.request),
-        localDraft: (id,onError) => new LocalDraftJournal(context.request,context.organization,user.id,id,onError),
-        revisions: new NativeRevisionService(context.request, user), formats: builtInFormats(),
+        native: true, user, preferences, documents: new NativeDocumentRepository(request),
+        comments: new NativeComments(request, user.id),
+        collaboration: new NativeCollaboration(request),
+        localDraft: (id,onError) => new LocalDraftJournal(request,context.organization,user.id,id,onError),
+        revisions: new NativeRevisionService(request, user), formats: builtInFormats(),
         initialDocument: route[1],
         nativeSharing: {
           search(id, query, cursor, signal) {
-            return context.request('/sharing/' + id + '/recipients', {
+            return request('/sharing/' + id + '/recipients', {
               method:'POST', headers:{'Content-Type':'application/json'}, signal,
               body:JSON.stringify({query,cursor}),
             });
           },
           async list(id) {
-            const result = await context.request<{entries:(({recipient:string;groupId?:never}|{groupId:string;recipient?:never}) & {role:Exclude<Role,'owner'>;displayName?:string;disambiguator?:string})[]}>('/sharing/' + id);
+            const result = await request<{entries:(({recipient:string;groupId?:never}|{groupId:string;recipient?:never}) & {role:Exclude<Role,'owner'>;displayName?:string;disambiguator?:string})[]}>('/sharing/' + id);
             return result.entries;
           },
           change(id, subject, role) {
-            return context.request<void>('/sharing/' + id, {
+            return request<void>('/sharing/' + id, {
               method:'PUT', headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},
               body:JSON.stringify({...subject,role:role ?? 'revoked'}),
             });
@@ -89,7 +91,7 @@ export async function mount(target: HTMLElement, context: Context) {
         documentLocation: id => context.navigate('/document/' + id),
         libraryLocation: () => context.navigate('/'),
       } } })
-      : mountComponent(Library, { target: root, props: { request: context.request, navigate: context.navigate, base, actor: user.id, preferences } });
+      : mountComponent(Library, { target: root, props: { request, navigate: context.navigate, base, actor: user.id, preferences } });
     return { async unmount() { try { await unmount(instance); } finally { detach(); } } };
   } catch (error) {
     detach();

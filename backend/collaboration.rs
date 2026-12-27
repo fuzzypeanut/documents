@@ -3,6 +3,8 @@ use axum::extract::Path as RoutePath;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
+// Matches SCHEMA_VERSION in src/model/document.ts. The step authority test compares them.
+const SCHEMA_VERSION: i64 = 1;
 const MAX_STEPS: usize = 32;
 const RETAINED_STEPS: i64 = 2048;
 const MAX_STEP_BYTES: usize = 4_000_000;
@@ -10,6 +12,8 @@ static APPLY_SLOTS: Semaphore = Semaphore::const_new(2);
 
 const RESYNC: Fault = Fault(StatusCode::CONFLICT, "COLLABORATION_RESET",
     "The shared document changed beyond retained editing history.");
+const OUTDATED: Fault = Fault(StatusCode::CONFLICT, "EDITOR_OUTDATED",
+    "Documents was updated. Reload the page to continue editing.");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,7 +21,7 @@ pub(super) struct Cursor { version: i64 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct Push { version: i64, client_id: Uuid, steps: Vec<Value> }
+pub(super) struct Push { version: i64, client_id: Uuid, steps: Vec<Value>, schema_version: Option<i64> }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -91,7 +95,7 @@ pub(super) async fn pull(
     let presence: Vec<_> = presence.into_iter().map(|(client,actor,anchor,head)|
         json!({"clientId":client,"user":{"id":actor,"name":"Collaborator"},"anchor":anchor,"head":head})).collect();
     Ok(Json(json!({"steps":steps,"clientIDs":client_ids,"version":version,"revision":revision,"title":title,
-                   "role":role,"presence":presence})))
+                   "role":role,"presence":presence,"schemaVersion":SCHEMA_VERSION})))
 }
 
 pub(super) async fn push(
@@ -103,6 +107,8 @@ pub(super) async fn push(
     if push.version < 0 || push.client_id.is_nil() || !(1..=MAX_STEPS).contains(&push.steps.len()) {
         return Err(INVALID);
     }
+    // An editor from another release drops the attributes it does not know, and pending decisions with them.
+    if push.schema_version != Some(SCHEMA_VERSION) { return Err(OUTDATED); }
     let request = single(&headers,"idempotency-key").and_then(|v| Uuid::parse_str(v).ok()).ok_or(INVALID)?;
     let tenant = &who.organization_id;
     let permit = APPLY_SLOTS.try_acquire().map_err(|_| UNAVAILABLE)?;
@@ -222,4 +228,17 @@ pub(super) async fn presence(
         .bind(presence.anchor).bind(presence.head).bind(decision.policy_revision).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"published":true})))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_embedded_editor_has_the_same_schema_version() {
+        let runtime = rquickjs::Runtime::new().unwrap();
+        let version: i64 = rquickjs::Context::full(&runtime).unwrap().with(|ctx| {
+            ctx.eval::<(), _>(include_str!("authority.js")).unwrap();
+            ctx.globals().get("documentSchemaVersion").unwrap()
+        });
+        assert_eq!(version, super::SCHEMA_VERSION);
+    }
 }

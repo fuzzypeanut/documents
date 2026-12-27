@@ -3,6 +3,7 @@
   import { downloadOriginal } from '../office/common';
   import { attributeImportedReview } from '../office/review';
   import { documentWrite } from './documents';
+  import { IMPORT_TIMEOUT, isTimeout } from './request';
   import { docxFormat } from '../office/docx';
   import { odtFormat } from '../office/odt';
   import { emptyDoc, docToJSON } from '../../model/document';
@@ -235,7 +236,7 @@
       original = undefined;
       navigate(editorPath(receipt.id));
     } catch (reason) {
-      error = reason instanceof Error ? reason.message : 'The document could not be imported.';
+      error = isTimeout(reason) ? IMPORT_TIMEOUT : reason instanceof Error ? reason.message : 'The document could not be imported.';
     } finally {
       working = false;
     }

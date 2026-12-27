@@ -126,6 +126,55 @@ async function pageDefault() {
   console.log('PASS the editor opens without the settings service, says so and follows the workspace theme');
   console.log('PASS personal page default, organization lock and server-applied page on a new document');
 }
+// The service moves to another document schema while a tab is open. The tab must stop, say so and reload.
+async function outdatedEditor() {
+  const page = await open();
+  await page.evaluate(async () => {
+    const {mount} = await import('/main.js');
+    const id = crypto.randomUUID();
+    window.schemaVersion = 1; window.pushes = [];
+    await mount(document.querySelector('main'), {
+      organization:'example', location:'/document/' + id, user:{actorId:'one'}, navigate:()=>true,
+      async request(path, options) {
+        if (path.startsWith('/documents?')) return {id, revision:1, title:'Shared', role:'owner', collaborationVersion:0,
+          content:{type:'doc', content:[{type:'paragraph'}]}, createdAt:'2026-01-01T00:00:00Z', updatedAt:'2026-01-01T00:00:00Z'};
+        if (path.startsWith('/collaboration/')) {
+          if (options?.method === 'POST') {
+            window.pushes.push(JSON.parse(options.body));
+            throw Object.assign(new Error('Conflict'), {status:409, code:'EDITOR_OUTDATED'});
+          }
+          return {steps:[], clientIDs:[], version:0, revision:1, title:'Shared', role:'owner', presence:[], schemaVersion:window.schemaVersion};
+        }
+        if (path.startsWith('/draft-key/')) return {key:'A'.repeat(43)};
+        return {items:[], entries:[], values:{}};
+      },
+    });
+  });
+  const editor = page.locator('.fp-editor');
+  const reload = page.getByRole('button', {name:'Documents was updated · Reload page'});
+  await editor.waitFor();
+  return {page, editor, reload};
+}
+async function outdated() {
+  // A reader learns it from the next update, without losing anything.
+  const idle = await outdatedEditor();
+  await idle.page.evaluate(() => { window.schemaVersion = 2; });
+  await idle.reload.waitFor();
+  assert.equal(await idle.page.locator('.fp-editor[contenteditable=true], .fp-editor [contenteditable=true]').count(), 0);
+  await Promise.all([idle.page.waitForEvent('load'), idle.reload.click()]);
+  // A writer whose steps are refused keeps the text and is asked before leaving.
+  const busy = await outdatedEditor();
+  await busy.editor.click();
+  await busy.page.keyboard.insertText('Unsent');
+  await busy.reload.waitFor();
+  assert.equal(await busy.page.evaluate(() => window.pushes[0].schemaVersion), 1);
+  await busy.page.getByText(/Download a copy to keep your unsent changes, then reload/).waitFor();
+  assert.match(await busy.editor.innerText(), /^Unsent/);
+  const question = busy.page.waitForEvent('dialog').then(async dialog => { await dialog.accept(); return dialog.type(); });
+  await Promise.all([busy.page.waitForEvent('load'), busy.reload.click()]);
+  assert.equal(await question, 'beforeunload');
+  console.log('PASS an editor from another release stops, keeps unsent text and offers a page reload');
+}
 const read = page => page.locator("button[aria-label=\"Grid view\"]").getAttribute("aria-pressed", {timeout:5000});
 try {
   const first = await open();
@@ -147,5 +196,6 @@ try {
   await mount(second, true, 'two');
   assert.notEqual(await read(second), "true");
   await pageDefault();
+  await outdated();
   console.log('PASS migration once, cross-browser preferences, offline warning and cache isolation');
 } finally { await browser.close(); }

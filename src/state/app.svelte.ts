@@ -4,6 +4,8 @@ import { downloadOriginal } from '../integration/office/common';
 import { downloadLayout } from '../integration/office/pdf';
 import type { LocalDraftJournal, RecoveredDraft } from '../integration/native/drafts';
 import { createCollabConnector } from '../engine/collab';
+import { isOutdated } from '../integration/native/collaboration';
+import { IMPORT_TIMEOUT, isTimeout } from '../integration/native/request';
 import { bitmap } from '../model/raster';
 import { DocumentConflict } from '../integration/native/documents';
 import { imageSourceAllowed } from '../model/input';
@@ -155,6 +157,8 @@ export class AppState {
   private unwatch: (() => void) | null = null;
   private connector: ReturnType<typeof createCollabConnector> | undefined;
   private collaborationFrozen = $state(false);
+  /** The service runs another version of the document schema. Only a page reload loads the matching editor. */
+  outdated = $state(false);
   private titlePending = false;
   private journal: LocalDraftJournal | undefined;
   private draftWarning = false;
@@ -348,6 +352,14 @@ export class AppState {
           }
         },
         failed: (error,pending) => {
+          if (isOutdated(error)) {
+            this.outdated=true;
+            const unsent=pending || this.titlePending;
+            this.recoverCollaboration('Documents was updated while this page was open. ' + (unsent
+              ? 'Download a copy to keep your unsent changes, then reload the page.' : 'Reload the page to continue editing.'));
+            if (!unsent) this.saveStatus='saved';
+            return;
+          }
           const status=error && typeof error==='object' && 'status' in error ? error.status : undefined;
           if (status===401 || status===403 || status===404) {
             if (pending || this.titlePending) this.recoverCollaboration('You no longer have access to this document. Download a copy to keep your unsent changes.');
@@ -472,6 +484,7 @@ export class AppState {
   }
 
   async reloadFromStorage() {
+    if (this.outdated) return location.reload();
     if (!this.docId) return;
     if (this.saveStatus === 'error') {
       this.dialog = { kind: 'confirm', data: {
@@ -780,7 +793,7 @@ export class AppState {
       if (this.reviewChanges.length) this.rightPanel = 'review';
       this.toast(`Imported “${file.name}”.`, 'info', result.warnings?.length ? keepOriginal : undefined);
     } catch (e) {
-      this.toast(`Import failed: ${(e as Error).message}`, 'error', keepOriginal);
+      this.toast(isTimeout(e) ? IMPORT_TIMEOUT : `Import failed: ${(e as Error).message}`, 'error', keepOriginal);
     }
   }
 

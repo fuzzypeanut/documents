@@ -79,7 +79,7 @@
         <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.offerDraftRecovery()}>Recover local draft</button>
       {/if}
       {#if app.externalChange}
-        <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.reloadFromStorage()}>Changed in another tab · Reload</button>
+        <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.reloadFromStorage()}>{app.outdated ? 'Documents was updated · Reload page' : 'Changed in another tab · Reload'}</button>
       {/if}
     </div>
     <MenuBar {app} />
