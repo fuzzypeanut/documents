@@ -24,6 +24,12 @@ manifest = json.loads(Path("manifest.json").read_text())
 Draft202012Validator(json.loads(Path("/contracts/plugin-manifest.schema.json").read_text()),
                     format_checker=Draft202012Validator.FORMAT_CHECKER).validate(manifest)
 assert manifest["id"] == "org.fuzzypeanut.documents"
+fields = {field["id"]: field for field in manifest["settings"]}
+assert set(fields) == set(['org.fuzzypeanut.documents.page-setup', 'org.fuzzypeanut.documents.library-layout', 'org.fuzzypeanut.documents.theme', 'org.fuzzypeanut.documents.zoom', 'org.fuzzypeanut.documents.show-ruler', 'org.fuzzypeanut.documents.show-outline', 'org.fuzzypeanut.documents.show-word-count', 'org.fuzzypeanut.documents.spellcheck'])
+for key, row in fields.items():
+    expected = ["server", "organization", "personal"] if key.endswith(".page-setup") else ["personal"]
+    assert row["levels"] == expected
+    if len(expected) > 1: assert row["rule"] == "override"
 signature = manifest["integrity"].pop("signature")
 Path("signature").write_bytes(base64.urlsafe_b64decode(signature + "=="))
 Path("payload").write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))

@@ -23,7 +23,7 @@ export interface DocumentRepository {
   list(): Promise<DocumentSummary[]>;
   load(id: string): Promise<StoredDocument | null>;
   /** Creates or replaces a document. Implementations should be idempotent. */
-  save(doc: StoredDocument, importedComments?: CommentThread[]): Promise<string | void>;
+  save(doc: StoredDocument, importedComments?: CommentThread[], useDefaultPage?: boolean): Promise<string | void>;
   remove(id: string): Promise<void>;
   discardPending?(id: string): void;
   observeRevision?(id:string, revision:number): void;
@@ -168,6 +168,7 @@ export interface DocumentFormat {
 
 /** Everything the editor needs from its host. */
 export interface DocumentServices {
+  preferences?: import('../preferences').Preferences;
   user: UserRef;
   documents: DocumentRepository;
   revisions: RevisionService;

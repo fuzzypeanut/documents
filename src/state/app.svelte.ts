@@ -82,8 +82,19 @@ interface Prefs {
   spellcheck: boolean;
 }
 
-function loadPrefs(): Prefs {
-  const defaults: Prefs = { theme: 'system', zoom: 1, showRuler: true, showOutline: false, showWordCount: false, spellcheck: true };
+const defaultPrefs = (): Prefs =>
+  ({ theme: 'system', zoom: 1, showRuler: true, showOutline: false, showWordCount: false, spellcheck: true });
+
+function loadPrefs(settings?: DocumentServices['preferences']): Prefs {
+  const defaults = defaultPrefs();
+  if (settings) {
+    for (const [key, value] of Object.entries(defaults)) {
+      if (key !== 'zoom') Object.assign(defaults, { [key]: settings.read(key, value) });
+    }
+    const zoom = settings.read<string>('zoom', '1');
+    defaults.zoom = zoom === 'fit' ? zoom : Number(zoom);
+    return defaults;
+  }
   try {
     return { ...defaults, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') };
   } catch {
@@ -108,6 +119,9 @@ export class AppState {
   loading = $state(true);
 
   theme: Theme = $state('system');
+  /** What the "system" theme resolves to: the workspace theme when hosted, otherwise the browser's. */
+  systemDark = $state(false);
+  readonly dark = $derived(this.theme === 'system' ? this.systemDark : this.theme === 'dark');
   zoom: number | 'fit' = $state(1);
   effectiveZoom = $state(1);
   showRuler = $state(true);
@@ -150,7 +164,7 @@ export class AppState {
 
   constructor(services: DocumentServices) {
     this.services = services;
-    const prefs = loadPrefs();
+    const prefs = loadPrefs(services.preferences);
     this.theme = prefs.theme;
     this.zoom = prefs.zoom;
     this.showRuler = prefs.showRuler;
@@ -168,6 +182,11 @@ export class AppState {
       showWordCount: this.showWordCount,
       spellcheck: this.spellcheck,
     };
+    if (this.services.preferences) {
+      const defaults = defaultPrefs();
+      void this.services.preferences.save({ ...p, zoom: String(p.zoom) }, { ...defaults, zoom: String(defaults.zoom) });
+      return;
+    }
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify(p));
     } catch {
@@ -482,14 +501,16 @@ export class AppState {
     if (!await this.flushSave()) return;
     let page: PageSetup | undefined;
     try {
-      const raw = localStorage.getItem('fp-default-page');
+      const raw = this.services.native ? null : localStorage.getItem('fp-default-page');
       if (raw) page = JSON.parse(raw) as PageSetup;
     } catch {
       /* ignore */
     }
     const stored = createStoredDocument('Untitled document', page ? docToJSON(emptyDoc(page)) : undefined);
-    stored.id = await this.services.documents.save(stored) ?? stored.id;
-    await this.load(stored, []);
+    stored.id = await this.services.documents.save(stored, undefined, this.services.native) ?? stored.id;
+    const created = this.services.native ? await this.services.documents.load(stored.id) : stored;
+    if (!created) throw new Error('Could not load the new document.');
+    await this.load(created, []);
     if (focus) this.editor?.focus();
   }
 

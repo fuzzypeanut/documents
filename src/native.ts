@@ -1,3 +1,4 @@
+import {Preferences} from './preferences';
 import { mount as mountComponent, unmount } from 'svelte';
 import './editor-styles';
 import App from './App.svelte';
@@ -19,7 +20,7 @@ interface Context {
   request<T>(path: string, options?: RequestInit): Promise<T>;
 }
 
-export function mount(target: HTMLElement, context: Context) {
+export async function mount(target: HTMLElement, context: Context) {
   const document = target.ownerDocument;
   const root = document.createElement('div');
   const route = /^\/document\/([a-f0-9-]{36})$/i.exec(context.location.split('?')[0]);
@@ -45,8 +46,11 @@ export function mount(target: HTMLElement, context: Context) {
     }`);
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   target.append(root);
+  const preferences = new Preferences((path, options) => context.request(path, options), context.organization, context.user.actorId, target);
+  await preferences.load();
   const detach = () => {
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter(candidate => candidate !== sheet);
+    preferences.dispose();
     root.remove();
   };
   const user = { id: context.user.actorId, name: 'You' };
@@ -58,7 +62,7 @@ export function mount(target: HTMLElement, context: Context) {
     }
     const instance = route
       ? mountComponent(App, { target: root, props: { services: {
-        native: true, user, documents: new NativeDocumentRepository(context.request),
+        native: true, user, preferences, documents: new NativeDocumentRepository(context.request),
         comments: new NativeComments(context.request, user.id),
         collaboration: new NativeCollaboration(context.request),
         localDraft: (id,onError) => new LocalDraftJournal(context.request,context.organization,user.id,id,onError),
@@ -85,7 +89,7 @@ export function mount(target: HTMLElement, context: Context) {
         documentLocation: id => context.navigate('/document/' + id),
         libraryLocation: () => context.navigate('/'),
       } } })
-      : mountComponent(Library, { target: root, props: { request: context.request, navigate: context.navigate, base, actor: user.id } });
+      : mountComponent(Library, { target: root, props: { request: context.request, navigate: context.navigate, base, actor: user.id, preferences } });
     return { async unmount() { try { await unmount(instance); } finally { detach(); } } };
   } catch (error) {
     detach();

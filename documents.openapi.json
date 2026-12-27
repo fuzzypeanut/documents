@@ -5,6 +5,136 @@
     "version": "1.3.0"
   },
   "paths": {
+    "/api/v1/plugins/org.fuzzypeanut.documents/settings/personal": {
+      "get": {
+        "operationId": "readPersonalSettings",
+        "responses": {
+          "200": {
+            "description": "Settings v1 snapshot or resolved values"
+          },
+          "403": {
+            "description": "Access denied"
+          }
+        }
+      },
+      "put": {
+        "operationId": "writePersonalSettings",
+        "description": "Settings v1 partial write with requestId, revision and values. Null clears a choice.",
+        "responses": {
+          "200": {
+            "description": "Updated snapshot"
+          },
+          "400": {
+            "description": "Invalid setting"
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "409": {
+            "description": "Stale revision or reused request ID"
+          }
+        }
+      }
+    },
+    "/api/v1/plugins/org.fuzzypeanut.documents/settings/effective": {
+      "get": {
+        "operationId": "readEffectiveSettings",
+        "responses": {
+          "200": {
+            "description": "Settings v1 snapshot or resolved values"
+          },
+          "403": {
+            "description": "Access denied"
+          }
+        }
+      }
+    },
+    "/api/v1/plugins/org.fuzzypeanut.documents/settings/diagnosis/{member}": {
+      "get": {
+        "operationId": "readDiagnosisSettings",
+        "responses": {
+          "200": {
+            "description": "Settings v1 snapshot or resolved values"
+          },
+          "403": {
+            "description": "Access denied"
+          }
+        },
+        "parameters": [
+          {
+            "name": "member",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/plugins/org.fuzzypeanut.documents/settings/organization": {
+      "get": {
+        "operationId": "readOrganizationSettings",
+        "responses": {
+          "200": {
+            "description": "Settings v1 snapshot or resolved values"
+          },
+          "403": {
+            "description": "Access denied"
+          }
+        }
+      },
+      "put": {
+        "operationId": "writeOrganizationSettings",
+        "description": "Settings v1 partial write with requestId, revision and values. Null clears a choice.",
+        "responses": {
+          "200": {
+            "description": "Updated snapshot"
+          },
+          "400": {
+            "description": "Invalid setting"
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "409": {
+            "description": "Stale revision or reused request ID"
+          }
+        }
+      }
+    },
+    "/api/v1/plugins/org.fuzzypeanut.documents/settings/server": {
+      "get": {
+        "operationId": "readServerSettings",
+        "responses": {
+          "200": {
+            "description": "Settings v1 snapshot or resolved values"
+          },
+          "403": {
+            "description": "Access denied"
+          }
+        }
+      },
+      "put": {
+        "operationId": "writeServerSettings",
+        "description": "Settings v1 partial write with requestId, revision and values. Null clears a choice.",
+        "responses": {
+          "200": {
+            "description": "Updated snapshot"
+          },
+          "400": {
+            "description": "Invalid setting"
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "409": {
+            "description": "Stale revision or reused request ID"
+          }
+        }
+      }
+    },
     "/api/v1/plugins/org.fuzzypeanut.documents/documents": {
       "get": {
         "operationId": "readDocuments",
@@ -59,7 +189,7 @@
       },
       "post": {
         "operationId": "createDocument",
-        "description": "Create a private document for the canonical user. Optional importedComments only on create atomically saves up to 100 anchored plain-text comments attributed to the authenticated importer. Each object contains id, quote, anchor {from,to}, and body. Use operation=duplicate on an existing document with its last known revision.",
+        "description": "Create a private document for the canonical user. Set useDefaultPage to true for a blank document to apply the effective page setup at creation. Omit it for imports and copies. Optional importedComments only on create atomically saves up to 100 anchored plain-text comments attributed to the authenticated importer. Each object contains id, quote, anchor {from,to}, and body. Use operation=duplicate on an existing document with its last known revision.",
         "security": [
           {
             "platformDelegation": []
