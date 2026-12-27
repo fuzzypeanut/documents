@@ -48,6 +48,7 @@ for(const kind of ['docx','odt'] as const){
     const buffer=await readFile((await asset.path())!);
     expect(Object.keys((await JSZip.loadAsync(buffer)).files)).toContain(kind==='docx'?'word/document.xml':'content.xml');
     await page.locator('#fp-import-input').setInputFiles({name:'round-trip.'+kind,mimeType:'application/octet-stream',buffer});
+    await expect(page.locator('#fp-title-input')).toHaveValue('round-trip');
     await expect.poll(async()=>JSON.stringify(await docJSON(page))).toContain('browser edit');
     await expect.poll(async()=>JSON.stringify(await docJSON(page))).toContain(heading);
     expect(errors).toEqual([]);
