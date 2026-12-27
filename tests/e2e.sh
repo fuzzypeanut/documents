@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the editor's Chromium tests against the standalone build in the pinned Playwright container.
-# Extra arguments go to Playwright, for example: bash tests/e2e.sh review
+# Extra arguments go to Playwright, for example: bash tests/e2e.sh office
 set -euo pipefail
 cd "$(dirname "$0")/.."
 playwright=mcr.microsoft.com/playwright@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5

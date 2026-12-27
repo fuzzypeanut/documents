@@ -232,3 +232,13 @@ describe('undo and redo', () => {
     expect(st.doc.textContent).toBe('Current');
   });
 });
+
+it('changes only the selected section and supports undo',()=>{
+  let st=stateOf(doc(p('A new section')),3);
+  st=run(st,C.insertSectionBreak);
+  expect(st.doc.child(1).attrs.section.orientation).toBe('portrait');
+  st=run(st,C.setPageSetup({...C.sectionAt(st).page,orientation:'landscape'}));
+  expect(st.doc.attrs.page.orientation).toBe('portrait');
+  expect(st.doc.child(1).attrs.section.orientation).toBe('landscape');
+  expect(run(st,undo).doc.child(1).attrs.section.orientation).toBe('portrait');
+});

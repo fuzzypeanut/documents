@@ -189,7 +189,7 @@
       },
       "post": {
         "operationId": "createDocument",
-        "description": "Create a private document for the canonical user. Set useDefaultPage to true for a blank document to apply the effective page setup at creation. Omit it for imports and copies. Optional importedComments only on create atomically saves up to 100 anchored plain-text comments attributed to the authenticated importer. Each object contains id, quote, anchor {from,to}, and body. Use operation=duplicate on an existing document with its last known revision.",
+        "description": "Create a private document for the canonical user. Set useDefaultPage to true for a blank document to apply the effective page setup at creation. Omit it for imports and copies. Optional importedComments only on create atomically saves up to 100 anchored plain-text comments attributed to the authenticated importer. Each object contains id, quote, anchor {from,to}, body, optional resolved flag and up to 40 replies with id and body. All authors are assigned by the service. Use operation=duplicate on an existing document with its last known revision.",
         "security": [
           {
             "platformDelegation": []

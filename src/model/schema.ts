@@ -78,6 +78,8 @@ export function paragraphCss(attrs: Attrs): string {
 }
 
 const paragraphAttrSpec = {
+  formatChange: { default: null },
+  breakChange: { default: null },
   style: { default: 'normal' },
   align: { default: null },
   indent: { default: 0 },
@@ -94,6 +96,7 @@ const nodes: Record<string, NodeSpec> = {
     attrs: {
       page: { default: DEFAULT_PAGE },
       headerFooter: { default: DEFAULT_HEADER_FOOTER },
+      formatChange: { default: null },
     },
   },
 
@@ -118,6 +121,8 @@ const nodes: Record<string, NodeSpec> = {
       const attrs: Record<string, string> = {};
       const css = paragraphCss(node.attrs);
       if (css) attrs.style = css;
+      if (node.attrs.formatChange) attrs['data-format-change'] = 'paragraph';
+      if (node.attrs.breakChange) attrs['data-break-change'] = node.attrs.breakChange.kind;
       if (node.attrs.style === 'title' || node.attrs.style === 'subtitle') attrs.class = `fp-${node.attrs.style}`;
       return [def.tag, attrs, 0];
     },
@@ -178,11 +183,14 @@ const nodes: Record<string, NodeSpec> = {
   },
 
   page_break: {
+    attrs: { section: { default: null }, formatChange: { default: null } },
     group: 'block',
     atom: true,
     selectable: true,
     parseDOM: [{ tag: 'div[data-page-break]' }, { tag: 'div.fp-page-break' }],
-    toDOM: () => ['div', { class: 'fp-page-break', 'data-page-break': 'true', title: 'Page break' }],
+    toDOM: node => ['div', { class: 'fp-page-break', 'data-page-break': 'true',
+      'data-section': node.attrs.section ? 'true' : null,
+      'data-format-change': node.attrs.formatChange ? 'section' : null, title: node.attrs.section ? 'Section break' : 'Page break' }],
   },
 
   bullet_list: {
@@ -232,6 +240,12 @@ const nodes: Record<string, NodeSpec> = {
     tableGroup: 'block',
     cellContent: 'block+',
     cellAttributes: {
+      formatChange: {
+        default: null,
+        setDOMAttr(value, attrs) {
+          if (value) attrs['data-format-change'] = 'cell';
+        },
+      },
       background: {
         default: null,
         getFromDOM: (dom) => (dom as HTMLElement).style.backgroundColor || null,
@@ -241,6 +255,12 @@ const nodes: Record<string, NodeSpec> = {
       },
     },
   }),
+};
+
+nodes.table_row = {
+  ...nodes.table_row,
+  attrs:{rowChange:{default:null}},
+  toDOM:node=>['tr',node.attrs.rowChange ? {class:'fp-review-row-'+node.attrs.rowChange.kind} : {},0],
 };
 
 const marks: Record<string, MarkSpec> = {
@@ -348,10 +368,11 @@ const marks: Record<string, MarkSpec> = {
       id: { validate: 'string' }, actor: { validate: 'string' },
       time: { validate: 'number' }, kind: { validate: 'string' },
       source: { default: null, validate: 'string|null' },
+      before: { default: null },
     },
     inclusive: false,
     toDOM: mark => ['span', {
-      class: mark.attrs.kind === 'deletion' ? 'fp-review-deletion' : 'fp-review-insertion',
+      class: mark.attrs.kind === 'formatting' ? 'fp-review-formatting' : mark.attrs.kind === 'deletion' ? 'fp-review-deletion' : 'fp-review-insertion',
       'data-review-change': mark.attrs.id,
     }, 0],
   },
