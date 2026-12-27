@@ -7,3 +7,4 @@ Application requirements moved from [platform history](https://github.com/fuzzyp
 - [Done · 0014 4 documents office interoperability](Done/0014-4-documents-office-interoperability.md)
 - [Done · 0014 documents native](Done/0014-documents-native.md)
 - [Todo · 0049 documents office fidelity](Todo/0049-documents-office-fidelity.md)
+- [Todo · 0071 documents settings](Todo/0071-documents-settings.md)
