@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 import {chromium} from 'playwright-core';
 
 // Exercise the real native bundle in independent contexts, with settings transport simulated.
@@ -126,6 +127,27 @@ async function pageDefault() {
   console.log('PASS the editor opens without the settings service, says so and follows the workspace theme');
   console.log('PASS personal page default, organization lock and server-applied page on a new document');
 }
+// The Shell unmounts the editor before it reloads the page. The newest edit must be in the draft when that is done,
+// however slow the browser is.
+const slowDrafts = page => page.evaluate(() => {
+  const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+  crypto.subtle.encrypt = async (...args) => {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return encrypt(...args);
+  };
+});
+const closeEditor = page => page.evaluate(async () => {
+  await window.instance.unmount();
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open('fp.documents.encrypted-drafts', 1);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const all = db.transaction('drafts').objectStore('drafts').getAll();
+  await new Promise(resolve => { all.onsuccess = resolve; });
+  db.close();
+  return all.result.length;
+});
 // The page is reloaded while the whole service is away. The document and the unsent edits come back with the service.
 async function outage() {
   const page = await open();
@@ -133,7 +155,7 @@ async function outage() {
     const {mount} = await import('/main.js');
     const id = '00000000-0000-4000-8000-000000000001';
     window.failed = [];
-    await mount(document.querySelector('main'), {
+    window.instance = await mount(document.querySelector('main'), {
       organization:'example', location:'/document/' + id, user:{actorId:'one'}, navigate:()=>true,
       async request(path) {
         if (sessionStorage.getItem('down')) {
@@ -151,25 +173,15 @@ async function outage() {
       },
     });
   });
-  const drafts = () => page.evaluate(() => new Promise((resolve, reject) => {
-    const request = indexedDB.open('fp.documents.encrypted-drafts', 1);
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const all = request.result.transaction('drafts').objectStore('drafts').getAll();
-      all.onsuccess = () => { request.result.close(); resolve(all.result.length); };
-    };
-  }));
   await start();
   const editor = page.locator('.fp-editor');
   await editor.getByText('Saved text').waitFor();
   await page.waitForFunction(async () => (await indexedDB.databases()).some(db => db.name === 'fp.documents.encrypted-drafts'));
   await page.evaluate(() => sessionStorage.setItem('down', '1'));
   await editor.locator('p').first().click();
-  await page.keyboard.type('Unsent ');
-  for (const end = Date.now() + 10_000; !await drafts();) {
-    assert.ok(Date.now() < end, 'no draft was kept');
-    await page.waitForTimeout(50);
-  }
+  await slowDrafts(page);
+  await page.keyboard.insertText('Unsent ');
+  assert.equal(await closeEditor(page), 1, 'the editor closed before its draft was written');
   await page.reload();
   await start();
   await page.getByText(/Settings could not be loaded/).waitFor();
@@ -178,6 +190,8 @@ async function outage() {
   await page.evaluate(() => sessionStorage.removeItem('down'));
   await editor.getByText('Saved text').waitFor();
   await page.getByRole('dialog', {name:'Recover unsent edits?'}).waitFor();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', {name:'Download draft'}).click()]);
+  assert.match(await readFile(await download.path(), 'utf8'), /Unsent/);
   console.log('PASS a reload during an outage opens the document and offers the draft when the service is back');
 }
 const read = page => page.locator("button[aria-label=\"Grid view\"]").getAttribute("aria-pressed", {timeout:5000});

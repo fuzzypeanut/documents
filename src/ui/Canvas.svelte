@@ -84,7 +84,7 @@
       view.dom.removeEventListener('blur', onBlur);
       view.dom.removeEventListener('mouseup', onUp);
       app.disconnectCollaboration();
-      app.closed = true;
+      app.close();
       app.editor?.destroy();
     };
   });

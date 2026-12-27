@@ -4,7 +4,7 @@ import './editor-styles';
 import App from './App.svelte';
 import Library from './integration/native/Library.svelte';
 import { NativeComments } from './integration/native/comments';
-import { LocalDraftJournal } from './integration/native/drafts';
+import { draftsWritten, LocalDraftJournal } from './integration/native/drafts';
 import { NativeCollaboration } from './integration/native/collaboration';
 import { NativeDocumentRepository, NativeRevisionService } from './integration/native/documents';
 import type { Role } from './integration/types';
@@ -90,7 +90,8 @@ export async function mount(target: HTMLElement, context: Context) {
         libraryLocation: () => context.navigate('/'),
       } } })
       : mountComponent(Library, { target: root, props: { request: context.request, navigate: context.navigate, base, actor: user.id, preferences } });
-    return { async unmount() { try { await unmount(instance); } finally { detach(); } } };
+    // The Shell waits for this before it reloads the page.
+    return { async unmount() { try { await unmount(instance); } finally { detach(); await draftsWritten(); } } };
   } catch (error) {
     detach();
     throw error;

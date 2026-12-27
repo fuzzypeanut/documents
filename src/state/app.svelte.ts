@@ -275,8 +275,13 @@ export class AppState {
 
   /* ---------------------------------------------------------- documents */
 
+  private closed = false;
+
   /** The editor was removed from the page. */
-  closed = false;
+  close() {
+    this.closed = true;
+    this.journal?.close();
+  }
 
   async start() {
     const hash = new URLSearchParams(location.hash.slice(1));
@@ -320,6 +325,7 @@ export class AppState {
     this.disconnectCollaboration();
     this.docId = stored.id;
     this.titlePending = false;
+    this.journal?.close();
     this.journal=undefined;
     this.recoveredDraft=undefined;
     this.draftWarning=false;
@@ -392,22 +398,31 @@ export class AppState {
 
   private startDraftJournal(stored:StoredDocument) {
     if (this.journal || !this.services.localDraft) return;
-    const journal=this.services.localDraft(stored.id,()=>{
-      if (this.draftWarning) return;
-      this.draftWarning=true;
+    const journal=this.services.localDraft(stored.id,failed=>{
+      const known=this.draftWarning;
+      this.draftWarning=failed;
+      if (!failed || known || this.closed) return;
       this.toast('This browser could not retain a recovery draft. Keep this tab open or download a copy.','error');
     });
     this.journal=journal;
-    void journal.recovery().then(async draft=>{
-      if (this.journal!==journal || this.docId!==stored.id || !draft ||
-          !['owner','editor'].includes(this.role)) return;
-      if (draft.title===stored.title && JSON.stringify(draft.content)===JSON.stringify(stored.content)) {
+    void this.nextDraft(journal,stored);
+  }
+
+  /** Offers the newest local draft that was not offered yet, if it differs from the stored document. */
+  private async nextDraft(journal:LocalDraftJournal,stored?:StoredDocument) {
+    try {
+      const draft=await journal.recovery();
+      if (this.journal!==journal || !draft || !['owner','editor'].includes(this.role)) return;
+      if (stored && draft.title===stored.title && JSON.stringify(draft.content)===JSON.stringify(stored.content)) {
         await draft.discard();
+        await this.nextDraft(journal,stored);
       } else {
         this.recoveredDraft=draft;
         this.offerDraftRecovery();
       }
-    }).catch(()=>{ /* Journal writes report storage or access failures if needed. */ });
+    } catch {
+      if (this.journal===journal && !this.closed) this.toast('This browser could not check for unsent edits from an earlier visit. Reopen the document to try again.','error');
+    }
   }
 
   private rememberDraft() {
@@ -704,6 +719,8 @@ export class AppState {
     try {
       await this.journal.authorizeRecovery();
       this.download(await format.export({title:draft.title,doc:docFromJSON(draft.content),comments:[]}),draft.title,format.extension);
+      // The draft stays in the browser, because the download can still be cancelled.
+      void this.nextDraft(this.journal);
     } catch {
       this.toast('The recovery draft could not be downloaded. Check your access and try again.','error');
     }
