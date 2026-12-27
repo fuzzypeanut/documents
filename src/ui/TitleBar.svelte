@@ -18,7 +18,6 @@
     void app.dialog;
     if (id) void app.services.sharing?.get(id).then((s) => (shared = s.generalAccess !== 'restricted' || s.entries.length > 0));
   });
-  const darkNow = $derived(app.theme === 'dark' || (app.theme === 'system' && typeof matchMedia !== 'undefined' && matchMedia('(prefers-color-scheme: dark)').matches));
 
   function commit() {
     if (!editing) return;
@@ -110,12 +109,12 @@
     <button
       type="button"
       class="fp-icon-btn fp-icon-btn-round"
-      title={darkNow ? 'Switch to light theme' : 'Switch to dark theme'}
-      aria-label={darkNow ? 'Switch to light theme' : 'Switch to dark theme'}
+      title={app.dark ? 'Switch to light theme' : 'Switch to dark theme'}
+      aria-label={app.dark ? 'Switch to light theme' : 'Switch to dark theme'}
       onclick={() => {
-        app.theme = darkNow ? 'light' : 'dark';
+        app.theme = app.dark ? 'light' : 'dark';
         app.savePrefs();
-      }}>{#if darkNow}<Sun size={20} />{:else}<Moon size={20} />{/if}</button
+      }}>{#if app.dark}<Sun size={20} />{:else}<Moon size={20} />{/if}</button
     >
     {#if app.services.sharing || app.services.nativeSharing}
     <button type="button" class="fp-btn fp-btn-primary share" aria-label="Share" disabled={app.loading || !app.docId} onclick={() => app.services.nativeSharing ? app.dialog = { kind:'share' } : execute(app, 'share')}>

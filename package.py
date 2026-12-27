@@ -53,11 +53,97 @@ manifest = {
     "dependencies": [{"id":"org.fuzzypeanut.files","range":">=1.0.0-dev.16 <2.0.0","optional":False}],
     "capabilities": {"provided": [{"id":plugin+".resources","version":"1.0.0","route":"personal",
         "contract":{"path":"/office-resources.openapi.json","digest":stage(Path(__file__).with_name("office-resources.openapi.json"))}}], "consumed": []},
+    "settings": [
+        {
+            "id": "org.fuzzypeanut.documents.page-setup",
+            "title": "Default page setup",
+            "description": "New documents only. Enter paper size, orientation, four margins in points (top, right, bottom, left) and color. Example: letter portrait 72 72 72 72 #ffffff.",
+            "levels": [
+                "server",
+                "organization",
+                "personal"
+            ],
+            "type": "text",
+            "rule": "override"
+        },
+        {
+            "id": "org.fuzzypeanut.documents.library-layout",
+            "title": "Library layout",
+            "description": "Show the document library as a grid or a list.",
+            "levels": [
+                "personal"
+            ],
+            "type": "choice",
+            "choices": [
+                "grid",
+                "list"
+            ]
+        },
+        {
+            "id": "org.fuzzypeanut.documents.theme",
+            "title": "Editor theme",
+            "description": 'Use a light or dark editor, or "system" to follow the workspace theme.',
+            "levels": [
+                "personal"
+            ],
+            "type": "choice",
+            "choices": [
+                "system",
+                "light",
+                "dark"
+            ]
+        },
+        {
+            "id": "org.fuzzypeanut.documents.zoom",
+            "title": "Zoom",
+            "description": "Enter fit or a scale between 0.1 and 5. A scale of 1 is 100%.",
+            "levels": [
+                "personal"
+            ],
+            "type": "text"
+        },
+        {
+            "id": "org.fuzzypeanut.documents.show-ruler",
+            "title": "Show ruler",
+            "description": "Show the ruler above the page.",
+            "levels": [
+                "personal"
+            ],
+            "type": "boolean"
+        },
+        {
+            "id": "org.fuzzypeanut.documents.show-outline",
+            "title": "Show outline",
+            "description": "Show the document outline beside the page.",
+            "levels": [
+                "personal"
+            ],
+            "type": "boolean"
+        },
+        {
+            "id": "org.fuzzypeanut.documents.show-word-count",
+            "title": "Word count",
+            "description": "Show the word count while typing.",
+            "levels": [
+                "personal"
+            ],
+            "type": "boolean"
+        },
+        {
+            "id": "org.fuzzypeanut.documents.spellcheck",
+            "title": "Spelling",
+            "description": "Check spelling with the browser while typing.",
+            "levels": [
+                "personal"
+            ],
+            "type": "boolean"
+        }
+    ],
     "permissions": {"definitions": [{"id":action,"description":"Manage your own documents in this organization"}],
                     "requests": [{"id":action,"optional":False}]},
     "services": [{"id":"api","image":{"repository":repository,"digest":digest},"port":8080,
                   "health":{"liveness":health,"readiness":health},"resources":{"cpuMillis":250,"memoryMiB":384},
-                  "storage":{"database":True},"audit":True,"migration":{"targetRevision":"0006","mode":"expand"}}],
+                  "storage":{"database":True},"audit":True,"migration":{"targetRevision":"0007","mode":"expand"}}],
     "registrations": {"navigation":{"version":"1.0.0","parent":"org.fuzzypeanut.files"},
                       "contributions":[{"id":"open-editor","point":"org.fuzzypeanut.files.office-editors",
                                         "version":"1.0.0","handler":"open-editor","label":"Open in Documents",
