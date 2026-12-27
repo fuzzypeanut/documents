@@ -7,6 +7,12 @@ const MAX_STEPS: usize = 32;
 const RETAINED_STEPS: i64 = 2048;
 const MAX_STEP_BYTES: usize = 4_000_000;
 static APPLY_SLOTS: Semaphore = Semaphore::const_new(2);
+const SLOT_WAIT: Duration = Duration::from_secs(2);
+
+// Several members typing at once queue here briefly. Refusing at once made their editors show Offline and back off.
+async fn apply_slot(slots: &Semaphore, wait: Duration) -> Result<tokio::sync::SemaphorePermit<'_>, Fault> {
+    tokio::time::timeout(wait, slots.acquire()).await.ok().and_then(|slot| slot.ok()).ok_or(UNAVAILABLE)
+}
 
 const RESYNC: Fault = Fault(StatusCode::CONFLICT, "COLLABORATION_RESET",
     "The shared document changed beyond retained editing history.");
@@ -105,7 +111,7 @@ pub(super) async fn push(
     }
     let request = single(&headers,"idempotency-key").and_then(|v| Uuid::parse_str(v).ok()).ok_or(INVALID)?;
     let tenant = &who.organization_id;
-    let permit = APPLY_SLOTS.try_acquire().map_err(|_| UNAVAILABLE)?;
+    let permit = apply_slot(&APPLY_SLOTS, SLOT_WAIT).await?;
     let mut tx = app.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("{tenant}/{}/{request}",who.sub)).execute(&mut *tx).await?;
@@ -222,4 +228,21 @@ pub(super) async fn presence(
         .bind(presence.anchor).bind(presence.head).bind(decision.policy_revision).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"published":true})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_push_waits_for_a_slot_and_gives_up_after_the_limit() {
+        let slots = Semaphore::const_new(1);
+        let busy = apply_slot(&slots, SLOT_WAIT).await.ok().unwrap();
+        assert!(apply_slot(&slots, Duration::from_millis(20)).await.is_err());
+        let (waited, ()) = tokio::join!(apply_slot(&slots, SLOT_WAIT), async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drop(busy);
+        });
+        assert!(waited.is_ok());
+    }
 }
