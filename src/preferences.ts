@@ -49,7 +49,8 @@ export class Preferences {
     this.warning = host.ownerDocument.createElement('p');
     this.warning.setAttribute('role', 'status');
     this.warning.hidden = true;
-    host.append(this.warning);
+    // The editor fills the window, so a warning below it would not be seen.
+    host.prepend(this.warning);
   }
 
   private warn(message: string) {
@@ -78,6 +79,7 @@ export class Preferences {
       const cached = JSON.parse(storage(this.cache) ?? '{}');
       if (cached && typeof cached === 'object') this.values = cached;
     } catch { /* Ignore damaged browser data. */ }
+    const found = this.browserChoices();
     try {
       const [personal, effective] = await Promise.all([
         this.request<Snapshot>('/settings/personal', {signal: AbortSignal.timeout(5000)}),
@@ -87,43 +89,56 @@ export class Preferences {
       this.values = effective.values;
       this.remember();
       const changes: Record<string, Value> = {};
-      const consumed: string[] = [];
-      const legacy = (key: string, convert: (raw: string) => Record<string, unknown>) => {
-        const raw = storage(key);
-        if (raw === null) return;
-        try {
-          const entries = Object.entries(convert(raw));
-          for (const [name, value] of entries) {
-            if (!valid(name, value) || this.locked(name)) continue;
-            if (!Object.hasOwn(personal.values, prefix + fields[name])) changes[name] = value;
-          }
-          if (!entries.some(([name]) => this.locked(name))) consumed.push(key);
-        } catch { /* Never send unreadable legacy preferences. */ }
-      };
-      legacy('fp-docs-prefs', raw => {
-        const prefs = JSON.parse(raw);
-        return {...prefs, zoom: String(prefs.zoom)};
-      });
-      legacy('fp.documents.library', libraryLayout => ({libraryLayout}));
-      legacy('fp-default-page', raw => ({pageSetup: encodePage(JSON.parse(raw))}));
+      for (const {values} of found) {
+        for (const [name, value] of Object.entries(values)) {
+          if (!this.locked(name) && !Object.hasOwn(personal.values, prefix + fields[name])) changes[name] = value;
+        }
+      }
       if (Object.keys(changes).length) await this.write(changes);
-      for (const key of consumed) {
+      for (const {key, values} of found) {
+        if (Object.keys(values).some(name => this.locked(name))) continue;
         try { localStorage.removeItem(key); } catch { /* Another load can retry this cleanup. */ }
       }
     } catch {
       this.snapshot = undefined;
+      // A choice that is still only in this browser is the last known value.
+      for (const {values} of found) {
+        for (const [name, value] of Object.entries(values)) this.values[prefix + fields[name]] ??= {source:'personal', value};
+      }
       this.warn('Settings could not be loaded. Using the last available preferences.');
     }
   }
 
-  private async write(changes: Record<string, unknown>) {
+  /** Choices saved in this browser before the server stored them. Unreadable data is never sent. */
+  private browserChoices() {
+    const found: {key: string; values: Record<string, Value>}[] = [];
+    const collect = (key: string, convert: (raw: string) => Record<string, unknown>) => {
+      const raw = storage(key);
+      if (raw === null) return;
+      try {
+        const values = Object.entries(convert(raw)).filter((entry): entry is [string, Value] => valid(entry[0], entry[1]));
+        found.push({key, values: Object.fromEntries(values)});
+      } catch { /* Keep unreadable data in the browser. */ }
+    };
+    collect('fp-docs-prefs', raw => {
+      const prefs = JSON.parse(raw);
+      return {...prefs, zoom: String(prefs.zoom)};
+    });
+    collect('fp.documents.library', libraryLayout => ({libraryLayout}));
+    collect('fp-default-page', raw => ({pageSetup: encodePage(JSON.parse(raw))}));
+    return found;
+  }
+
+  private async write(changes: Record<string, unknown>, defaults: Record<string, unknown> = {}) {
     const baseline = this.snapshot;
     if (!baseline) throw new Error('No settings snapshot');
     const values: Record<string, MapValue> = {};
     for (const [name, value] of Object.entries(changes)) {
       if (!valid(name, value) || this.locked(name)) continue;
       const key = prefix + fields[name];
-      if (this.values[key]?.value === value && Object.hasOwn(baseline.values, key)) continue;
+      const current = this.values[key];
+      // Send only what differs from the member's current choice, so that defaults do not become stored choices.
+      if (current ? current.source === 'personal' && current.value === value : defaults[name] === value) continue;
       values[key] = name === 'pageSetup' ? {value:String(value), locked:false} : value;
     }
     if (!Object.keys(values).length) return;
@@ -141,9 +156,9 @@ export class Preferences {
     this.remember();
   }
 
-  save(changes: Record<string, unknown>) {
+  save(changes: Record<string, unknown>, defaults: Record<string, unknown> = {}) {
     const copy = {...changes};
-    const next = this.queue.then(() => this.write(copy));
+    const next = this.queue.then(() => this.write(copy, defaults));
     this.queue = next.catch(() => {
       this.warn('Settings could not be saved. Reopen the editor to load the latest preferences.');
     });

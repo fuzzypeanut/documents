@@ -77,7 +77,7 @@ export const MENUS: TopMenu[] = [
       { cmd: 'tools.showWordCount' },
       '-',
       { label: 'Zoom', submenu: zoomItems },
-      { label: 'Theme', submenu: [{ cmd: 'view.theme.system' }, { cmd: 'view.theme.light' }, { cmd: 'view.theme.dark' }] },
+      { label: 'Theme', submenu: (app) => [{ cmd: 'view.theme.system', label: app.services.native ? 'Match workspace' : undefined }, { cmd: 'view.theme.light' }, { cmd: 'view.theme.dark' }] },
       '-',
       { cmd: 'view.compact' },
       { cmd: 'view.fullscreen' },

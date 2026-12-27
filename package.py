@@ -55,7 +55,7 @@ manifest = {
     "settings": [
         {
             "id": "org.fuzzypeanut.documents.page-setup",
-            "title": "Page setup",
+            "title": "Default page setup",
             "description": "New documents only. Enter paper size, orientation, four margins in points (top, right, bottom, left) and color. Example: letter portrait 72 72 72 72 #ffffff.",
             "levels": [
                 "server",
@@ -68,7 +68,7 @@ manifest = {
         {
             "id": "org.fuzzypeanut.documents.library-layout",
             "title": "Library layout",
-            "description": "Library layout in Documents.",
+            "description": "Show the document library as a grid or a list.",
             "levels": [
                 "personal"
             ],
@@ -80,8 +80,8 @@ manifest = {
         },
         {
             "id": "org.fuzzypeanut.documents.theme",
-            "title": "Theme",
-            "description": "Theme in Documents.",
+            "title": "Editor theme",
+            "description": 'Use a light or dark editor, or "system" to follow the workspace theme.',
             "levels": [
                 "personal"
             ],
@@ -104,7 +104,7 @@ manifest = {
         {
             "id": "org.fuzzypeanut.documents.show-ruler",
             "title": "Show ruler",
-            "description": "Show ruler in Documents.",
+            "description": "Show the ruler above the page.",
             "levels": [
                 "personal"
             ],
@@ -113,7 +113,7 @@ manifest = {
         {
             "id": "org.fuzzypeanut.documents.show-outline",
             "title": "Show outline",
-            "description": "Show outline in Documents.",
+            "description": "Show the document outline beside the page.",
             "levels": [
                 "personal"
             ],
@@ -121,8 +121,8 @@ manifest = {
         },
         {
             "id": "org.fuzzypeanut.documents.show-word-count",
-            "title": "Show word count",
-            "description": "Show word count in Documents.",
+            "title": "Word count",
+            "description": "Show the word count while typing.",
             "levels": [
                 "personal"
             ],
@@ -130,8 +130,8 @@ manifest = {
         },
         {
             "id": "org.fuzzypeanut.documents.spellcheck",
-            "title": "Spellcheck",
-            "description": "Spellcheck in Documents.",
+            "title": "Spelling",
+            "description": "Check spelling with the browser while typing.",
             "levels": [
                 "personal"
             ],

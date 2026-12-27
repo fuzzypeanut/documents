@@ -82,8 +82,11 @@ interface Prefs {
   spellcheck: boolean;
 }
 
+const defaultPrefs = (): Prefs =>
+  ({ theme: 'system', zoom: 1, showRuler: true, showOutline: false, showWordCount: false, spellcheck: true });
+
 function loadPrefs(settings?: DocumentServices['preferences']): Prefs {
-  const defaults: Prefs = { theme: 'system', zoom: 1, showRuler: true, showOutline: false, showWordCount: false, spellcheck: true };
+  const defaults = defaultPrefs();
   if (settings) {
     for (const [key, value] of Object.entries(defaults)) {
       if (key !== 'zoom') Object.assign(defaults, { [key]: settings.read(key, value) });
@@ -116,6 +119,9 @@ export class AppState {
   loading = $state(true);
 
   theme: Theme = $state('system');
+  /** What the "system" theme resolves to: the workspace theme when hosted, otherwise the browser's. */
+  systemDark = $state(false);
+  readonly dark = $derived(this.theme === 'system' ? this.systemDark : this.theme === 'dark');
   zoom: number | 'fit' = $state(1);
   effectiveZoom = $state(1);
   showRuler = $state(true);
@@ -177,7 +183,8 @@ export class AppState {
       spellcheck: this.spellcheck,
     };
     if (this.services.preferences) {
-      void this.services.preferences.save({ ...p, zoom: String(p.zoom) });
+      const defaults = defaultPrefs();
+      void this.services.preferences.save({ ...p, zoom: String(p.zoom) }, { ...defaults, zoom: String(defaults.zoom) });
       return;
     }
     try {
