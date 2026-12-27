@@ -48,6 +48,15 @@ describe('the native request limit', () => {
     expect(isTimeout(await save.catch(error => error))).toBe(true);
   });
 
+  it('lets a slow download finish', async () => {
+    const slow = <T>(_path: string, options?: RequestInit) => new Promise<T>((resolve, reject) => {
+      options!.signal!.addEventListener('abort', () => reject(options!.signal!.reason));
+      setTimeout(() => resolve('content' as T), 80);
+    });
+    for (const options of [undefined, { method: 'GET' }]) expect(await timedRequest(slow, 10)('/documents?id=1', options)).toBe('content');
+    expect(isTimeout(await timedRequest(slow, 10)('/documents', { method: 'POST' }).catch(error => error))).toBe(true);
+  });
+
   it('keeps the signal of the caller', async () => {
     const caller = new AbortController();
     const search = timedRequest(unanswered)('/library', { signal: caller.signal });
@@ -72,39 +81,45 @@ describe('the document schema version', () => {
     expect(isOutdated(await authority.stepsSince('d', 3).catch(error => error))).toBe(true);
   });
 
-  // An open editor drops attributes it does not know. When this fails, raise both schema versions with the change.
-  it('covers these attributes', () => {
-    const shape = Object.values({ ...schema.nodes, ...schema.marks }).map(type => [type.name, ...Object.keys(type.spec.attrs ?? {})].join(' '));
+  // An open editor drops attributes it does not know and cannot build content it does not allow. When this fails,
+  // raise both schema versions with the change. Values inside an attribute, such as formatChange.before, are not
+  // covered: raise the versions by hand when their fields change.
+  it('covers these attributes and content rules', () => {
+    const shape = Object.values({ ...schema.nodes, ...schema.marks }).map(type => {
+      const { attrs, content, marks, group, excludes } = type.spec;
+      return [type.name, ...Object.keys(attrs ?? {}), ...Object.entries({ content, marks, group, excludes })
+        .filter(([, rule]) => rule !== undefined).map(([name, rule]) => `${name}=(${rule})`)].join(' ');
+    });
     expect([SCHEMA_VERSION, ...shape]).toMatchInlineSnapshot(`
       [
         1,
-        "doc page headerFooter formatChange",
-        "paragraph formatChange breakChange style align indent firstIndent rightIndent lineHeight spaceBefore spaceAfter",
-        "text",
-        "hard_break",
-        "image src alt title width height wrap",
-        "horizontal_rule",
-        "page_break section formatChange",
-        "bullet_list listStyle",
-        "ordered_list order listStyle",
-        "list_item checked",
-        "table",
-        "table_row rowChange",
-        "table_cell colspan rowspan colwidth formatChange background",
-        "table_header colspan rowspan colwidth formatChange background",
+        "doc page headerFooter formatChange content=(block+)",
+        "paragraph formatChange breakChange style align indent firstIndent rightIndent lineHeight spaceBefore spaceAfter content=(inline*) group=(block)",
+        "text group=(inline)",
+        "hard_break group=(inline)",
+        "image src alt title width height wrap group=(inline)",
+        "horizontal_rule group=(block)",
+        "page_break section formatChange group=(block)",
+        "bullet_list listStyle content=(list_item+) group=(block)",
+        "ordered_list order listStyle content=(list_item+) group=(block)",
+        "list_item checked content=(paragraph block*)",
+        "table content=(table_row+) group=(block)",
+        "table_row rowChange content=((table_cell | table_header)*)",
+        "table_cell colspan rowspan colwidth formatChange background content=(block+)",
+        "table_header colspan rowspan colwidth formatChange background content=(block+)",
         "link href title",
         "bold",
         "italic",
         "underline",
         "strike",
-        "superscript",
-        "subscript",
+        "superscript excludes=(subscript)",
+        "subscript excludes=(superscript)",
         "fontFamily family",
         "fontSize size",
         "color color",
         "highlight color",
         "reviewChange id actor time kind source before",
-        "comment id",
+        "comment id excludes=()",
       ]
     `);
   });

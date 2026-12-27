@@ -70,7 +70,7 @@
     };
     document.addEventListener('visibilitychange', onHide);
     const onUnload = (e: BeforeUnloadEvent) => {
-      if (app.saveStatus === 'unsaved' || app.saveStatus === 'saving' || app.saveStatus === 'error') {
+      if (app.hasUnsavedEdits) {
         void app.flushSave();
         e.preventDefault();
       }
@@ -118,7 +118,7 @@
     </div>
   {:else}
     <div class="fp-chrome">
-      {#if !app.compact}<TitleBar {app} />{/if}
+      {#if !app.compact || app.loadFailed || app.unsent || app.outdated}<TitleBar {app} />{/if}
       <Toolbar {app} />
     </div>
   {/if}

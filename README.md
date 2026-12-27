@@ -171,6 +171,10 @@ Review anchors store a selection and quoted text outside the document. If the re
 
 Use the signed browser fixture `node tests/library-browser.mjs {login|run|persisted}` in the isolated deployment. It uses three synthetic native account inputs under `/state`, the actual Shell and a pre-migration witness. Pass `DOCUMENTS_APP_ADDRESS` for a private ingress forward and `DOCUMENTS_APP_ORIGIN` for the corresponding configured HTTPS origin.
 
+### Upgrade notes
+
+- **Reload pages that were open before the update.** Edits now carry a document schema version, and the service refuses edits without one. A Documents page from before the update stops with "These edits could not be reconciled". Download a copy if it holds unsent changes, then reload the page in the browser. Later updates show a reload button instead.
+
 ### Native collaboration
 
 The existing ProseMirror collaboration connector uses a versioned Documents endpoint over the Workspace Gateway. Editing clients submit ordered steps with retry keys. The Rust service applies steps with the same schema through a bounded embedded engine and commits the new snapshot, step log, revision and Audit receipt together. Current document roles are checked under the document lock for writes. An 800 ms client poll pulls confirmed steps and short-lived cursor ranges without a separate service.

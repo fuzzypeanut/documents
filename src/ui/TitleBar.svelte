@@ -10,7 +10,7 @@
   const value = $derived(editing ? draft : app.title);
   const openComments = $derived(app.comments.filter((c) => !c.resolved).length);
   const statusText = $derived(
-    { saved: app.services.native ? 'Saved' : 'Saved to this device', saving: 'Saving…', unsaved: 'Unsaved changes', error: 'Couldn’t save', offline: 'Offline' }[app.saveStatus],
+    app.loadFailed ? 'Not loaded' : { saved: app.services.native ? 'Saved' : 'Saved to this device', saving: 'Saving…', unsaved: 'Unsaved changes', error: 'Couldn’t save', offline: 'Offline' }[app.saveStatus],
   );
   let shared = $state(false);
   $effect(() => {
@@ -71,14 +71,19 @@
           }
         }}
       />
-      <span class="status" class:is-error={app.saveStatus === 'error'} role="status" aria-live="polite" title={app.lastSavedAt ? `Last saved ${new Date(app.lastSavedAt).toLocaleString()}` : ''}>
-        {#if app.saveStatus === 'saved'}<CircleCheck size={14} />{/if}
+      <span class="status" class:is-error={app.saveStatus === 'error' || !!app.loadFailed} role="status" aria-live="polite" title={app.lastSavedAt ? `Last saved ${new Date(app.lastSavedAt).toLocaleString()}` : ''}>
+        {#if app.saveStatus === 'saved' && !app.loadFailed}<CircleCheck size={14} />{/if}
         {statusText}
       </span>
       {#if app.recoveredDraft}
         <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.offerDraftRecovery()}>Recover local draft</button>
       {/if}
-      {#if app.externalChange}
+      {#if app.loadFailed}
+        <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.reopen(app.loadFailed)}>The document could not be loaded · Try again</button>
+      {:else if app.unsent}
+        <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.downloadCopy()}>Download a copy</button>
+      {/if}
+      {#if app.externalChange && !app.loadFailed}
         <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.reloadFromStorage()}>{app.outdated ? 'Documents was updated · Reload page' : 'Changed in another tab · Reload'}</button>
       {/if}
     </div>

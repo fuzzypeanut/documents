@@ -159,6 +159,10 @@ export class AppState {
   private collaborationFrozen = $state(false);
   /** The service runs another version of the document schema. Only a page reload loads the matching editor. */
   outdated = $state(false);
+  /** The document that could not be loaded. The editor stays read-only until it is. */
+  loadFailed = $state('');
+  /** A stopped editor holds edits that were never sent. */
+  unsent = $state(false);
   private titlePending = false;
   private journal: LocalDraftJournal | undefined;
   private draftWarning = false;
@@ -282,8 +286,8 @@ export class AppState {
     const hash = new URLSearchParams(location.hash.slice(1));
     try {
       if (this.services.native) {
-        if (this.services.initialDocument && await this.openDocument(this.services.initialDocument)) return;
-        this.services.libraryLocation?.();
+        if (this.services.initialDocument) await this.reopen(this.services.initialDocument);
+        else this.services.libraryLocation?.();
         return;
       }
       if (hash.has('doc')) {
@@ -321,6 +325,8 @@ export class AppState {
     this.recoveredDraft=undefined;
     this.draftWarning=false;
     this.collaborationFrozen = false;
+    this.loadFailed = '';
+    this.unsent = false;
     this.title = stored.title;
     this.createdAt = stored.createdAt;
     this.comments = comments;
@@ -356,8 +362,7 @@ export class AppState {
             this.outdated=true;
             const unsent=pending || this.titlePending;
             this.recoverCollaboration('Documents was updated while this page was open. ' + (unsent
-              ? 'Download a copy to keep your unsent changes, then reload the page.' : 'Reload the page to continue editing.'));
-            if (!unsent) this.saveStatus='saved';
+              ? 'Download a copy to keep your unsent changes, then reload the page.' : 'Reload the page to continue editing.'), unsent);
             return;
           }
           const status=error && typeof error==='object' && 'status' in error ? error.status : undefined;
@@ -366,7 +371,7 @@ export class AppState {
             else this.services.libraryLocation?.();
           } else if (status===409 || status===400 || status===413) {
             if (pending || this.titlePending) this.recoverCollaboration('These edits could not be reconciled. Download a copy or reopen the saved document.');
-            else { this.disconnectCollaboration(); void this.openDocument(stored.id); }
+            else void this.reopen(stored.id);
           } else {
             this.saveStatus='offline';
           }
@@ -457,18 +462,37 @@ export class AppState {
     this.saveTimer=null;
   }
 
-  private recoverCollaboration(message:string) {
+  private recoverCollaboration(message:string, unsent=true) {
     this.connector?.stop();
     this.collaborationFrozen=true;
-    this.saveStatus='error';
+    this.unsent=unsent;
+    this.saveStatus=unsent ? 'error' : 'saved';
     this.externalChange=true;
-    this.toast(message,'error',{
-      label:'Download a copy',
-      run:() => {
-        const format=this.services.formats.find(candidate=>candidate.id==='fpdoc');
-        if (format) void this.exportAs(format);
-      },
-    });
+    this.toast(message,'error',unsent ? {label:'Download a copy',run:()=>this.downloadCopy()} : undefined);
+  }
+
+  downloadCopy() {
+    const format=this.services.formats.find(candidate=>candidate.id==='fpdoc');
+    if (format) void this.exportAs(format);
+  }
+
+  get hasUnsavedEdits() {
+    return ['unsaved','saving','error'].includes(this.saveStatus) || this.titlePending || !!this.connector?.pending();
+  }
+
+  /** Load a document that has no live connection. Without one, edits could not be saved or would replace the shared document. */
+  async reopen(id:string) {
+    this.disconnectCollaboration();
+    this.collaborationFrozen=true;
+    this.loadFailed='';
+    this.saveStatus='saved';
+    try {
+      if (!await this.openDocument(id)) this.services.libraryLocation?.();
+    } catch (error) {
+      console.error(error);
+      this.collaborationFrozen=true;
+      this.loadFailed=id;
+    }
   }
 
   async openDocument(id: string): Promise<boolean> {
@@ -494,11 +518,9 @@ export class AppState {
         danger: true,
         onConfirm: async () => {
           this.services.documents.discardPending?.(this.docId);
-          this.disconnectCollaboration();
           this.journal?.confirmed();
           this.titlePending=false;
-          this.saveStatus = 'saved';
-          if (!await this.openDocument(this.docId)) this.services.libraryLocation?.();
+          await this.reopen(this.docId);
         },
       } };
       return;
@@ -625,7 +647,7 @@ export class AppState {
   }
 
   async save(): Promise<boolean> {
-    if (!this.editor || !this.docId) return false;
+    if (!this.editor || !this.docId || (this.collaborationFrozen && !this.connector)) return false;
     this.saveTimer = null;
     if (this.connector) {
       if (this.collaborationFrozen) return false;
