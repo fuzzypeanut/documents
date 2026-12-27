@@ -2,6 +2,7 @@ import { attributeImportedReview } from '../integration/office/review';
 import { allowReviewDecision, decideChanges, pendingChanges, reviewTransaction, unsupportedSuggestion } from '../engine/review';
 import { downloadOriginal } from '../integration/office/common';
 import { downloadLayout } from '../integration/office/pdf';
+import { untilAvailable } from '../integration/native/availability';
 import type { LocalDraftJournal, RecoveredDraft } from '../integration/native/drafts';
 import { createCollabConnector } from '../engine/collab';
 import { bitmap } from '../model/raster';
@@ -255,11 +256,17 @@ export class AppState {
 
   /* ---------------------------------------------------------- documents */
 
+  /** The editor was removed from the page. */
+  closed = false;
+
   async start() {
     const hash = new URLSearchParams(location.hash.slice(1));
     try {
       if (this.services.native) {
-        if (this.services.initialDocument && await this.openDocument(this.services.initialDocument)) return;
+        const initial=this.services.initialDocument;
+        // The page may have been reloaded because the service is away. Keep loading until it is back.
+        if (initial && await untilAvailable(()=>this.openDocument(initial),()=>!this.closed)) return;
+        if (this.closed) return;
         this.services.libraryLocation?.();
         return;
       }
