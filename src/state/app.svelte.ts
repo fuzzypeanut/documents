@@ -218,7 +218,7 @@ export class AppState {
       reviewTransaction: (state, transaction) => {
         const reviewed = reviewTransaction(state, transaction, this.mode, this.services.user.id);
         if (!reviewed) this.toast(this.mode === 'suggesting' ? unsupportedSuggestion :
-          'Accept or reject the pending change before replacing its text.');
+          'Accept or reject the pending change before replacing its text or structure.');
         return reviewed;
       },
       onTransaction: (tr, state) => this.onTransaction(tr, state),
@@ -703,6 +703,12 @@ export class AppState {
 
   async exportAs(format: DocumentFormat) {
     if (!this.editor || !format.export) return;
+    if (format.id === 'docx' && this.reviewChanges.some(entry=>entry.ranges[0].scope==='row') &&
+      !window.confirm('LibreOffice Writer may discard pending table row decisions when saving this Word document. Keep a FuzzyPeanut copy for review. Download DOCX anyway?')) return;
+    if (format.id === 'odt' && this.reviewChanges.some(entry=>entry.change.kind==='formatting' || entry.ranges[0].scope==='row') &&
+      !window.confirm('OpenDocument has no standard form for some pending decisions. Other editors may discard table row, page setup and formatting decisions when saving this document. Keep a FuzzyPeanut copy to retain the option to reject changes. Download ODT anyway?')) return;
+    if (format.id === 'odt' && this.comments.some(thread=>thread.replies.length) &&
+      !window.confirm('Some Office clients flatten replies into separate comments when converting ODT to DOCX. Download ODT anyway?')) return;
     if (this.reviewChanges.length && !['fpdoc','docx','odt'].includes(format.id)) {
       this.toast('This format cannot preserve tracked changes. Use DOCX, ODT or a FuzzyPeanut document.', 'error');
       return;
@@ -725,8 +731,22 @@ export class AppState {
     setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
   }
 
+  /** True while a file converts. A second import would compete with it for the editor. */
+  importing = $state(false);
+
   async importFile(file: File) {
-    if (!await this.flushSave()) return;
+    if (this.importing) return;
+    this.importing = true;
+    try {
+      await this.convertFile(file);
+    } finally {
+      this.importing = false;
+    }
+  }
+
+  private async convertFile(file: File) {
+    const unsaved = 'Import stopped because the open document could not be saved. Your file is unchanged.';
+    if (!await this.flushSave()) return this.toast(unsaved, 'error');
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     const format =
       this.services.formats.find((f) => f.import && (f.extension === ext || f.accept?.includes(`.${ext}`))) ??
@@ -738,6 +758,8 @@ export class AppState {
     const keepOriginal = ['docx','odt'].includes(format.id) ? {label:'Download original',run:()=>downloadOriginal(file)} : undefined;
     try {
       const result = await format.import(file, file.name);
+      // The open document stays editable during a long conversion.
+      if (!await this.flushSave()) return this.toast(unsaved, 'error', keepOriginal);
       if (result.warnings?.length && !window.confirm(result.warnings.join("\n") + "\n\nContinue importing?")) {
         if (keepOriginal) this.toast('Import canceled. Your original file is still available.', 'info', keepOriginal);
         return;
@@ -944,7 +966,7 @@ export class AppState {
       state = this.editor.state;
     }
     const id = newId('c');
-    const quote = state.doc.textBetween(state.selection.from, state.selection.to, ' ').slice(0, 200);
+    const quote = [...state.doc.textBetween(state.selection.from, state.selection.to, ' ').slice(0, 400)].slice(0, 200).join('');
     if (this.services.native) {
       if (!quote.trim()) { this.toast('Select some text to comment on.'); return; }
       this.draftComment = {id,quote,anchor:{from:state.selection.from,to:state.selection.to}};
@@ -1133,6 +1155,7 @@ export class AppState {
     const view = this.editor.view;
     const transaction = decideChanges(view.state, accept, id);
     if (transaction) view.dispatch(transaction);
+    else this.toast('This decision depends on another pending change or on formatting the file did not keep. Decide the related changes first.', 'error');
   }
 
   async exportPdf() {

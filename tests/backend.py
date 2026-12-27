@@ -133,6 +133,9 @@ def test():
         request("POST", fields={"title":"Invalid","content":invalid}, expected=400)
     key = str(uuid4())
     review = {"id":"c0123456789abcdef","quote":"Original","anchor":{"from":1,"to":9},"body":"Imported review"}
+    review.update(resolved=True, replies=[dict(id="r0123456789abcdef", body="Imported reply")])
+    request("POST", fields={**payload, "importedComments":[{**review,"replies":[{**review["replies"][0],"authorId":other}]}]}, expected=400)
+    request("POST", fields={**payload, "importedComments":[{**review,"replies":review["replies"]*2}]}, expected=400)
     payload_with_comments = {**payload,"importedComments":[review]}
     request("POST", fields={**payload,"importedComments":[{**review,"anchor":{"from":1,"to":1000}}]}, expected=400)
     request("POST", fields={**payload,"importedComments":[{**review,"authorId":str(other)}]}, expected=400)
@@ -142,6 +145,9 @@ def test():
     assert request("POST", fields=payload_with_comments, key=key, expected=201) == created
     reviews=request(path=f"comments/{doc_id}")["items"]
     assert len(reviews) == 1
+    assert reviews[0]["thread"]["resolved"] and reviews[0]["thread"]["resolvedAt"]
+    assert reviews[0]["thread"]["replies"][0]["authorId"] == actor
+    assert reviews[0]["thread"]["replies"][0]["body"] == "Imported reply"
     assert reviews[0]["thread"]["body"] == review["body"]
     assert reviews[0]["thread"]["authorId"] == str(actor)
     request(path=f"comments/{doc_id}", org="org-second", expected=404)
@@ -158,7 +164,7 @@ def test():
     assert result["revision"] == 2
     request("PUT", doc_id, payload, 1, expected=412)
     assert request(id=doc_id, params={"revision":1})["title"] == "First draft"
-    review_mark={"type":"reviewChange","attrs":{"id":"s0123456789abcdef","actor":actor,"time":1733000000000,"kind":"insertion","source":None}}
+    review_mark={"type":"reviewChange","attrs":{"id":"s0123456789abcdef","actor":actor,"time":1733000000000,"kind":"insertion","source":None,"before":None}}
     forged_mark={**review_mark,"attrs":{**review_mark["attrs"],"actor":other}}
     change=lambda mark: {"stepType":"replace","from":1,"to":1,"slice":{"content":[{"type":"text","text":"Suggested ","marks":[mark]}]}}
     col_id=str(uuid4())
@@ -209,6 +215,91 @@ def settings():
     def blank():
         return request("POST", fields={**payload,"useDefaultPage":True}, expected=201)["id"]
     assert request(path=personal) == {"revision":0,"values":{}}
+    section = dict(size="a4",orientation="landscape",margins=dict(top=72,bottom=72,left=72,right=72),color="#ffffff")
+    split = {"type":"page_break","attrs":{"section":section}}
+    mixed = {"type":"doc","content":[{"type":"paragraph"},split,{"type":"paragraph"}]}
+    imported = request("POST",fields={**payload,"content":mixed},expected=201)
+    assert request(id=imported["id"])["content"] == mixed
+    section["orientation"] = "invalid"
+    request("POST",fields={**payload,"content":mixed},expected=400)
+    boundary = dict(id="s1234567890abcdef",actor=actor,kind="deletion",source="Author",time=1234)
+    format_change = dict(id="s2345678901abcdef",actor=actor,kind="formatting",before=[dict(type="italic")],time=1234)
+    text = dict(type="text",text="Changed",marks=[dict(type="bold"),dict(type="reviewChange",attrs=format_change)])
+    first = dict(type="paragraph",attrs=dict(breakChange=boundary),content=[text])
+    review = dict(type="doc",content=[first,dict(type="paragraph")])
+    created = request("POST",fields={**payload,"content":review},expected=201)
+    assert request(id=created["id"])["content"] == review
+    request("POST",fields={**payload,"content":dict(type="doc",content=[first])},expected=400)
+    request("POST",fields={**payload,"content":dict(type="doc",content=[first,dict(type="horizontal_rule")])},expected=400)
+    row=dict(type="table_row",content=[dict(type="table_cell",content=[dict(type="paragraph")])])
+    pending={**row,"attrs":dict(rowChange=boundary)}
+    table=dict(type="doc",content=[dict(type="table",content=[pending,row])])
+    table_id=request("POST",fields={**payload,"content":table},expected=201)["id"]
+    request("PUT",path="sharing/"+table_id,fields={"recipient":other,"role":"editor"})
+    pending["content"][0]["content"][0]["content"]=[dict(type="text",text="Unauthorized attribution")]
+    request("PUT",table_id,{**payload,"content":table},1,who=other,expected=400)
+    pending["content"][0]["content"][0].pop("content")
+    request("PUT",path="sharing/"+table_id,fields={"recipient":other,"role":"revoked"})
+    table["content"][0]["content"].pop()
+    assert request(id=request("POST",fields={**payload,"content":table},expected=201)["id"])["content"] == table
+    merged={**row,"content":[{**row["content"][0],"attrs":dict(rowspan=2)}]}
+    table["content"][0]["content"].append(merged)
+    request("POST",fields={**payload,"content":table},expected=400)
+    table["content"][0]["content"][1]=row
+    boundary["actor"] = other
+    request("POST",fields={**payload,"content":table},expected=400)
+    request("POST",fields={**payload,"content":review},expected=400)
+    boundary["actor"] = actor
+    format_change["before"] = [dict(type="image")]
+    request("POST",fields={**payload,"content":review},expected=400)
+    plain = dict(style="normal",align=None,indent=0,firstIndent=0,rightIndent=0,lineHeight=None,spaceBefore=None,spaceAfter=None)
+    paper = dict(size="a4",orientation="portrait",margins=dict(top=72,bottom=72,left=72,right=72),color="#ffffff")
+    pending = lambda digit, before, **extra: {**dict(id="s"+digit*16,actor=actor,kind="formatting",source=None,time=1234,before=before),**extra}
+    shaded = dict(type="table_cell",attrs=dict(background="#ffeeaa",formatChange=pending("b",dict(background=None))),content=[dict(type="paragraph")])
+    item = lambda **attrs: dict(type="list_item",content=[dict(type="paragraph",attrs=attrs)])
+    boundary = dict(id="sdddddddddddddddd",actor=actor,kind="insertion",source=None,time=1234)
+    structured = dict(type="doc",attrs=dict(page=paper,formatChange=pending("a",dict(page={**paper,"size":"letter"}))),content=[
+        dict(type="paragraph",attrs=dict(align="center",formatChange=pending("c",{**plain,"list":dict(type="bullet_list",listStyle="disc",order=1)}))),
+        dict(type="paragraph",attrs=dict(align="center",formatChange=pending("c",{**plain,"list":dict(type="bullet_list",listStyle="disc",order=1)}))),
+        dict(type="bullet_list",content=[item(breakChange=boundary),item()]),
+        dict(type="table",content=[dict(type="table_row",content=[shaded])]),
+        dict(type="page_break",attrs=dict(section=paper,formatChange=pending("e",dict(page=paper)))), dict(type="paragraph")])
+    structured["content"][0]["attrs"]["formatChange"]["before"]["text"] = dict(before=[],after=[dict(type="bold"),dict(type="fontSize",attrs=dict(size=16))])
+    structured["content"][1]["attrs"]["formatChange"] = structured["content"][0]["attrs"]["formatChange"]
+    structured_id = request("POST",fields={**payload,"content":structured},expected=201)["id"]
+    assert request(id=structured_id)["content"] == structured
+    def altered(edit):
+        copy = json.loads(json.dumps(structured))
+        edit(copy, copy["content"])
+        return {**payload,"content":copy}
+    first = lambda content: content[0]["attrs"]["formatChange"]
+    for edit in (
+        lambda doc, content: first(content)["before"].update(style="unknown"),
+        lambda doc, content: first(content)["before"].pop("indent"),
+        lambda doc, content: first(content)["before"].update(extra=1),
+        lambda doc, content: first(content)["before"]["list"].update(type="table"),
+        lambda doc, content: first(content)["before"].update(text=None),
+        lambda doc, content: first(content)["before"]["text"].pop("before"),
+        lambda doc, content: first(content)["before"]["text"].update(extra=[]),
+        lambda doc, content: first(content)["before"]["text"].update(after=[dict(type="link",attrs=dict(href="https://example.org"))]),
+        lambda doc, content: first(content)["before"]["text"].update(after=[dict(type="fontSize",attrs=dict(size="16;x"))]),
+        lambda doc, content: first(content).update(kind="insertion"),
+        lambda doc, content: first(content).update(actor=other),
+        lambda doc, content: doc["attrs"]["formatChange"]["before"]["page"].pop("margins"),
+        lambda doc, content: content[2]["content"].pop(),
+        lambda doc, content: content[3]["content"][0]["content"][0]["attrs"]["formatChange"].update(before=dict(background="red;x")),
+        lambda doc, content: content[4]["attrs"].update(section=None),
+    ):
+        request("POST",fields=altered(edit),expected=400)
+    request("PUT",path="sharing/"+structured_id,fields={"recipient":other,"role":"editor"})
+    # A peer cannot extend, rewrite or invent a decision in the author's name, but can decide it.
+    extend = altered(lambda doc, content: content.append(dict(type="paragraph",attrs=dict(formatChange=first(content)))))
+    rewrite = altered(lambda doc, content: [part["attrs"]["formatChange"]["before"].update(indent=36) for part in content[:2]])
+    for fields in (extend, rewrite):
+        request("PUT",structured_id,fields,1,who=other,expected=400)
+    request("PUT",structured_id,altered(lambda doc, content: [part["attrs"].pop("formatChange") for part in content[:2]]),1,who=other)
+    print("PASS paragraph, list, cell and page decisions keep valid previous properties and their author")
+    print("PASS paragraph and row decisions and prior marks reject invalid styles and forged authors or text")
     existing = blank()
     assert request(id=existing)["content"] == payload["content"]
     org = change({page:dict(value="letter portrait 72 72 72 72 #ffffff")})

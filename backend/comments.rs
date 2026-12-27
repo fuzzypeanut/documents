@@ -46,6 +46,17 @@ pub(super) struct ImportedComment {
     quote: String,
     anchor: Anchor,
     body: String,
+    #[serde(default)]
+    replies: Vec<ImportedReply>,
+    #[serde(default)]
+    resolved: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportedReply {
+    id: String,
+    body: String,
 }
 
 // ProseMirror counts UTF-16 code units in text, one position for leaf nodes,
@@ -72,6 +83,8 @@ pub(super) async fn insert_imported(
     let mut seen = HashSet::new();
     if comments.len() > 100 || !comments.iter().all(|comment|
         valid_id(&comment.id, b'c') && seen.insert(&comment.id) && valid_body(&comment.body) &&
+        comment.replies.len() <= 40 &&
+        comment.replies.iter().all(|reply| valid_id(&reply.id, b'r') && seen.insert(&reply.id) && valid_body(&reply.body)) &&
         !comment.quote.trim().is_empty() && !comment.quote.contains('\0') && comment.quote.len() <= 800 &&
         comment.anchor.from >= 1 && comment.anchor.from < comment.anchor.to && comment.anchor.to as usize <= length
     ) { return Err(INVALID); }
@@ -80,8 +93,11 @@ pub(super) async fn insert_imported(
     for comment in comments {
         let thread = Thread {
             id: comment.id, quote: comment.quote, anchor: comment.anchor, author_id: who.sub,
-            body: comment.body, created_at: now, edited_at: None, resolved: false,
-            resolved_at: None, replies: Vec::new(),
+            body: comment.body, created_at: now, edited_at: None, resolved: comment.resolved,
+            resolved_at: comment.resolved.then_some(now),
+            replies: comment.replies.into_iter().map(|reply| Reply {
+                id: reply.id, author_id: who.sub, body: reply.body, created_at: now, edited_at: None,
+            }).collect(),
         };
         sqlx::query("INSERT INTO document_comment (organization,document_id,id,version,data) VALUES ($1,$2,$3,1,$4)")
             .bind(&who.organization_id).bind(document).bind(&thread.id).bind(sqlx::types::Json(&thread))

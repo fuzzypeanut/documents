@@ -30,7 +30,11 @@ function summary(source: Summary) {
 
 export function documentWrite(title: string, content: DocContentJSON, comments: CommentThread[] = []) {
   return JSON.stringify({title, content, ...(comments.length && {
-    importedComments: comments.map(({id, quote, anchor, body}) => ({id, quote, anchor, body})),
+    importedComments: comments.map(({id, quote, anchor, body, replies, resolved}) => ({
+      id, quote, anchor, body,
+      ...(resolved && {resolved}),
+      ...(replies?.length && {replies: replies.map(({id,body}) => ({id,body}))}),
+    })),
   })});
 }
 

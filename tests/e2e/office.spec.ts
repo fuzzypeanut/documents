@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import JSZip from 'jszip';
-import { readFile, mkdir } from 'node:fs/promises';
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { blank, docJSON, menu } from './fixtures';
 
@@ -48,6 +48,7 @@ for(const kind of ['docx','odt'] as const){
     const buffer=await readFile((await asset.path())!);
     expect(Object.keys((await JSZip.loadAsync(buffer)).files)).toContain(kind==='docx'?'word/document.xml':'content.xml');
     await page.locator('#fp-import-input').setInputFiles({name:'round-trip.'+kind,mimeType:'application/octet-stream',buffer});
+    await expect(page.locator('#fp-title-input')).toHaveValue('round-trip');
     await expect.poll(async()=>JSON.stringify(await docJSON(page))).toContain('browser edit');
     await expect.poll(async()=>JSON.stringify(await docJSON(page))).toContain(heading);
     expect(errors).toEqual([]);
@@ -120,11 +121,13 @@ for(const kind of ['docx','odt'] as const){
         headerFooter:{header:{center:'Image report'},footer:{right:'Page {page} of {pages}'}}},
       content:[
         {type:'paragraph',content:[{type:'image',attrs:{src:image,alt:'Color swatch',width:120,height:60,wrap:'inline'}}]},
+        ...['left','right','block'].map(wrap=>({type:'paragraph',content:[{type:'image',attrs:{src:image,alt:'Wrapped '+wrap,width:100,height:50,wrap}},
+          {type:'text',text:'Text next to the illustration.',marks:[{type:'fontFamily',attrs:{family:'Liberation Serif'}}]}]})),
         {type:'ordered_list',attrs:{order:3},content:[{type:'list_item',content:[{type:'paragraph',content:[{type:'text',text:'Read the report',marks:[{type:'link',attrs:{href:'https://example.org/report'}},{type:'bold'}]}]}]}]},
       ],
     }};
     await page.locator('#fp-import-input').setInputFiles({name:'report.fpdoc',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});
-    await expect(page.locator('.fp-editor img.fp-img')).toHaveAttribute('alt','Color swatch');
+    await expect(page.locator('.fp-editor img.fp-img').first()).toHaveAttribute('alt','Color swatch');
     const downloading=page.waitForEvent('download');
     await menu(page,'File','Download',kind==='docx'?'Word document (.docx)':'OpenDocument text (.odt)');
     const buffer=await readFile((await (await downloading).path())!);
@@ -133,6 +136,11 @@ for(const kind of ['docx','odt'] as const){
     const actual=await docJSON(page);
     expect(actual.attrs.page).toMatchObject({orientation:'landscape',size:'a4',margins:data.content.attrs.page.margins});
     expect(actual.attrs.headerFooter).toMatchObject(data.content.attrs.headerFooter);
+    expect(actual.content[1].content[0].attrs.wrap).toBe('left');
+    expect(actual.content[2].content[0].attrs.wrap).toBe('right');
+    expect(actual.content[3].content[0].attrs).toMatchObject({wrap:'block',alt:'Wrapped block',width:100,height:50});
+    expect(actual.content[1].content[1].marks).toContainEqual({type:'fontFamily',attrs:{family:'Liberation Serif'}});
+    if(process.env.OFFICE_OUTPUT) await writeFile(join(process.env.OFFICE_OUTPUT,'layout.'+kind),buffer);
     expect(actual.content[0].content[0].attrs).toMatchObject({alt:'Color swatch',width:120,height:60});
     await expect(page.locator('.fp-editor ol')).toHaveAttribute('start','3');
     await expect(page.locator('.fp-editor a')).toHaveAttribute('href','https://example.org/report');
@@ -143,7 +151,7 @@ for (const kind of ['docx','odt'] as const) {
   test(kind+' round trips a selected review comment', async ({page})=>{
     await blank(page);
     const content={type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Review this wording'}]}]};
-    const comments=[{id:'c0123456789abcdef',quote:'this',anchor:{from:8,to:12},authorId:'someone',authorName:'A. Example',body:'Check this figure.',createdAt:1733000000000,resolved:false,replies:[]}];
+    const comments=[{id:'c0123456789abcdef',quote:'this',anchor:{from:8,to:12},authorId:'someone',authorName:'A. Example',body:'Check this figure.',createdAt:1733000000000,resolved:true,replies:[{id:'r0123456789abcdef',authorId:'other',authorName:'B. Reader',body:'Confirmed.',createdAt:1733000000100}]}];
     const bundle={format:'fuzzypeanut-document',formatVersion:1,title:'Review copy',content,comments};
     await page.locator('#fp-import-input').setInputFiles({name:'review.fpdoc',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(bundle))});
     await expect(page.locator('#fp-title-input')).toHaveValue('Review copy');
@@ -160,6 +168,11 @@ for (const kind of ['docx','odt'] as const) {
     expect(reopened.comments[0]).toMatchObject({quote:'this',anchor:{from:8,to:12}});
     expect(reopened.comments[0].body).toContain('A. Example');
     expect(reopened.comments[0].body).toContain('Check this figure.');
+    expect(reopened.comments[0].resolved).toBe(true);
+    expect(reopened.comments[0].replies).toHaveLength(1);
+    expect(reopened.comments[0].replies[0].body).toContain('Confirmed.');
+    expect(reopened.comments[0].replies[0].body).toContain('B. Reader');
+    if(process.env.OFFICE_OUTPUT) await writeFile(join(process.env.OFFICE_OUTPUT,'threads.'+kind),bytes);
   });
 }
 
@@ -186,6 +199,37 @@ test('Word preserves pending insertions and deletions through editable export',a
   await expect(page.locator('#fp-title-input')).toHaveValue('tracked-roundtrip');
   await expect(page.locator('.fp-review-insertion')).toHaveText('Revised text');
   await expect(page.locator('.fp-review-deletion')).toHaveText('Previous text');
+});
+
+test('Word tracked moves open as a paired deletion and insertion',async({page})=>{
+  await blank(page);
+  const range=(tag:string,id:number)=>'<w:'+tag+'RangeStart w:id="'+id+'" w:name="move1" w:author="Reviewer"/>';
+  const zip=new JSZip();
+  zip.file('word/document.xml','<w:document xmlns:w="'+word+'"><w:body>'
+    +'<w:p>'+range('moveFrom',1)+'<w:moveFrom w:id="2" w:author="Reviewer" w:date="2025-06-12T12:00:00Z"><w:r><w:t>Moved clause. </w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="1"/><w:r><w:t>First.</w:t></w:r></w:p>'
+    +'<w:p><w:r><w:t xml:space="preserve">Second. </w:t></w:r>'+range('moveTo',3)+'<w:moveTo w:id="4" w:author="Reviewer" w:date="2025-06-12T12:00:00Z"><w:r><w:t>Moved clause.</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="3"/></w:p>'
+    +'</w:body></w:document>');
+  const buffer=await zip.generateAsync({type:'nodebuffer'});
+  const messages:string[]=[];
+  page.on('dialog',async dialog=>{messages.push(dialog.message());await dialog.accept();});
+  const outcomes={true:['First.','Second. Moved clause.'],false:['Moved clause. First.','Second. ']};
+  for(const accept of [true,false]) {
+    const picker=page.locator('#fp-import-input');
+    await picker.setInputFiles({name:'move-'+accept+'.docx',mimeType:'application/octet-stream',buffer});
+    await expect(page.locator('#fp-title-input')).toHaveValue('move-'+accept);
+    await expect(page.locator('.fp-review-deletion')).toHaveText('Moved clause. ');
+    await expect(page.locator('.fp-review-insertion')).toHaveText('Moved clause.');
+    const downloading=page.waitForEvent('download');
+    await menu(page,'File','Download','Word document (.docx)');
+    const saved=await JSZip.loadAsync(await readFile((await (await downloading).path())!));
+    const source=await saved.file('word/document.xml')!.async('text');
+    expect(source).toMatch(/<w:del [^>]*w:author="Reviewer"/);
+    expect(source).toMatch(/<w:ins [^>]*w:author="Reviewer"/);
+    await page.evaluate(value=>(window as any).fpDocs.resolveChange(value),accept);
+    const paragraphs=(await docJSON(page)).content.map((p:any)=>(p.content??[]).map((t:any)=>t.text).join(''));
+    expect(paragraphs).toEqual(outcomes[accept?'true':'false']);
+  }
+  expect(messages.some(message=>message.includes('A tracked move opens as a separate deletion and insertion'))).toBe(true);
 });
 
 test('OpenDocument tracks changes through export and offers exact source recovery when canceled',async({page})=>{
@@ -241,4 +285,150 @@ test('OpenDocument export refuses undated revisions that Writer would flatten',a
   await menu(page,'File','Download','OpenDocument text (.odt)');
   await expect(page.getByText(/OpenDocument export requires dated tracked changes/)).toBeVisible();
   await expect(page.locator('.fp-review-insertion')).toHaveText('Undated change');
+});
+
+for (const kind of ['docx','odt'] as const) {
+  test(kind+' keeps mixed paper geometry and one tracked decision across formatting runs',async({page})=>{
+    await blank(page);
+    page.on('dialog',dialog=>dialog.accept());
+    const section={size:'a4',orientation:'landscape',margins:{top:48,right:54,bottom:60,left:36},color:'#ffffff'};
+    const review={type:'reviewChange',attrs:{id:'s0123456789abcdef',actor:'editor',kind:'insertion',time:1733000000000,source:'Reviewer'}};
+    const content={type:'doc',content:[
+      {type:'paragraph',content:[{type:'text',text:'Contract and terms'}]},
+      {type:'page_break',attrs:{section}},
+      {type:'paragraph',content:[{type:'text',text:'Schedule ',marks:[review]},
+        {type:'text',text:'A',marks:[review,{type:'bold'}]}]},
+    ]};
+    const bundle={format:'fuzzypeanut-document',formatVersion:1,title:'Contract',content,comments:[]};
+    await page.locator('#fp-import-input').setInputFiles({name:'contract.fpdoc',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(bundle))});
+    await expect(page.locator('#fp-title-input')).toHaveValue('Contract');
+    const download=page.waitForEvent('download');
+    await menu(page,'File','Download',kind==='docx'?'Word document (.docx)':'OpenDocument text (.odt)');
+    const bytes=await readFile((await (await download).path())!);
+    if(process.env.OFFICE_OUTPUT) await writeFile(join(process.env.OFFICE_OUTPUT,'sections.'+kind),bytes);
+    await page.locator('#fp-import-input').setInputFiles({name:'sections.'+kind,mimeType:'application/octet-stream',buffer:bytes});
+    await expect(page.locator('#fp-title-input')).toHaveValue('sections');
+    const actual=await docJSON(page);
+    expect(actual.content[1].attrs.section).toMatchObject(section);
+    const ids=actual.content[2].content.map((node:{marks:{type:string;attrs:{id:string}}[]})=>node.marks.find(mark=>mark.type==='reviewChange')?.attrs.id);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBe(ids[0]);
+    await expect(page.locator('.fp-page')).toHaveCount(2);
+    const widths=await page.locator('.fp-page').evaluateAll(els=>els.map(el=>el.getBoundingClientRect().width));
+    expect(widths[1]).toBeGreaterThan(widths[0]);
+  });
+}
+
+for (const kind of ['docx','odt'] as const) {
+  test(kind+' keeps vertically merged cells together across a long table',async({page})=>{
+    await blank(page);
+    page.on('dialog',dialog=>dialog.accept());
+    const cell=(text:string,rowspan=1)=>({type:'table_cell',attrs:{rowspan},content:[{type:'paragraph',content:[{type:'text',text}]}]});
+    const rows=Array.from({length:64},(_,i)=>({type:'table_row',content:[
+      ...(i%2===0?[cell('Group '+(i/2+1),2)]:[]),cell('Line '+(i+1)),
+    ]}));
+    rows.unshift({type:'table_row',content:['Group','Line'].map(title=>({...cell(title),type:'table_header'}))});
+    const content={type:'doc',content:[{type:'table',content:rows}]};
+    const bundle={format:'fuzzypeanut-document',formatVersion:1,title:'Table',content,comments:[]};
+    await page.locator('#fp-import-input').setInputFiles({name:'table.fpdoc',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(bundle))});
+    await expect(page.locator('#fp-title-input')).toHaveValue('Table');
+    const download=page.waitForEvent('download');
+    await menu(page,'File','Download',kind==='docx'?'Word document (.docx)':'OpenDocument text (.odt)');
+    const bytes=await readFile((await (await download).path())!);
+    if(process.env.OFFICE_OUTPUT) await writeFile(join(process.env.OFFICE_OUTPUT,'merged.'+kind),bytes);
+    await page.locator('#fp-import-input').setInputFiles({name:'merged.'+kind,mimeType:'application/octet-stream',buffer:bytes});
+    await expect(page.locator('#fp-title-input')).toHaveValue('merged');
+    const table=(await docJSON(page)).content[0];
+    expect(table.content).toHaveLength(65);
+    expect(table.content[1].content[0].attrs.rowspan).toBe(2);
+    await expect(page.locator('.fp-table-page-spacer').first()).toBeAttached();
+    for (const spacer of await page.locator('.fp-table-page-spacer').all()) {
+      expect(await spacer.evaluate(row=>row.nextElementSibling?.classList.contains('fp-table-continued'))).toBe(true);
+      expect(await spacer.evaluate(row=>row.nextElementSibling?.nextElementSibling?.querySelector('td')?.rowSpan)).toBe(2);
+    }
+  });
+}
+
+for(const kind of ['docx','odt'] as const) {
+  test(kind+' round trips reversible character formatting and paragraph boundaries',async({page})=>{
+    await blank(page);
+    page.on('dialog',dialog=>dialog.accept());
+    const change=(id:string,kind:string)=>({id:'s'+id.repeat(16),kind,actor:'editor',time:1733000000000,source:'Reviewer'});
+    const marks=[{type:'bold'},{type:'reviewChange',attrs:{...change('a','formatting'),before:[{type:'italic'}]}}];
+    const content={type:'doc',content:[
+      {type:'paragraph',attrs:{breakChange:change('b','insertion')},content:[{type:'text',text:'One',marks}]},
+      {type:'paragraph',attrs:{breakChange:change('c','deletion')},content:[{type:'text',text:'Two'}]},
+      {type:'paragraph',content:[{type:'text',text:'Three'}]},
+    ]};
+    const bundle={format:'fuzzypeanut-document',formatVersion:1,title:'Changes',content,comments:[]};
+    await page.locator('#fp-import-input').setInputFiles({name:'changes.fpdoc',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(bundle))});
+    await expect(page.locator('#fp-title-input')).toHaveValue('Changes');
+    const download=page.waitForEvent('download');
+    await menu(page,'File','Download',kind==='docx'?'Word document (.docx)':'OpenDocument text (.odt)');
+    const bytes=await readFile((await (await download).path())!);
+    if(process.env.OFFICE_OUTPUT) await writeFile(join(process.env.OFFICE_OUTPUT,'changes.'+kind),bytes);
+    for (const accept of [true,false]) {
+      await page.locator('#fp-import-input').setInputFiles({name:'changes-'+accept+'.'+kind,mimeType:'application/octet-stream',buffer:bytes});
+      await expect(page.locator('#fp-title-input')).toHaveValue('changes-'+accept);
+      const reopened=await docJSON(page);
+      expect(reopened.content[0].attrs.breakChange.kind).toBe('insertion');
+      expect(reopened.content[1].attrs.breakChange.kind).toBe('deletion');
+      await page.evaluate(value=>(window as any).fpDocs.resolveChange(value),accept);
+      const actual=await docJSON(page);
+      expect(actual.content).toHaveLength(2);
+      expect(actual.content.map((p:any)=>p.content.map((t:any)=>t.text).join(''))).toEqual(accept?['One','TwoThree']:['OneTwo','Three']);
+      expect(actual.content[0].content[0].marks).toContainEqual({type:accept?'bold':'italic'});
+    }
+  });
+}
+
+for(const operation of ['ins','del','format']) {
+  test('Writer ODT imports '+operation+' with valid review actions',async({page})=>{
+    await blank(page);
+    page.on('dialog',dialog=>dialog.accept());
+    await page.locator('#fp-import-input').setInputFiles(join('tests','fixtures','office','writer-'+operation+'.odt'));
+    await expect(page.locator('#fp-title-input')).toHaveValue('writer-'+operation);
+    const doc=await docJSON(page);
+    if(operation==='format'){
+      await expect(page.getByText(/Original formatting unavailable/)).toBeVisible();
+      await expect(page.getByRole('button',{name:'Reject',exact:true})).toBeDisabled();
+      await page.evaluate(()=>(window as any).fpDocs.resolveChange(true));
+      expect((await docJSON(page)).content[0].content[0].marks).toContainEqual({type:'bold'});
+    } else {
+      expect(doc.content[0].attrs.breakChange.kind).toBe(operation==='ins'?'insertion':'deletion');
+      await page.evaluate(value=>(window as any).fpDocs.resolveChange(value),operation==='del');
+      expect((await docJSON(page)).content[0].content[0].text).toBe('FirstSecond');
+    }
+  });
+}
+
+test('Word preserves pending table row insertions and deletions as editable decisions',async({page})=>{
+  await blank(page);
+  page.on('dialog',dialog=>dialog.accept());
+  const dialogs:string[]=[];
+  page.on('dialog',dialog=>{dialogs.push(dialog.message());});
+  const rows=['Kept','Inserted','Deleted'].map((text,index)=>({
+    type:'table_row',
+    attrs:{rowChange:index?{id:'s'+String(index).repeat(16),actor:'reviewer',kind:index===1?'insertion':'deletion',time:1733000000000}:null},
+    content:[{type:'table_cell',content:[{type:'paragraph',content:[{type:'text',text}]}]}],
+  }));
+  const content={type:'doc',content:[{type:'table',content:rows}]};
+  const bundle={format:'fuzzypeanut-document',formatVersion:1,title:'Rows',content,comments:[]};
+  const picker=page.locator('#fp-import-input');
+  await picker.setInputFiles({name:'rows.fpdoc',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(bundle))});
+  await expect(page.locator('#fp-title-input')).toHaveValue('Rows');
+  const download=page.waitForEvent('download');
+  await menu(page,'File','Download','Word document (.docx)');
+  const buffer=await readFile((await (await download).path())!);
+  expect(dialogs.some(text=>text.includes('discard pending table row decisions'))).toBe(true);
+  if(process.env.OFFICE_OUTPUT) await writeFile(join(process.env.OFFICE_OUTPUT,'rows.docx'),buffer);
+  for(const accept of [true,false]){
+    await picker.setInputFiles({name:'rows-'+accept+'.docx',mimeType:'application/octet-stream',buffer});
+    await expect(page.locator('#fp-title-input')).toHaveValue('rows-'+accept);
+    await expect(page.locator('.fp-review-row-insertion')).toHaveText('Inserted');
+    await expect(page.locator('.fp-review-row-deletion')).toHaveText('Deleted');
+    await page.evaluate(value=>(window as any).fpDocs.resolveChange(value),accept);
+    await expect(page.locator('.fp-editor tr')).toHaveText(['Kept',accept?'Inserted':'Deleted']);
+  }
 });
