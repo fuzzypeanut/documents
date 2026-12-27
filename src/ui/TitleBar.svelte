@@ -10,7 +10,7 @@
   const value = $derived(editing ? draft : app.title);
   const openComments = $derived(app.comments.filter((c) => !c.resolved).length);
   const statusText = $derived(
-    app.loadFailed ? 'Not loaded' : { saved: app.services.native ? 'Saved' : 'Saved to this device', saving: 'Saving…', unsaved: 'Unsaved changes', error: 'Couldn’t save', offline: 'Offline' }[app.saveStatus],
+    app.reopening ? 'Loading…' : app.loadFailed ? 'Not loaded' : { saved: app.services.native ? 'Saved' : 'Saved to this device', saving: 'Saving…', unsaved: 'Unsaved changes', error: 'Couldn’t save', offline: 'Offline' }[app.saveStatus],
   );
   let shared = $state(false);
   $effect(() => {
@@ -72,7 +72,7 @@
         }}
       />
       <span class="status" class:is-error={app.saveStatus === 'error' || !!app.loadFailed} role="status" aria-live="polite" title={app.lastSavedAt ? `Last saved ${new Date(app.lastSavedAt).toLocaleString()}` : ''}>
-        {#if app.saveStatus === 'saved' && !app.loadFailed}<CircleCheck size={14} />{/if}
+        {#if app.saveStatus === 'saved' && !app.loadFailed && !app.reopening}<CircleCheck size={14} />{/if}
         {statusText}
       </span>
       {#if app.recoveredDraft}
@@ -80,10 +80,11 @@
       {/if}
       {#if app.loadFailed}
         <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.reopen(app.loadFailed)}>The document could not be loaded · Try again</button>
-      {:else if app.unsent}
+      {/if}
+      {#if app.unsent}
         <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.downloadCopy()}>Download a copy</button>
       {/if}
-      {#if app.externalChange && !app.loadFailed}
+      {#if app.externalChange && !app.loadFailed && !app.reopening}
         <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.reloadFromStorage()}>{app.outdated ? 'Documents was updated · Reload page' : 'Changed in another tab · Reload'}</button>
       {/if}
     </div>

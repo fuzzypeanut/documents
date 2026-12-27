@@ -1,3 +1,4 @@
+import { PULL_LIMIT } from './request';
 import type { CollabAuthority, CollaborationUpdates } from '../types';
 import { SCHEMA_VERSION, type DocContentJSON } from '../../model/document';
 
@@ -19,7 +20,8 @@ export class NativeCollaboration implements CollabAuthority {
   }
 
   async stepsSince(id:string, version:number) {
-    const updates = await this.request<CollaborationUpdates & {schemaVersion?:number}>('/collaboration/' + id + '?version=' + version);
+    const updates = await this.request<CollaborationUpdates & {schemaVersion?:number}>('/collaboration/' + id + '?version=' + version,
+      {signal:AbortSignal.timeout(PULL_LIMIT)});
     // Stop before applying steps this editor would read incompletely.
     if ((updates.schemaVersion ?? SCHEMA_VERSION) !== SCHEMA_VERSION) throw Object.assign(new Error('Editor outdated'),{code:OUTDATED});
     return updates;

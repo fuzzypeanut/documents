@@ -142,7 +142,8 @@ async function sharedEditor(service = {}) {
         const method = options?.method ?? 'GET';
         if (path.startsWith('/documents')) {
           if (method !== 'GET') window.writes.push(method + ' ' + path);
-          if (load) fail(load, 'UNAVAILABLE');
+          while (window.service.load === 'wait') await new Promise(done => setTimeout(done, 50));
+          if (load > 0) fail(load, 'UNAVAILABLE');
           return {id, revision:1, title:'Shared', role:'owner', collaborationVersion:0,
             content:{type:'doc', content:[{type:'paragraph', content:[{type:'text', text:'Saved text'}]}]}, createdAt:'2026-01-01T00:00:00Z', updatedAt:'2026-01-01T00:00:00Z'};
         }
@@ -219,6 +220,41 @@ async function unavailable() {
   await leaving(first.page, () => first.page.reload());
   console.log('PASS a document that cannot be loaded stays read-only, and leaving with pending edits asks first');
 }
+async function discarded() {
+  const {page, editor} = await sharedEditor({push:[400, 'INVALID_REQUEST']});
+  const drafts = () => page.evaluate(() => new Promise(done => {
+    const opened = indexedDB.open('fp.documents.encrypted-drafts', 1);
+    opened.onsuccess = () => { opened.result.transaction('drafts').objectStore('drafts').count().onsuccess = event => { opened.result.close(); done(event.target.result); }; };
+  }));
+  const stored = async count => { for (let attempt = 0; await drafts() !== count; attempt++) { assert.ok(attempt < 50, `expected ${count} drafts`); await page.waitForTimeout(100); } };
+  const retry = page.getByRole('button', {name:'The document could not be loaded · Try again'});
+  const copy = page.locator('header').getByRole('button', {name:'Download a copy'});
+  await editor.click();
+  await page.keyboard.insertText('Unsent');
+  await copy.waitFor();
+  await stored(1);
+  await serve(page, {load:503});
+  await page.getByRole('button', {name:/Changed in another tab/}).click();
+  await page.getByRole('button', {name:'Open saved revision'}).click();
+  // The saved revision did not arrive, so the text and its draft are still the only copy.
+  await retry.waitFor();
+  assert.equal(await copy.isVisible(), true);
+  await page.waitForTimeout(500);
+  assert.equal(await drafts(), 1);
+  await serve(page, {load:'wait'});
+  await retry.click();
+  await page.getByText('Loading…', {exact:true}).waitFor();
+  assert.equal(await copy.isVisible(), true);
+  assert.equal(await page.getByText('Saved', {exact:true}).count(), 0);
+  assert.equal(await page.getByRole('button', {name:/Changed in another tab/}).count(), 0);
+  await serve(page, {load:0});
+  await page.locator('.fp-editor[contenteditable=true]').waitFor();
+  assert.equal(await editor.innerText(), 'Saved text');
+  await stored(0);
+  assert.equal(await copy.count(), 0);
+  assert.equal(await page.getByRole('button', {name:'Recover local draft'}).count(), 0);
+  console.log('PASS a draft is discarded only once the saved revision has opened, and a retry shows that it is loading');
+}
 async function duplicate() {
   const page = await open();
   await page.evaluate(async () => {
@@ -271,6 +307,7 @@ try {
   await pageDefault();
   await outdated();
   await unavailable();
+  await discarded();
   await duplicate();
   console.log('PASS migration once, cross-browser preferences, offline warning and cache isolation');
 } finally { await browser.close(); }

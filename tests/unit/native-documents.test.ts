@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createStoredDocument, SCHEMA_VERSION } from '../../src/model/document';
 import { schema } from '../../src/model/schema';
 import { isOutdated, NativeCollaboration } from '../../src/integration/native/collaboration';
@@ -55,6 +55,17 @@ describe('the native request limit', () => {
     });
     for (const options of [undefined, { method: 'GET' }]) expect(await timedRequest(slow, 10)('/documents?id=1', options)).toBe('content');
     expect(isTimeout(await timedRequest(slow, 10)('/documents', { method: 'POST' }).catch(error => error))).toBe(true);
+  });
+
+  it('gives a collaboration pull less time than a document', async () => {
+    const limit = vi.spyOn(AbortSignal, 'timeout');
+    const request = timedRequest(async <T>() => ({ steps: [], clientIDs: [] }) as T);
+    await new NativeCollaboration(request).stepsSince('d', 1);
+    expect(Math.min(...limit.mock.calls.map(([time]) => time))).toBe(5 * 60_000);
+    limit.mockClear();
+    await request('/documents?id=d');
+    expect(limit.mock.calls).toEqual([[30 * 60_000]]);
+    limit.mockRestore();
   });
 
   it('keeps the signal of the caller', async () => {

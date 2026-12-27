@@ -161,6 +161,10 @@ export class AppState {
   outdated = $state(false);
   /** The document that could not be loaded. The editor stays read-only until it is. */
   loadFailed = $state('');
+  /** A document without a live connection is being loaded again. */
+  reopening = $state(false);
+  /** The member chose the saved revision. Drop the local draft once that revision is here. */
+  private discardDraft = false;
   /** A stopped editor holds edits that were never sent. */
   unsent = $state(false);
   private titlePending = false;
@@ -319,6 +323,8 @@ export class AppState {
     if (!this.editor) throw new Error('Editor not ready');
     this.unwatch?.();
     this.disconnectCollaboration();
+    if (this.discardDraft && this.docId === stored.id) this.journal?.confirmed();
+    this.discardDraft = false;
     this.docId = stored.id;
     this.titlePending = false;
     this.journal=undefined;
@@ -477,7 +483,7 @@ export class AppState {
   }
 
   get hasUnsavedEdits() {
-    return ['unsaved','saving','error'].includes(this.saveStatus) || this.titlePending || !!this.connector?.pending();
+    return ['unsaved','saving','error'].includes(this.saveStatus) || this.unsent || this.titlePending || !!this.connector?.pending();
   }
 
   /** Load a document that has no live connection. Without one, edits could not be saved or would replace the shared document. */
@@ -485,6 +491,7 @@ export class AppState {
     this.disconnectCollaboration();
     this.collaborationFrozen=true;
     this.loadFailed='';
+    this.reopening=true;
     this.saveStatus='saved';
     try {
       if (!await this.openDocument(id)) this.services.libraryLocation?.();
@@ -492,6 +499,8 @@ export class AppState {
       console.error(error);
       this.collaborationFrozen=true;
       this.loadFailed=id;
+    } finally {
+      this.reopening=false;
     }
   }
 
@@ -518,8 +527,7 @@ export class AppState {
         danger: true,
         onConfirm: async () => {
           this.services.documents.discardPending?.(this.docId);
-          this.journal?.confirmed();
-          this.titlePending=false;
+          this.discardDraft=true;
           await this.reopen(this.docId);
         },
       } };

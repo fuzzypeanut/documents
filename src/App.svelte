@@ -118,7 +118,7 @@
     </div>
   {:else}
     <div class="fp-chrome">
-      {#if !app.compact || app.loadFailed || app.unsent || app.outdated}<TitleBar {app} />{/if}
+      {#if !app.compact || app.loadFailed || app.reopening || app.unsent || app.outdated}<TitleBar {app} />{/if}
       <Toolbar {app} />
     </div>
   {/if}

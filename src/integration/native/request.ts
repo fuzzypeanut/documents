@@ -9,7 +9,11 @@ export const IMPORT_TIMEOUT = 'The server did not answer in time. The import may
 
 export const isTimeout = (error: unknown) => !!error && typeof error === 'object' && 'name' in error && error.name === 'TimeoutError';
 
+/** Work that sends edits waits for a pull, and each pull is a small part of the history. */
+export const PULL_LIMIT = 5 * 60_000;
+
 /** End a request without an answer, so that a lost connection cannot leave a command busy. */
+// The search for people to share with is a read sent as POST. The shorter limit suits it.
 export function timedRequest(request: Request, writeLimit = WRITE_LIMIT, readLimit = READ_LIMIT): Request {
   return (path, options = {}) => {
     const limit = AbortSignal.timeout((options.method ?? 'GET') === 'GET' ? readLimit : writeLimit);
