@@ -200,6 +200,37 @@ test('Word preserves pending insertions and deletions through editable export',a
   await expect(page.locator('.fp-review-deletion')).toHaveText('Previous text');
 });
 
+test('Word tracked moves open as a paired deletion and insertion',async({page})=>{
+  await blank(page);
+  const range=(tag:string,id:number)=>'<w:'+tag+'RangeStart w:id="'+id+'" w:name="move1" w:author="Reviewer"/>';
+  const zip=new JSZip();
+  zip.file('word/document.xml','<w:document xmlns:w="'+word+'"><w:body>'
+    +'<w:p>'+range('moveFrom',1)+'<w:moveFrom w:id="2" w:author="Reviewer" w:date="2025-06-12T12:00:00Z"><w:r><w:t>Moved clause. </w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="1"/><w:r><w:t>First.</w:t></w:r></w:p>'
+    +'<w:p><w:r><w:t xml:space="preserve">Second. </w:t></w:r>'+range('moveTo',3)+'<w:moveTo w:id="4" w:author="Reviewer" w:date="2025-06-12T12:00:00Z"><w:r><w:t>Moved clause.</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="3"/></w:p>'
+    +'</w:body></w:document>');
+  const buffer=await zip.generateAsync({type:'nodebuffer'});
+  const messages:string[]=[];
+  page.on('dialog',async dialog=>{messages.push(dialog.message());await dialog.accept();});
+  const outcomes={true:['First.','Second. Moved clause.'],false:['Moved clause. First.','Second. ']};
+  for(const accept of [true,false]) {
+    const picker=page.locator('#fp-import-input');
+    await picker.setInputFiles({name:'move-'+accept+'.docx',mimeType:'application/octet-stream',buffer});
+    await expect(page.locator('#fp-title-input')).toHaveValue('move-'+accept);
+    await expect(page.locator('.fp-review-deletion')).toHaveText('Moved clause. ');
+    await expect(page.locator('.fp-review-insertion')).toHaveText('Moved clause.');
+    const downloading=page.waitForEvent('download');
+    await menu(page,'File','Download','Word document (.docx)');
+    const saved=await JSZip.loadAsync(await readFile((await (await downloading).path())!));
+    const source=await saved.file('word/document.xml')!.async('text');
+    expect(source).toMatch(/<w:del [^>]*w:author="Reviewer"/);
+    expect(source).toMatch(/<w:ins [^>]*w:author="Reviewer"/);
+    await page.evaluate(value=>(window as any).fpDocs.resolveChange(value),accept);
+    const paragraphs=(await docJSON(page)).content.map((p:any)=>(p.content??[]).map((t:any)=>t.text).join(''));
+    expect(paragraphs).toEqual(outcomes[accept?'true':'false']);
+  }
+  expect(messages.some(message=>message.includes('A tracked move opens as a separate deletion and insertion'))).toBe(true);
+});
+
 test('OpenDocument tracks changes through export and offers exact source recovery when canceled',async({page})=>{
   await blank(page);
   const zip=new JSZip();

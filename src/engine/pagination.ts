@@ -346,21 +346,31 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
       if (!atPageTop) addSpacer(anchor, nextTop() - top, false);
       continue;
     }
+    let first = 0;
     for (let i = 0; i < lines.length; i++) {
-      const lt = lines[i].top + shift;
-      const lb = lines[i].bottom + shift;
-      if (lb <= limit() + TOL) continue;
+      if (lines[i].bottom + shift <= limit() + TOL) continue;
       if (i === 0) {
         if (top > pageTop + TOL) addSpacer(anchor, nextTop() - top, false);
         continue;
       }
-      const naturalPrevBottom = lines[i - 1].bottom;
+      // Leave at least two lines of a paragraph on each side of a page boundary where they fit.
+      let split = lines.length - i === 1 ? i - 1 : i;
+      if (split - first < 2) {
+        if (first === 0 && shift === startShift && top > pageTop + TOL) {
+          addSpacer(anchor, nextTop() - top, false);
+          i = -1;
+          continue;
+        }
+        split = i;
+      }
+      const naturalPrevBottom = lines[split - 1].bottom;
       const pos = lineStartPos(view, unit.pos, unit.node, naturalPrevBottom, toY);
       if (pos <= unit.pos + 1 || pos >= unit.pos + 1 + unit.node.content.size) {
         if (shift === startShift && top > pageTop + TOL) addSpacer(anchor, nextTop() - top, false);
         break;
       }
-      addSpacer(pos, nextTop() - lt, true);
+      addSpacer(pos, nextTop() - (lines[split].top + shift), true);
+      first = i = split;
     }
   }
 

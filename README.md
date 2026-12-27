@@ -8,6 +8,7 @@ Run from this repository with Docker. The backend uses the Rust SDK and Office p
 
 ```sh
 docker build -f Web.Dockerfile .
+bash tests/e2e.sh
 docker build --target test .
 docker build .
 ```
@@ -135,9 +136,9 @@ Being explicit about the gaps:
 
 > This list describes the standalone editor build. The signed native application adds DOCX and ODT import and download, direct PDF download, suggesting mode with tracked review, network collaboration and enforced sharing. See [Native development candidate](#native-development-candidate) and the [verification record](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/docs/verification-documents.md).
 
-* **Pagination** moves rows to the next page and keeps overlapping vertical merges together. A single row group or image taller than a page can overflow. Repeated table headers and widow/orphan control remain open.
+* **Pagination** moves rows to the next page, keeps overlapping vertical merges together, repeats leading header rows and keeps at least two lines of a paragraph on each side of a page boundary. A single row group or image taller than a page can overflow. "Keep with next" remains open.
 * **Sections** start on a new page with their own paper size, orientation and margins. Use Insert → Break → Section break (next page), then File → Page setup within that section. Headers and footers use one document-wide set of text slots plus an optional first-page variant.
-* **Tracked changes** preserve text insertions and deletions across adjacent formatting runs. Pending formatting revisions, moves and structural changes remain unsupported.
+* **Tracked changes** preserve text, paragraph break and character formatting revisions, and Word table row revisions. A Word move opens as a separate deletion and insertion. Paragraph, section and table property revisions remain unsupported.
 * **Image positioning** supports inline and paragraph-aligned left or right wrapping during Office interchange. Fixed offsets, shape drawing and cropping remain unsupported.
 * **Spelling** uses the browser's built-in checker (toggle in Tools); there is no grammar checking or dictionary management.
 * **Import and export** support the documented DOCX and ODT subset and layout PDF downloads. Keep the source file for unsupported content and review the [fidelity evidence](prds/Todo/0049-documents-office-fidelity.md) before using Office interchange.

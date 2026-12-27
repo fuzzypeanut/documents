@@ -29,6 +29,25 @@ function editorStyle(id:string) {
   return /^heading[1-6]$/.test(normalized)?'h'+normalized.at(-1):['title','subtitle'].includes(normalized)?normalized:'normal';
 }
 
+/** Read a tracked move as the deletion and insertion it stands for. Each side stays a pending decision. */
+function splitMoves(root:Element) {
+  const moves=[...descendants(root,'moveFrom'),...descendants(root,'moveTo')];
+  const rename=(element:Element,name:string)=>{
+    const next=root.ownerDocument.createElementNS(word,'w:'+name);
+    for (const item of Array.from(element.attributes)) next.setAttributeNS(item.namespaceURI,item.name,item.value);
+    next.append(...Array.from(element.childNodes));
+    element.replaceWith(next);
+    return next;
+  };
+  for (const move of moves) {
+    if (move.localName==='moveTo') {rename(move,'ins');continue;}
+    for (const part of descendants(rename(move,'del'),'t')) rename(part,'delText');
+  }
+  for (const tag of ['moveFromRangeStart','moveFromRangeEnd','moveToRangeStart','moveToRangeEnd'])
+    for (const mark of descendants(root,tag)) mark.remove();
+  return moves.length>0;
+}
+
 async function readDocx(file:Blob,filename:string) {
   if (file.size>16*1024*1024) throw new Error('DOCX packages must be 16 MiB or smaller.');
   const zip=await openOfficeArchive(await file.arrayBuffer());
@@ -36,7 +55,8 @@ async function readDocx(file:Blob,filename:string) {
   const imageBudget={count:0,pixels:0,encodedBytes:0};
   const root=(await xml(zip,'word/document.xml'))!;
   if (root.namespaceURI!==word || root.localName!=='document') return notSupported('an unsupported Word document format');
-  for (const [tag,label] of Object.entries({moveFrom:'tracked moves',moveTo:'tracked moves',altChunk:'embedded alternate content',footnoteReference:'footnotes',endnoteReference:'endnotes',object:'embedded objects',pict:'legacy drawings',sdt:'content controls',instrText:'advanced fields',fldSimple:'advanced fields'})) {
+  const moved=splitMoves(root);
+  for (const [tag,label] of Object.entries({altChunk:'embedded alternate content',footnoteReference:'footnotes',endnoteReference:'endnotes',object:'embedded objects',pict:'legacy drawings',sdt:'content controls',instrText:'advanced fields',fldSimple:'advanced fields'})) {
     if (descendants(root,tag).length) notSupported(label);
   }
   const changes=[...descendants(root,'ins'),...descendants(root,'del')];
@@ -120,6 +140,7 @@ async function readDocx(file:Blob,filename:string) {
   const warnings=new Set<string>();
   if (split.length) warnings.add('Section paper sizes and margins are preserved. Pagination may differ from Word.');
   if (formatting.length) warnings.add('Pending Word character formatting can be accepted or rejected.');
+  if (moved) warnings.add('A tracked move opens as a separate deletion and insertion. Accept or reject both sides together.');
   if (changes.length) warnings.add('Pending Word text changes remain editable. Imported changes are stored under your account, with source author names and dates retained as supplied by the file.');
   if (notes.size) warnings.add('Word comments will be saved under your account. Original author and date labels are preserved inside the comment text.');
   if (descendants(root,'rPr').some(prop=>children(prop).some(el=>!['rStyle','b','i','u','strike','rFonts','sz','color','shd','vertAlign','highlight','lang','szCs','bCs','iCs','rtl','noProof'].includes(el.localName))))
