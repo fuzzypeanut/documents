@@ -3,7 +3,7 @@ import { TableMap } from 'prosemirror-tables';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { docxFormat } from '../../src/integration/office/docx';
 import { odtFormat } from '../../src/integration/office/odt';
-import { byteLength, ImportBudget, truncateBytes } from '../../src/integration/office/limits';
+import { byteLength, checkUpload, ImportBudget, truncateBytes } from '../../src/integration/office/limits';
 import { attributeImportedReview, importedActor } from '../../src/integration/office/review';
 import { grid } from '../../src/integration/office/table';
 import { schema } from '../../src/model/schema';
@@ -91,6 +91,12 @@ describe('Office import limits', () => {
 });
 
 describe('Office text limits count bytes, as the service does', () => {
+  it('refuses a converted document that would not fit in an upload', () => {
+    const text = (count: number) => ({ type: 'text', text: '漢'.repeat(count) });
+    expect(() => checkUpload(text(8 * 1024 * 1024), [])).toThrow('exceeds the import limit');
+    expect(() => checkUpload(text(7 * 1024 * 1024), [])).not.toThrow();
+  });
+
   it('never splits a character', () => {
     expect(truncateBytes('ab😀', 5)).toBe('ab');
     expect(truncateBytes('ab😀', 6)).toBe('ab😀');

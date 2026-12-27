@@ -20,7 +20,7 @@ Each needs real document fixtures, explicit warnings or refusal for unsupported 
 These took the recommended answer and wait for the owner's confirmation:
 
 - A construct that stops conversion with a message and keeps the original file satisfies "explicit warnings or refusal".
-- "Full" tracked review means every property the editor can hold. A tracked change to anything else is never accepted or rejected silently: conversion stops.
+- "Full" tracked review means every property the editor can hold. Conversion stops at a tracked change to anything else. Three cases convert with a specific warning instead: tracked formatting of a paragraph mark, tracked paragraph settings that the editor does not show beside ones it does, and a tracked change between two paragraph styles that look the same in the editor.
 - OpenDocument has no element for tracked table rows, page setup, cell color or the previous state of formatting. Documents stores those in extension attributes and warns that other editors may drop them.
 
 ## What each requirement covers
@@ -29,12 +29,12 @@ These took the recommended answer and wait for the owner's confirmation:
 | --- | --- | --- |
 | Section breaks and layouts | Next-page sections with their own paper and margins. Later sections share the document's header and footer. | Continuous sections, columns, custom paper sizes, headers that differ between sections, restarted page numbers. |
 | Advanced pagination | Tables that cross pages repeat their header and keep merged rows together. A paragraph keeps at least two lines on each side of a page boundary. | None. A merged row group taller than a page and "keep with next" follow the editor's own layout. |
-| Floating objects and images | Inline, centered, and left or right wrapped images. Text distances are approximate. | Fixed offsets, shapes, text boxes, cropping. |
-| Tracked review | Text; character and paragraph formatting; paragraph breaks in body text, headings, lists and cells; list membership; table rows and whole proposed tables; cell color; paper size and margins. | Table layout, merged cells, vertical merges in a table with row changes, nested list levels, tracked objects and links. |
+| Floating objects and images | Inline, centered, and left or right wrapped images. Text distances are approximate. | Fixed offsets, shapes, text boxes, and cropped images, which would otherwise show what the author cropped away. |
+| Tracked review | Text; character and paragraph formatting; paragraph breaks in body text, headings, lists and cells; list membership; table rows and whole proposed tables; cell color; paper size and margins. | Table layout, merged cells, vertical merges in a table with row changes, nested list levels, tracked objects and links, and a tracked paragraph style change around other tracked text. |
 | Threaded comments | Replies, resolved state and the selected range. A comment may start inside a tracked change in Word. | Nested threads, which neither Word nor Documents creates. |
-| Fonts and compatibility | Font names, theme fonts and substitution warnings. Named styles, nested and continued lists, Word page fields and header tabs. | Footnotes, content controls, custom numbering formats, embedded objects. |
+| Fonts and compatibility | Font names, theme fonts and substitution warnings. Named styles, nested and continued lists, Word page fields and header tabs. | Footnotes, content controls, custom numbering formats, embedded objects, hidden text, unknown table content. |
 
-Two cases convert with a warning instead. A Word move opens as a deletion and an insertion. A Writer change that crosses paragraphs opens as one decision for each text part and paragraph break.
+Some cases convert with a warning instead. Paragraph borders, shading, tab stops, Word highlight colors, image rotation and positions within a linked page are not kept. A Word move opens as a deletion and an insertion. A tracked Word paragraph style change opens as one decision for the paragraph and one for the text that the style formats. Accepting or rejecting both gives the look of that style. A Writer change that crosses paragraphs opens as one decision for each text part and paragraph break.
 
 ## Evidence, 2026-12-27
 
@@ -45,7 +45,7 @@ Two cases convert with a warning instead. A Word move opens as a deletion and an
 - **Independent client.** LibreOffice Writer 24.2.7.2 opened every sample. The [verifier](../../tests/fixtures/office/verify-writer.py) checks page counts and sizes, replies, table headers and revision markers in both directions. Files that Writer saved again are retained in [`fidelity/writer`](../../tests/fixtures/office/fidelity/writer/), and the browser tests reopen and decide them.
 - **Schema.** Every generated DOCX part except the Microsoft comment extension passed the ISO/IEC 29500-4 transitional WordprocessingML schema in a one-time local check.
 
-- **Import limits.** Conversion counts XML elements before parsing, measures a table before mapping it, and charges expanded text, links and images to one 24 MiB budget. It yields to the browser between slices of work and stops after 30 seconds. Header, font, link and image description limits count bytes, as the service does. [Unit](../../tests/unit/office-limits.test.ts) and [browser](../../tests/e2e/office-limits.spec.ts) tests cover each limit with hostile files.
+- **Import limits.** Conversion counts XML elements before parsing, measures a table before mapping it, and charges the UTF-8 size of expanded text, links and images to one 24 MiB budget. The finished document is measured again, with its structure, before upload. Conversion yields to the browser between paragraphs, text runs and tracked changes, and stops there after 30 seconds. Parsing one XML part, laying out one table and building the final document run without a pause; the browser tests limit any single freeze to 5 seconds with 30,000 table rows and 1,000 deletions. Header, font, link and image description limits count bytes, as the service does. [Unit](../../tests/unit/office-limits.test.ts) and [browser](../../tests/e2e/office-limits.spec.ts) tests cover the limits with hostile files, and [further unit tests](../../tests/unit/office-refusals.test.ts) cover refused and dropped content.
 
 Observed limits in Writer 24.2.7.2:
 

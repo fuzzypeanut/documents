@@ -9,7 +9,7 @@ import {round} from '../../model/units';
 import {DEFAULT_HEADER_FOOTER, DEFAULT_PAGE, emptyHeaderFooter, pageDimensionsPt, type HeaderFooterContent} from '../../model/page';
 import type {DocumentFormat} from '../types';
 import {openOfficeArchive} from './archive';
-import {budgetOf} from './limits';
+import {budgetOf,byteLength} from './limits';
 import {extension,readTrackedChanges,REVIEW_NS} from './odt-changes';
 import {LIST_STEP,bulletStyle,displayedBullet,displayedNumber,knownBullet,numberStyle} from './numbering';
 import {type ListMembership} from '../../model/formatting';
@@ -59,7 +59,7 @@ export const odtFormat:DocumentFormat={
     const body=child(child(content,'body'),'text');
     if(!body) throw new Error('ODT document body is missing.');
     const warnings=new Set<string>();
-    const {changes,structures,breaks}=readTrackedChanges(body,warnings,budget);
+    const {changes,structures,breaks}=await readTrackedChanges(body,warnings,budget);
     const roots=[styles,content].filter((root):root is Element=>!!root);
     const collect=(tag:string)=>new Map(roots.flatMap(root=>descendants(root,tag)).map(el=>[attribute(el,'name'),el]));
     const definitions=collect('style');
@@ -137,6 +137,9 @@ export const odtFormat:DocumentFormat={
       const result=new Map(inherited.map(mark=>[mark.type.name,mark]));
       for(const definition of styles){
         const p=child(definition,'text-properties');
+        if(attribute(p,'display')==='none') return notSupported('hidden text');
+        if(['text-transform','font-variant','text-shadow','text-outline','font-relief','text-emphasize'].some(key=>!['none','normal','false',undefined].includes(attribute(p,key))))
+          warnings.add('Some OpenDocument text effects are unavailable in the editor and may look different.');
         for(const [type,key,off] of [['bold','font-weight','normal'],['italic','font-style','normal'],['underline','text-underline-style','none'],['strike','text-line-through-style','none']]){
           const setting=attribute(p,key);
           if(setting===off) result.delete(type);
@@ -177,7 +180,7 @@ export const odtFormat:DocumentFormat={
         await budget.pause();
         const marksHere=insertion?[...active,changes.get(insertion)!.mark]:active;
         if(item.nodeType===3&&item.textContent){
-          budget.produce(item.textContent.length+marksHere.reduce((size,mark)=>size+(mark.attrs.href?.length??0),0));
+          budget.produce(byteLength(item.textContent)+marksHere.reduce((size,mark)=>size+byteLength(mark.attrs.href??''),0));
           result.push(schema.text(item.textContent,marksHere));
           continue;
         }
@@ -229,6 +232,12 @@ export const odtFormat:DocumentFormat={
           }
           case 'draw:frame':{
             let wrap='inline';
+            for(const definition of styleChain(attribute(element,'style-name'),'graphic')) {
+              const clip=attribute(child(definition,'graphic-properties'),'clip');
+              // Importing the whole image would show what the author cropped away.
+              if(clip&&clip!=='auto'&&!/^rect\((\s*,?\s*-?0(\.0+)?([a-z]{2})?){4}\s*\)$/.test(clip)) return notSupported('a cropped image');
+            }
+            if(attribute(element,'transform')) warnings.add('Image rotation is not kept.');
             if(attribute(element,'anchor-type')!=='as-char') {
               const graphic=child(definitions.get(attribute(element,'style-name')??'')??null,'graphic-properties');
               const align=attribute(graphic,'horizontal-pos');
@@ -305,6 +314,10 @@ export const odtFormat:DocumentFormat={
               } else if (!result.length) masterName=master;
               currentMaster=master;
             } else if (master && currentMaster!==master) return notSupported('a nested section layout');
+            if(Object.entries(defs).some(([key,value])=>/^border(-(top|right|bottom|left))?$/.test(key)&&value!=='none')||
+                !['transparent',undefined].includes(defs['background-color'])||
+                chain.some(definition=>['tab-stops','drop-cap'].some(tag=>children(child(child(definition,'paragraph-properties'),tag)).length)))
+              warnings.add('Paragraph borders, shading and tab stops are not kept.');
             if(defs['line-height']&&!attrs.lineHeight) warnings.add('An exact line height was replaced with the editor default.');
             if(name&&!/^([PT]\d+|FP\d+|Standard|Text_20_body|Title|Subtitle|Heading_20_[1-6]|List_20_Paragraph)$/.test(name))
               warnings.add('Custom style definitions are converted to editable formatting. Their original names are not retained.');
@@ -316,6 +329,8 @@ export const odtFormat:DocumentFormat={
               const heading=/^h([1-6])$/.exec(extension(change.region,'before-name')??'');
               if (old&&!definitions.has(old)) return notSupported('a missing prior paragraph style');
               const list=readMembership(extension(change.region,'before-list'));
+              if (old&&JSON.stringify(withoutStyleMarks(marks(styleChain(old,'paragraph'),[]),paragraphAttributes(old,heading?Number(heading[1]):undefined,0,null).attrs.style))!==
+                  JSON.stringify(withoutStyleMarks(marks(chain,[]),attrs.style))) return notSupported('a tracked paragraph style change that also changes its text formatting');
               const before=old?paragraphAttributes(old,heading?Number(heading[1]):undefined,list.list===undefined?depth:list.list?1:0,null).attrs:null;
               formatChange=decision(change,before&&{...before,...list});
             }
@@ -378,7 +393,10 @@ export const odtFormat:DocumentFormat={
             };
             for(const row of children(el)){
               if(row.localName==='table-row') await readRow(row,false);
-              else if(row.localName==='table-header-rows') for(const head of children(row,'table-row')) await readRow(head,true);
+              else if(row.localName==='table-header-rows') for(const head of children(row)) {
+                if(head.localName!=='table-row') return notSupported('an unsupported table structure');
+                await readRow(head,true);
+              }
               else if(!['table-column','table-columns'].includes(row.localName)) return notSupported('an unsupported table structure');
             }
             warnings.add('Table widths and borders may differ.');

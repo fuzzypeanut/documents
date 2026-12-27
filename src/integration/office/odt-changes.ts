@@ -25,7 +25,7 @@ const isEmpty = (node: Element) => !node.childNodes.length;
  * Read the tracked changes of an OpenDocument body. A change that crosses paragraphs becomes one text change
  * in each paragraph and one change for each paragraph break, which is how the editor and Word store it.
  */
-export function readTrackedChanges(body: Element, warnings: Set<string>, budget: ImportBudget) {
+export async function readTrackedChanges(body: Element, warnings: Set<string>, budget: ImportBudget) {
   const changes = new Map<string, TextChange>();
   const structures = new Map<string, StructureChange>();
   const breaks = new Map<Element, Mark>();
@@ -81,50 +81,33 @@ export function readTrackedChanges(body: Element, warnings: Set<string>, budget:
     return id;
   };
   let divided = false;
-  for (const [id, change] of [...changes]) {
-    budget.check();
-    const spans = occurrences.get(id) ?? [];
-    const kind = change.mark.attrs.kind;
-    if (kind === 'deletion') {
-      const paragraphs = deleted.get(id)!;
+  const paragraphLimit = 1000;
+  const crossing: [string, TextChange, Element[]][] = [];
+  const removals: [string, TextChange, Element][] = [];
+  for (const [id, spans] of occurrences) {
+    const change = changes.get(id)!;
+    if (change.mark.attrs.kind === 'deletion') {
       if (spans.length !== 1 || spans[0].localName !== 'change') return notSupported('unpaired or complex OpenDocument tracked changes');
-      if (paragraphs.length === 1) continue;
-      const point = spans[0];
-      let current: Element = point.parentElement!;
-      const trailing = breaks.get(current);
-      const rest: Node[] = [];
-      while (point.nextSibling) { rest.push(point.nextSibling); point.nextSibling.remove(); }
-      if (isEmpty(paragraphs[0])) point.remove();
-      else divided = true;
-      const items = extension(paragraphs[0], 'items') && current.parentElement?.localName === 'list-item';
-      for (const paragraph of paragraphs.slice(1)) {
-        const next = paragraph.cloneNode(false) as Element;
-        if (!isEmpty(paragraph)) { next.append(marker('change', extra(change, paragraph))); divided = true; }
-        breaks.set(current, derive(change.mark));
-        if (items) {
-          const item = current.parentElement!.cloneNode(false) as Element;
-          const following: Element[] = [];
-          while (current.nextElementSibling) { following.push(current.nextElementSibling); current.nextElementSibling.remove(); }
-          item.append(next, ...following);
-          current.parentElement!.after(item);
-        } else current.after(next);
-        current = next;
-      }
-      // A break that was already pending after the original paragraph now follows its last part.
-      if (trailing) breaks.set(current, trailing);
-      current.append(...rest);
+      if (deleted.get(id)!.length > 1) removals.push([id, change, spans[0]]);
       continue;
     }
     const [start, end] = spans;
     if (spans.length !== 2 || start.localName !== 'change-start' || end.localName !== 'change-end' ||
         !(start.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING)) return notSupported('unpaired or complex OpenDocument tracked changes');
+    if (start.parentElement !== end.parentElement) crossing.push([id, change, spans]);
+  }
+  if ([...changes.keys()].some(id => !occurrences.has(id))) return notSupported('unpaired or complex OpenDocument tracked changes');
+
+  /** Give each paragraph that an insertion or a formatting change crosses its own part of the change. */
+  async function split(change: TextChange, [start, end]: Element[]) {
+    const kind = change.mark.attrs.kind;
     const target = end.parentElement!;
     let current: Element = start.parentElement!;
-    if (current === target) continue;
     let opening: Element | null = start;
     for (let count = 0; current !== target; count++) {
+      await budget.pause();
       const next = nextParagraph(current);
-      if (!next || count > 1000) return notSupported('a tracked change across a table or section');
+      if (!next || count >= paragraphLimit || sequence >= 20_000) return notSupported('a tracked change across a table, a section or too many paragraphs');
       if (kind !== 'formatting') {
         if (breaks.has(current)) return notSupported('overlapping OpenDocument paragraph changes');
         breaks.set(current, derive(change.mark));
@@ -142,6 +125,46 @@ export function readTrackedChanges(body: Element, warnings: Set<string>, budget:
       } else opening = null;
     }
   }
+
+  /** Put the paragraphs of a deletion back in the text, each with its part of the change. */
+  async function restore(id: string, change: TextChange, point: Element) {
+    const paragraphs = deleted.get(id)!;
+    if (paragraphs.length > paragraphLimit) return notSupported('a tracked deletion of too many paragraphs');
+    let current: Element = point.parentElement!;
+    const trailing = breaks.get(current);
+    const list = extension(paragraphs[0], 'items') && current.parentElement?.localName === 'list-item';
+    // Take out what follows the deletion once. It returns after the last deleted paragraph.
+    const take = async (node: () => ChildNode | null) => {
+      const taken = body.ownerDocument.createDocumentFragment();
+      for (let next = node(); next; next = node()) { await budget.pause(); taken.append(next); }
+      return taken;
+    };
+    const rest = await take(() => point.nextSibling);
+    const following = list ? await take(() => point.parentElement!.nextSibling) : null;
+    if (isEmpty(paragraphs[0])) point.remove();
+    else divided = true;
+    for (const paragraph of paragraphs.slice(1)) {
+      await budget.pause();
+      const next = paragraph.cloneNode(false) as Element;
+      if (!isEmpty(paragraph)) { next.append(marker('change', extra(change, paragraph))); divided = true; }
+      breaks.set(current, derive(change.mark));
+      if (list) {
+        const item = current.parentElement!.cloneNode(false) as Element;
+        item.append(next);
+        current.parentElement!.after(item);
+      } else current.after(next);
+      current = next;
+    }
+    // A break that was already pending after the original paragraph now follows its last part.
+    if (trailing) breaks.set(current, trailing);
+    current.append(rest);
+    if (following) current.after(following);
+  }
+
+  for (const [, change, spans] of crossing) if (change.mark.attrs.kind === 'insertion') await split(change, spans);
+  // The last deletion in a paragraph goes first, so no text moves again for an earlier one.
+  for (const removal of removals.reverse()) await restore(...removal);
+  for (const [, change, spans] of crossing) if (change.mark.attrs.kind === 'formatting') await split(change, spans);
   if (divided) warnings.add('A tracked change that crosses paragraphs opens as separate text and paragraph break decisions.');
   registry?.remove();
   return { changes, structures, breaks };

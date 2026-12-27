@@ -22,13 +22,15 @@ export function grid(table: PMNode) {
   const layout = TableMap.get(table);
   if (layout.problems?.length || layout.width > 100 || layout.width * layout.height > 100_000)
     return notSupported('an invalid or oversized Office table');
+  const cells = new Map<number, PMNode>();
+  table.forEach((row, start) => row.forEach((cell, offset) => cells.set(start + 1 + offset, cell)));
   const rows: Slot[][] = [];
   for (let r=0; r<layout.height; r++) {
     const row: Slot[] = [];
     for (let c=0; c<layout.width;) {
       const index = r * layout.width + c;
       const offset = layout.map[index];
-      const cell = table.nodeAt(offset);
+      const cell = cells.get(offset);
       if (!cell || cell.attrs.colspan < 1) return notSupported('an invalid table span');
       row.push({cell, continuation: r > 0 && layout.map[index-layout.width] === offset});
       c += cell.attrs.colspan;

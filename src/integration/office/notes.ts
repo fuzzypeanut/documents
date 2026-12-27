@@ -3,6 +3,7 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { docFromJSON, docToJSON, newId, type CommentThread } from '../../model/document';
 import { schema } from '../../model/schema';
 import { notSupported } from './common';
+import { checkUpload } from './limits';
 
 const tag = 'office-comment:';
 type Edge = 'start' | 'end';
@@ -68,6 +69,7 @@ export function readNotes(doc: PMNode, notes: Map<string, OfficeNote>) {
   }
   const content = docToJSON(transform.doc);
   docFromJSON(content);
+  checkUpload(content, comments);
   return { content, comments };
 }
 

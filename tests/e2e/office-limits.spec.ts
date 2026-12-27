@@ -44,3 +44,42 @@ test('opens a long document with thousands of tracked changes', async ({ page })
   expect(content).toHaveLength(4000);
   expect(content[3999].content[1].marks[0].attrs.source).toBe('A');
 });
+
+const region = (id: number, content: string) => `<text:changed-region text:id="c${id}"><text:deletion>${content}</text:deletion></text:changed-region>`;
+const listStyle = '<office:automatic-styles><text:list-style style:name="L"><text:list-level-style-number text:level="1"/></text:list-style></office:automatic-styles>';
+const deletedItems = (items: number, siblings: number) => {
+  const parts = odt(`<text:tracked-changes>${region(0, `<text:list>${'<text:list-item><text:p/></text:list-item>'.repeat(items)}</text:list>`)}</text:tracked-changes>` +
+    `<text:list text:style-name="L"><text:list-item><text:p><text:change text:change-id="c0"/></text:p>${'<text:p/>'.repeat(siblings)}</text:list-item></text:list>`);
+  return { ...parts, 'content.xml': parts['content.xml'].replace('<office:body>', listStyle + '<office:body>') };
+};
+const ids = Array.from({ length: 1000 }, (_, id) => id);
+for (const [name, extension, refusal, parts] of [
+  ['a deletion of 1000 list items before 40000 paragraphs', 'odt', undefined, () => deletedItems(1000, 40_000)],
+  ['a deletion of 20000 list items', 'odt', 'too many paragraphs', () => deletedItems(20_000, 5000)],
+  ['1000 deletions before 80000 siblings', 'odt', undefined, () => odt(`<text:tracked-changes>${ids.map(id => region(id, '<text:p>a</text:p><text:p>b</text:p>')).join('')}</text:tracked-changes>` +
+    `<text:p>${ids.map(id => `<text:change text:change-id="c${id}"/>`).join('')}${'<text:s/>'.repeat(80_000)}</text:p>`)],
+  ['a table of 30000 rows', 'docx', undefined, () => docx(`<w:tbl>${'<w:tr><w:tc/></w:tr>'.repeat(30_000)}</w:tbl>`)],
+] as const) test('converts or refuses ' + name + ' without a long freeze', async ({ page }) => {
+  await blank(page);
+  const zip = new JSZip();
+  for (const [path, data] of Object.entries(parts())) zip.file(path, data);
+  const data = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
+  const result = await page.evaluate(async ({ data, extension }) => {
+    const format = (window as any).fpDocs.services.formats.find((item: { extension: string }) => item.extension === extension);
+    const file = new File([Uint8Array.from(atob(data), byte => byte.charCodeAt(0))], 'hostile.' + extension);
+    // Messages keep arriving unless something holds the page.
+    const { port1, port2 } = new MessageChannel();
+    const started = performance.now();
+    let last = started, freeze = 0;
+    const beat = () => { const now = performance.now(); freeze = Math.max(freeze, now - last); last = now; };
+    port1.onmessage = () => { beat(); port2.postMessage(null); };
+    port2.postMessage(null);
+    const error = await format.import(file, file.name).then(() => undefined, (reason: Error) => reason.message);
+    beat();
+    port1.close();
+    return { error, freeze: Math.round(freeze), total: Math.round(performance.now() - started) };
+  }, { data, extension });
+  console.log(name, JSON.stringify(result));
+  if (refusal) expect(result.error).toContain(refusal); else expect(result.error).toBeUndefined();
+  expect(result.freeze).toBeLessThan(5000);
+});
