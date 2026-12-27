@@ -613,6 +613,7 @@ async function readDocx(file:Blob,filename:string) {
     for (const paragraph of unwrap(part)) {
       if (paragraph.localName!=='p') return notSupported('a table or object in a Word header or footer');
       const align=value(child(paragraph,'pPr'),'jc');
+      const styled=styleChain(value(child(paragraph,'pPr'),'pStyle')??'Normal');
       let slot=align==='center'?1:align==='right'||align==='end'?2:0;
       const texts=['','',''];
       let field:{code:string;result:boolean}|undefined;
@@ -620,7 +621,7 @@ async function readDocx(file:Blob,filename:string) {
         if (['pPr','bookmarkStart','bookmarkEnd','proofErr'].includes(run.localName)) continue;
         if (run.localName==='fldSimple') {texts[slot]+=token(attribute(run,'instr')??'');continue;}
         if (run.localName!=='r') return notSupported('a complex Word header or footer');
-        refuseHidden(run,styleChain(value(child(paragraph,'pPr'),'pStyle')??'Normal'));
+        refuseHidden(run,styled);
         if (children(child(run,'rPr')).some(el=>!['noProof','lang','rStyle'].includes(el.localName))) warnings.add('Header and footer text formatting is not kept.');
         for (const item of children(run)) {
           if (['rPr','lastRenderedPageBreak'].includes(item.localName)) continue;
