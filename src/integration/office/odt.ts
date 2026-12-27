@@ -3,7 +3,7 @@ import { authorOf, reviewRenderer, dateOf } from './review';
 import { docFromJSON } from '../../model/document';
 import { commentMarker, marker, markNotes, readNotes, type OfficeNote } from './notes';
 import JSZip from 'jszip';
-import type {Mark,Node as PMNode} from 'prosemirror-model';
+import {Mark,type Node as PMNode} from 'prosemirror-model';
 import {schema} from '../../model/schema';
 import {round} from '../../model/units';
 import {DEFAULT_HEADER_FOOTER, DEFAULT_PAGE, emptyHeaderFooter, pageDimensionsPt, type HeaderFooterContent} from '../../model/page';
@@ -12,7 +12,7 @@ import {openOfficeArchive} from './archive';
 import {budgetOf,byteLength} from './limits';
 import {extension,readTrackedChanges,REVIEW_NS} from './odt-changes';
 import {LIST_STEP,bulletStyle,displayedBullet,displayedNumber,knownBullet,numberStyle} from './numbering';
-import {type ListMembership} from '../../model/formatting';
+import {ownFormatting,repeatsStyle,type ListMembership,type StyleText} from '../../model/formatting';
 import {DEFAULT_FONT,DEFAULT_FONT_SIZE,PARAGRAPH_STYLES,styleDef} from '../../model/styles';
 import {XML,attribute,checkBreaks,child,children,withoutStyleMarks,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml,fontAllowed} from './common';
 
@@ -32,6 +32,8 @@ function count(value:string|undefined,limit:number) {
   if (!Number.isSafeInteger(n)||n<1||n>limit) return notSupported('an excessive repetition or span');
   return n;
 }
+const OWN_FORMATS:Record<string,string[]>={'font-weight':['bold'],'font-style':['italic'],'text-underline-style':['underline'],'text-line-through-style':['strike'],'font-family':['fontFamily'],'font-name':['fontFamily'],
+  'font-size':['fontSize'],color:['color'],'background-color':['highlight'],'text-position':['superscript','subscript']};
 const alignments:Record<string,string>={start:'left',end:'right',left:'left',right:'right',center:'center',justify:'justify'};
 const color=(value:string|undefined)=>value&&/^#[0-9a-f]{6}$/i.test(value)?value:undefined;
 const nodeName=(node:Element)=>Object.entries(ns).find(([,uri])=>uri===node.namespaceURI)?.[0]+':'+node.localName;
@@ -137,7 +139,6 @@ export const odtFormat:DocumentFormat={
       const result=new Map(inherited.map(mark=>[mark.type.name,mark]));
       for(const definition of styles){
         const p=child(definition,'text-properties');
-        if(attribute(p,'display')==='none') return notSupported('hidden text');
         if(['text-transform','font-variant','text-shadow','text-outline','font-relief','text-emphasize'].some(key=>!['none','normal','false',undefined].includes(attribute(p,key))))
           warnings.add('Some OpenDocument text effects are unavailable in the editor and may look different.');
         for(const [type,key,off] of [['bold','font-weight','normal'],['italic','font-style','normal'],['underline','text-underline-style','none'],['strike','text-line-through-style','none']]){
@@ -156,8 +157,10 @@ export const odtFormat:DocumentFormat={
         for(const [type,key] of [['color','color'],['highlight','background-color']]){
           const value=color(attribute(p,key));
           if(value) result.set(type,schema.mark(type,{color:value}));
+          else if(attribute(p,key)==='transparent') result.delete(type);
         }
         const position=attribute(p,'text-position');
+        if(position) for(const type of ['superscript','subscript']) result.delete(type);
         if(position?.startsWith('super')) result.set('superscript',schema.mark('superscript'));
         if(position?.startsWith('sub')) result.set('subscript',schema.mark('subscript'));
       }
@@ -171,9 +174,14 @@ export const odtFormat:DocumentFormat={
       }
       const definition=definitions.get(old);
       if (!definition||attribute(definition,'family')!=='text') return notSupported('a missing prior text style');
-      change.mark=change.mark.type.create({...change.mark.attrs,before:marks([definition],[]).map(m=>m.toJSON())});
+      change.mark=change.mark.type.create({...change.mark.attrs,before:Mark.setFrom(marks([definition],[])).map(m=>m.toJSON())});
     }
-    async function inline(parent:Element,active:Mark[]):Promise<PMNode[]> {
+    /** Import would show text that Writer hides. */
+    function refuseHidden(element:Element,chain:Element[]) {
+      const hidden=chain.map(definition=>attribute(child(definition,'text-properties'),'display')).filter(Boolean).at(-1)==='none';
+      if(hidden&&(element.textContent||['s','tab','image'].some(tag=>descendants(element,tag).length))) notSupported('hidden text');
+    }
+    async function inline(parent:Element,active:Mark[],restyled?:{style:string;previous:string;text:StyleText}):Promise<PMNode[]> {
       const result:PMNode[]=[];
       let insertion: string | undefined;
       for(const item of Array.from(parent.childNodes)){
@@ -200,11 +208,19 @@ export const odtFormat:DocumentFormat={
           case 'text:change':{
             const change=changes.get(attribute(element,'change-id')??'');
             if(!change) return notSupported('an unknown tracked change');
-            if(change.text) result.push(...await inline(change.text,[...active,change.mark]));
+            if(change.text) result.push(...await inline(change.text,[...active,change.mark],restyled));
             break;
           }
-          case 'text:span':result.push(...await inline(element,marks(styleChain(attribute(element,'style-name'),'text'),marksHere)));break;
-          case 'text:a':result.push(...await inline(element,[...marksHere,schema.mark('link',{href:safeLink(attribute(element,'href')??'')})]));break;
+          case 'text:span':{
+            const chain=styleChain(attribute(element,'style-name'),'text');
+            refuseHidden(element,chain);
+            const own=marks(chain,marksHere);
+            const types=chain.flatMap(definition=>Array.from(child(definition,'text-properties')?.attributes??[])).flatMap(setting=>OWN_FORMATS[setting.localName]??[]);
+            if(restyled&&repeatsStyle(types,own.map(mark=>mark.toJSON()),restyled.text,restyled.style,restyled.previous))
+              warnings.add('Some text sets formatting that its new paragraph style also has. Rejecting the style changes that formatting too.');
+            result.push(...await inline(element,restyled?withoutStyleMarks(own,restyled.style):own,restyled));break;
+          }
+          case 'text:a':result.push(...await inline(element,[...marksHere,schema.mark('link',{href:safeLink(attribute(element,'href')??'')})],restyled));break;
           case 'text:s':{
             // One short element can stand for thousands of spaces.
             const spaces=count(attribute(element,'c'),4096);
@@ -235,7 +251,9 @@ export const odtFormat:DocumentFormat={
             for(const definition of styleChain(attribute(element,'style-name'),'graphic')) {
               const clip=attribute(child(definition,'graphic-properties'),'clip');
               // Importing the whole image would show what the author cropped away.
-              if(clip&&clip!=='auto'&&!/^rect\((\s*,?\s*-?0(\.0+)?([a-z]{2})?){4}\s*\)$/.test(clip)) return notSupported('a cropped image');
+              const sides=/^rect\(([^()]*)\)$/.exec(clip??'')?.[1].split(/[\s,]+/).filter(Boolean);
+              // Up to half a point is rounding. A negative side adds a margin.
+              if(clip&&clip!=='auto'&&(sides?.length!==4||sides.some(side=>side!=='auto'&&!((/^-?0+(\.0+)?$/.test(side)?0:length(side))!<=.5)))) return notSupported('a cropped image');
             }
             if(attribute(element,'transform')) warnings.add('Image rotation is not kept.');
             if(attribute(element,'anchor-type')!=='as-char') {
@@ -324,17 +342,22 @@ export const odtFormat:DocumentFormat={
             if(!section&&defs['break-before']==='page') result.push(schema.node('page_break'));
             const change=structureOf(el,'paragraph');
             let formatChange=null;
+            let restyled:{style:string;previous:string;text:StyleText}|undefined;
+            refuseHidden(el,chain);
             if (change) {
               const old=extension(change.region,'before-paragraph');
               const heading=/^h([1-6])$/.exec(extension(change.region,'before-name')??'');
               if (old&&!definitions.has(old)) return notSupported('a missing prior paragraph style');
               const list=readMembership(extension(change.region,'before-list'));
-              if (old&&JSON.stringify(withoutStyleMarks(marks(styleChain(old,'paragraph'),[]),paragraphAttributes(old,heading?Number(heading[1]):undefined,0,null).attrs.style))!==
-                  JSON.stringify(withoutStyleMarks(marks(chain,[]),attrs.style))) return notSupported('a tracked paragraph style change that also changes its text formatting');
               const before=old?paragraphAttributes(old,heading?Number(heading[1]):undefined,list.list===undefined?depth:list.list?1:0,null).attrs:null;
-              formatChange=decision(change,before&&{...before,...list});
+              if (before) {
+                const formats=(name:Element[],style:string)=>withoutStyleMarks(marks(name,[]),style).map(mark=>mark.toJSON()).sort((a,b)=>a.type<b.type?-1:1);
+                const text:StyleText={before:formats(styleChain(old,'paragraph'),before.style),after:formats(chain,attrs.style)};
+                if (JSON.stringify(text.before)!==JSON.stringify(text.after)) restyled={style:attrs.style,previous:before.style,text};
+              }
+              formatChange=decision(change,before&&{...before,...list,...(restyled&&{text:restyled.text})});
             }
-            const content=await inline(el,withoutStyleMarks(marks(chain,[]),attrs.style));
+            const content=await inline(el,withoutStyleMarks(marks(chain,[]),attrs.style),restyled);
             const breakChange=breaks.get(el)?.attrs??null;
             if(content.length||breakChange||formatChange||defs['break-before']!=='page') result.push(schema.node('paragraph',{...attrs,breakChange,formatChange},content));
             if(defs['break-after']==='page') result.push(schema.node('page_break'));
@@ -370,6 +393,7 @@ export const odtFormat:DocumentFormat={
             const rows:PMNode[]=[];
             const readRow=async(row:Element,header:boolean)=>{
               if(count(attribute(row,'number-rows-repeated'),1)!==1) return;
+              if(!['visible',undefined].includes(attribute(row,'visibility'))) return notSupported('hidden table rows');
               const cells:PMNode[]=[];
               const source=children(row);
               if(source.length>100) return notSupported('an invalid or oversized Office table');
@@ -421,6 +445,7 @@ export const odtFormat:DocumentFormat={
       hf.differentFirstPage ||= first;
       for(const paragraph of children(part)){
         if(nodeName(paragraph)!=='text:p') return notSupported('non-paragraph content in a header or footer');
+        refuseHidden(paragraph,styleChain(attribute(paragraph,'style-name'),'paragraph'));
         const properties=styleChain(attribute(paragraph,'style-name'),'paragraph').map(style=>attribute(child(style,'paragraph-properties'),'text-align')).filter(Boolean);
         const align=(alignments[properties.at(-1)??'start']??'left');
         if(align==='justify') return notSupported('a justified header or footer');
@@ -504,9 +529,18 @@ export const odtFormat:DocumentFormat={
       body=props.length?'<text:span text:style-name="'+style('text','<style:text-properties '+props.join(' ')+'/>')+'">'+body+'</text:span>':body;
       return body;
     }
+    const OFF:Record<string,string>={bold:'fo:font-weight="normal"',italic:'fo:font-style="normal"',underline:'style:text-underline-style="none"',
+      strike:'style:text-line-through-style="none"',highlight:'fo:background-color="transparent"',superscript:'style:text-position="0% 100%"',subscript:'style:text-position="0% 100%"'};
+    /** The paragraph style that supplies text formatting while its change is pending. */
+    let styled:{style:string;after:StyleText['after']}|null=null;
+    const toMarks=(formats:StyleText['after'])=>formats.map(format=>schema.markFromJSON(format));
     function textProperties(marks:readonly Mark[],body:string) {
       const props:string[]=[];
-
+      if(styled) {
+        const {set,off}=ownFormatting(marks.map(mark=>mark.toJSON()),styled.after,styled.style);
+        for(const type of off) if(!/script$/.test(type)||!set.some(format=>/script$/.test(format.type))) props.push(OFF[type]);
+        marks=[...marks.filter(mark=>['link','reviewChange'].includes(mark.type.name)),...toMarks(set)];
+      }
       for(const mark of marks){
         const attr=(name:string,value:unknown)=>props.push(name+'="'+escape(value)+'"');
         switch(mark.type.name){
@@ -532,7 +566,11 @@ export const odtFormat:DocumentFormat={
       const kind=review.attrs.kind==='formatting'?'format-change':review.attrs.kind;
       let oldStyle='';
       if(kind==='format-change' && review.attrs.before) {
+        // This style stands alone, so it lists all of the previous formatting.
+        const context=styled;
+        styled=null;
         const {props}=textProperties(review.attrs.before.map((item:unknown)=>schema.markFromJSON(item)),'');
+        styled=context;
         oldStyle=' fp:before-style="'+style('text','<style:text-properties '+props.join(' ')+'/>')+'"';
       }
       const date=dateOf(review);
@@ -545,12 +583,13 @@ export const odtFormat:DocumentFormat={
         '<text:change-start text:change-id="'+id+'"/>'+body+'<text:change-end text:change-id="'+id+'"/>';
     }
     const styleName=(id:string)=>id==='title'?'Title':id==='subtitle'?'Subtitle':/^h/.test(id)?'Heading_20_'+id[1]:'Standard';
-    function paragraphStyle(attrs:Record<string,any>,depth=0) {
+    function paragraphStyle(attrs:Record<string,any>,depth=0,formats?:StyleText['after']) {
       const left=attrs.indent+LIST_STEP*depth;
       const first=depth&&!attrs.firstIndent?-LIST_STEP/2:attrs.firstIndent;
       const space=(name:string,value:number|null)=>value==null?'':' fo:margin-'+name+'="'+value+'pt"';
       return style('paragraph','<style:paragraph-properties'+(attrs.align?' fo:text-align="'+escape(attrs.align)+'"':'')+' fo:margin-left="'+left+'pt" fo:text-indent="'+first+'pt"'+
-        space('top',attrs.spaceBefore)+space('bottom',attrs.spaceAfter)+' fo:margin-right="'+attrs.rightIndent+'pt"'+(attrs.lineHeight?' fo:line-height="'+(attrs.lineHeight*100)+'%"':'')+'/>',styleName(attrs.style));
+        space('top',attrs.spaceBefore)+space('bottom',attrs.spaceAfter)+' fo:margin-right="'+attrs.rightIndent+'pt"'+(attrs.lineHeight?' fo:line-height="'+(attrs.lineHeight*100)+'%"':'')+'/>'+
+        (formats?.length?'<style:text-properties '+textProperties(toMarks(formats),'').props.join(' ')+'/>':''),styleName(attrs.style));
     }
     /** Record a decision OpenDocument cannot express and return the reference that ties it to its node. */
     function structure(change:PMNode['attrs'],scope:string,before='') {
@@ -575,12 +614,12 @@ export const odtFormat:DocumentFormat={
       if(attrs.formatChange) {
         const old=attrs.formatChange.before;
         const was=old?.list===undefined?depth:old.list?1:0;
-        const id=structure(attrs.formatChange,'paragraph',old?' fp:before-paragraph="'+paragraphStyle(old,was)+'" fp:before-name="'+escape(old.style)+'"'+(old.list===undefined?'':' fp:before-list="'+membership(old.list)+'"'):'');
+        const id=structure(attrs.formatChange,'paragraph',old?' fp:before-paragraph="'+paragraphStyle(old,was,old.text?.before)+'" fp:before-name="'+escape(old.style)+'"'+(old.list===undefined?'':' fp:before-list="'+membership(old.list)+'"'):'');
         reference=' fp:change-id="'+id+'"';
       }
       const heading=/^h[1-6]$/.test(attrs.style);
       const tag=heading?'text:h':'text:p';
-      return {tag,reference,open:'<'+tag+' text:style-name="'+paragraphStyle(attrs,depth)+'"'+(heading?' text:outline-level="'+attrs.style.slice(1)+'"':'')+reference};
+      return {tag,reference,open:'<'+tag+' text:style-name="'+paragraphStyle(attrs,depth,attrs.formatChange?.before?.text?.after)+'"'+(heading?' text:outline-level="'+attrs.style.slice(1)+'"':'')+reference};
     }
     function block(node:PMNode,depth=0):string{
       const attrs=node.attrs;
@@ -588,7 +627,10 @@ export const odtFormat:DocumentFormat={
         case 'paragraph':{
           const next=paragraphs[++order];
           const {tag,open}=joined?{tag:joined,open:''}:openTag(node,depth);
+          const text=attrs.formatChange?.before?.text as StyleText|undefined;
+          styled=text?{style:attrs.style,after:text.after}:null;
           let body=(open&&open+'>')+prefix+renderText(node,inline,revision);
+          styled=null;
           prefix='';joined='';
           if(!attrs.breakChange) return body+'</'+tag+'>';
           const boundary=schema.marks.reviewChange.create(attrs.breakChange);

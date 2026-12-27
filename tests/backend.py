@@ -264,6 +264,8 @@ def settings():
         dict(type="bullet_list",content=[item(breakChange=boundary),item()]),
         dict(type="table",content=[dict(type="table_row",content=[shaded])]),
         dict(type="page_break",attrs=dict(section=paper,formatChange=pending("e",dict(page=paper)))), dict(type="paragraph")])
+    structured["content"][0]["attrs"]["formatChange"]["before"]["text"] = dict(before=[],after=[dict(type="bold"),dict(type="fontSize",attrs=dict(size=16))])
+    structured["content"][1]["attrs"]["formatChange"] = structured["content"][0]["attrs"]["formatChange"]
     structured_id = request("POST",fields={**payload,"content":structured},expected=201)["id"]
     assert request(id=structured_id)["content"] == structured
     def altered(edit):
@@ -276,6 +278,11 @@ def settings():
         lambda doc, content: first(content)["before"].pop("indent"),
         lambda doc, content: first(content)["before"].update(extra=1),
         lambda doc, content: first(content)["before"]["list"].update(type="table"),
+        lambda doc, content: first(content)["before"].update(text=None),
+        lambda doc, content: first(content)["before"]["text"].pop("before"),
+        lambda doc, content: first(content)["before"]["text"].update(extra=[]),
+        lambda doc, content: first(content)["before"]["text"].update(after=[dict(type="link",attrs=dict(href="https://example.org"))]),
+        lambda doc, content: first(content)["before"]["text"].update(after=[dict(type="fontSize",attrs=dict(size="16;x"))]),
         lambda doc, content: first(content).update(kind="insertion"),
         lambda doc, content: first(content).update(actor=other),
         lambda doc, content: doc["attrs"]["formatChange"]["before"]["page"].pop("margins"),

@@ -12,7 +12,7 @@ with TemporaryDirectory() as directory:
         out = Path(directory) / extension
         out.mkdir()
         inputs = sorted(fixtures.glob("*." + extension))
-        assert len(inputs) == (11 if extension == "docx" else 10)
+        assert len(inputs) == (12 if extension == "docx" else 11)
         for fmt in ("pdf", target):
             run(["libreoffice", "--headless", "--convert-to", fmt, "--outdir", out, *inputs], check=True)
         for file in inputs:
@@ -54,7 +54,12 @@ with TemporaryDirectory() as directory:
     saved = Path(directory) / "resaved"
     saved.mkdir()
     run(["libreoffice", "--headless", "--convert-to", "docx:Office Open XML Text",
-         "--outdir", saved, fixtures / "rows.docx", fixtures / "properties.docx"], check=True)
+         "--outdir", saved, fixtures / "rows.docx", fixtures / "properties.docx", fixtures / "styles.docx"], check=True)
+    with ZipFile(saved / "styles.docx") as package:
+        xml = fromstring(package.read("word/document.xml"))
+        assert len(xml.findall(".//{*}pPrChange/{*}pPr/{*}pStyle")) == 1
+        assert package.read("word/styles.xml").count(b"FuzzyPeanut text ") == 2
+        print("PASS Writer retained both paragraph styles of a tracked style change on DOCX save")
     with ZipFile(saved / "properties.docx") as package:
         xml = fromstring(package.read("word/document.xml"))
         assert len(xml.findall(".//{*}pPrChange")) == 5

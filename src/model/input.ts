@@ -36,9 +36,9 @@ function validatePrior(type: string, value: unknown) {
   const keys = type === 'paragraph' ? [...PARAGRAPH_PROPERTIES] : type === 'table_cell' || type === 'table_header' ? ['background'] :
     type === 'doc' || type === 'page_break' ? ['page'] : [];
   if (!keys.length || keys.some(key => !(key in prior))) throw new Error('Invalid previous formatting.');
-  fields(prior, type === 'paragraph' ? [...keys, 'list'] : keys);
+  fields(prior, type === 'paragraph' ? [...keys, 'list', 'text'] : keys);
   if ('page' in prior) return validatePage(prior.page as PageSetup);
-  const { list, ...attrs } = prior;
+  const { list, text: _text, ...attrs } = prior;
   if (type === 'paragraph') {
     if (!['normal','title','subtitle','h1','h2','h3','h4','h5','h6'].includes(String(attrs.style)) ||
         ![null,'left','right','center','justify'].includes(attrs.align as string | null)) throw new Error('Invalid previous formatting.');
@@ -76,7 +76,17 @@ export function validateTree(value: unknown): void {
           if (identity.kind !== 'formatting' || !identity.id || !identity.actor || identity.time === undefined ||
               (node.type === 'page_break' && !(node.attrs as Record<string, unknown>).section)) throw new Error('Invalid formatting revision.');
           visit({ type: 'reviewChange', attrs: identity }, depth + 1, true);
-          if (before != null) validatePrior(String(node.type), before);
+          if (before != null) {
+            validatePrior(String(node.type), before);
+            const { text } = record(before);
+            if (text !== undefined) {
+              const styles = fields(text, ['before', 'after']);
+              for (const side of ['before', 'after']) {
+                if (!Array.isArray(styles[side])) throw new Error('Invalid previous formatting.');
+                visit({ type: 'reviewChange', attrs: { before: styles[side] } }, depth + 1, true);
+              }
+            }
+          }
           continue;
         }
         if (key === 'page' || key === 'headerFooter') {

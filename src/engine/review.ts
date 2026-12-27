@@ -2,7 +2,7 @@ import { Fragment, Slice, type Mark, type Node as PMNode } from 'prosemirror-mod
 import { TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
 import { AddMarkStep, RemoveMarkStep, ReplaceStep, Transform, canJoin } from 'prosemirror-transform';
 import { newId } from '../model/document';
-import { breakHasTarget, restoredAttributes, trackedProperties, type ListMembership } from '../model/formatting';
+import { breakHasTarget, restoredAttributes, restoredText, trackedProperties, type ListMembership, type StyleText } from '../model/formatting';
 import { schema } from '../model/schema';
 
 export type ChangeKind = 'insertion' | 'deletion' | 'formatting';
@@ -315,7 +315,30 @@ export function decideChanges(state: EditorState, accept: boolean, id?: string) 
     .sort((a, b) => b.at - a.at);
   if (!ranges.length) return null;
   const tr = state.tr;
+  // Text formatting moves no position. It goes first, before a decided paragraph break can join other text to it.
+  for (const range of ranges) if (range.scope === 'text' && range.kind === 'formatting') {
+    const mark = range.mark!;
+    if (!accept) {
+      if (!Array.isArray(mark.attrs.before)) return null;
+      for (const type of formatting) tr.removeMark(range.from,range.to,schema.marks[type]);
+      for (const prior of mark.attrs.before) tr.addMark(range.from,range.to,schema.markFromJSON(prior));
+    }
+    tr.removeMark(range.from,range.to,mark);
+  }
+  // A rejected paragraph style takes back the text formatting it supplied.
+  if (!accept) for (const range of ranges) if (range.scope === 'paragraph') {
+    const before = range.change.before as { style: string; text?: StyleText } | null;
+    const paragraph = tr.doc.nodeAt(range.at)!;
+    if (before?.text) paragraph.forEach((child, offset) => {
+      if (!child.isText) return;
+      const from = range.at + 1 + offset;
+      const old = restoredText(child.marks.map(mark => mark.toJSON()), before.text!, paragraph.attrs.style, before.style);
+      for (const type of formatting) tr.removeMark(from, from + child.nodeSize, schema.marks[type]);
+      for (const prior of old) tr.addMark(from, from + child.nodeSize, schema.markFromJSON(prior));
+    });
+  }
   for (const range of ranges) {
+    if (range.scope === 'text' && range.kind === 'formatting') continue;
     if (range.scope === 'row') {
       const pos = range.at;
       const row = tr.doc.nodeAt(pos);
@@ -351,14 +374,6 @@ export function decideChanges(state: EditorState, accept: boolean, id?: string) 
         tr.setNodeMarkup(range.at, undefined, accept ? { ...node.attrs, formatChange: null } : restoredAttributes(node, before!));
         if (!accept && before!.list !== undefined && !restoreList(tr, range.at, before!.list as ListMembership | null)) return null;
       }
-    } else if (range.kind==='formatting') {
-      const mark = range.mark!;
-      if (!accept) {
-        if (!Array.isArray(mark.attrs.before)) return null;
-        for (const type of formatting) tr.removeMark(range.from,range.to,schema.marks[type]);
-        for (const prior of mark.attrs.before) tr.addMark(range.from,range.to,schema.markFromJSON(prior));
-      }
-      tr.removeMark(range.from,range.to,mark);
     } else if (accept === (range.kind === 'deletion')) tr.delete(range.from, range.to);
     else tr.removeMark(range.from, range.to, range.mark!);
   }

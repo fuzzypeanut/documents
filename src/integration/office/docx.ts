@@ -3,14 +3,14 @@ import { authorOf, reviewRenderer, dateOf, sourceChange } from './review';
 import { docFromJSON } from '../../model/document';
 import { commentMarker, marker, markNotes, readNotes, type OfficeNote } from './notes';
 import JSZip from 'jszip';
-import type {Mark,Node as PMNode} from 'prosemirror-model';
+import {Mark,type Node as PMNode} from 'prosemirror-model';
 import {schema} from '../../model/schema';
 import {DEFAULT_HEADER_FOOTER, DEFAULT_PAGE, pageDimensionsPt, type HeaderFooterContent} from '../../model/page';
 import type {DocumentFormat,ExportInput} from '../types';
 import {openOfficeArchive} from './archive';
 import {budgetOf,byteLength} from './limits';
 import {LIST_STEP,listBuilder,wordList,wordNumbering,type WordList} from './numbering';
-import {PARAGRAPH_PROPERTIES,type ListMembership} from '../../model/formatting';
+import {PARAGRAPH_PROPERTIES,ownFormatting,repeatsStyle,type ListMembership,type StyleText} from '../../model/formatting';
 import {DEFAULT_FONT,DEFAULT_FONT_SIZE,PARAGRAPH_STYLES,styleDef} from '../../model/styles';
 import {XML,attribute,checkBreaks,child,children,withoutStyleMarks,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml,fontAllowed} from './common';
 
@@ -89,6 +89,7 @@ function sameProperties(a:Element|null,b:Element|null,except:string[]) {
   const values=(node:Element|null)=>children(node).filter(el=>!except.includes(el.localName)&&!el.localName.endsWith('Change')).map(serialize).sort();
   return JSON.stringify(values(a))===JSON.stringify(values(b));
 }
+const OWN_FORMATS:Record<string,string[]>={b:['bold'],i:['italic'],u:['underline'],strike:['strike'],rFonts:['fontFamily'],sz:['fontSize'],color:['color'],shd:['highlight'],vertAlign:['superscript','subscript']};
 const PAGE_PARTS=['pgSz','pgMar'];
 const PARAGRAPH_PARTS=['pStyle','numPr','spacing','ind','jc','rPr','sectPr'];
 
@@ -241,13 +242,25 @@ async function readDocx(file:Blob,filename:string) {
       if (color && /^[\da-f]{6}$/i.test(color)) result.set('color',schema.mark('color',{color:'#'+color}));
       const shading=attribute(child(prop,'shd'),'fill');
       if (shading && /^[\da-f]{6}$/i.test(shading)) result.set('highlight',schema.mark('highlight',{color:'#'+shading}));
+      else if (shading==='auto') result.delete('highlight');
       const vertical=value(prop,'vertAlign');
+      if (vertical) for (const type of ['superscript','subscript']) result.delete(type);
       if (vertical==='superscript'||vertical==='subscript') result.set(vertical,schema.mark(vertical));
       if (child(prop,'highlight')) warnings.add('Word highlight colors are not kept.');
     }
     return [...result.values()];
   }
 
+  const isHidden=(sources:(Element|null)[])=>{
+    const setting=sources.map(source=>child(source,'vanish')).filter(Boolean).at(-1);
+    return !!setting && !['0','false','off'].includes(attribute(setting,'val')??'');
+  };
+  /** Import would show text that Word hides. */
+  function refuseHidden(run:Element,styled:Element[]) {
+    const shown=children(run).some(part=>['t','delText'].includes(part.localName)?!!part.textContent:!['rPr','lastRenderedPageBreak','commentReference','annotationRef','fldChar','instrText'].includes(part.localName));
+    if (shown && isHidden([defaults,...styled.map(style=>child(style,'rPr')),...styleChain(value(child(run,'rPr'),'rStyle')).map(style=>child(style,'rPr')),child(run,'rPr')]))
+      notSupported('hidden text');
+  }
   const numberingOf=wordNumbering(numbering,warnings);
   /** Read the numbering that applies directly or through the paragraph style. */
   function listOf(props:Element|null,count=true):WordList|null {
@@ -260,8 +273,10 @@ async function readDocx(file:Blob,filename:string) {
   function paragraphAttributes(props:Element|null,list:WordList|null) {
     const styleId=value(props,'pStyle');
     const chain=styleChain(styleId??'Normal');
-    const styleName=editorStyle(value(chain.at(-1)??null,'name')??styleId??'Normal');
-    if (styleId && styleName==='normal' && !/^normal$|^defaultparagraphfont$|^listparagraph$/i.test(styleId))
+    // Documents writes a style of its own for text formatting that a tracked paragraph style supplies.
+    const generated=/^FuzzyPeanut text \d+$/.test(value(chain.at(-1)??null,'name')??'');
+    const styleName=editorStyle(value(chain.at(generated?-2:-1)??null,'name')??styleId??'Normal');
+    if (styleId && !generated && styleName==='normal' && !/^normal$|^defaultparagraphfont$|^listparagraph$/i.test(styleId))
       warnings.add('Custom paragraph styles were imported as editable formatting; their style names are not retained.');
     const attrs:Record<string,unknown>={style:styleName,align:null,indent:0,firstIndent:0,rightIndent:0,lineHeight:null,spaceBefore:null,spaceAfter:null};
     let left:number|undefined;
@@ -298,75 +313,75 @@ async function readDocx(file:Blob,filename:string) {
     return {attrs,chain,styleId,styleName};
   }
   const membership=(list:WordList|null):ListMembership|null=>list&&{type:list.type,listStyle:list.listStyle,order:list.order};
-  function paragraphChange(records:Element[],props:Element|null,attrs:Record<string,unknown>,list:WordList|null) {
+  /** The text formatting of a paragraph style, without what the editor's own style supplies. */
+  const styleMarks=(chain:Element[],styleName:string)=>withoutStyleMarks(runMarks([defaults,...chain.map(style=>child(style,'rPr'))].filter((p):p is Element=>!!p)),styleName)
+    .map(mark=>mark.toJSON()).sort((a,b)=>a.type<b.type?-1:1);
+  function paragraphChange(props:Element|null,now:ReturnType<typeof paragraphAttributes>,list:WordList|null) {
+    const records=children(props,'pPrChange');
+    if (!records.length) return null;
+    const {attrs}=now;
     const old=child(records[0],'pPr');
     if (records.length>1) return notSupported('conflicting Word paragraph formatting changes');
     const oldList=listOf(old,false);
-    const before=paragraphAttributes(old,oldList).attrs;
+    const was=paragraphAttributes(old,oldList);
+    const before=was.attrs;
+    // The paragraph decision holds the text formatting of both styles, so rejecting it can restore the text.
+    const text:StyleText={before:styleMarks(was.chain,was.styleName),after:styleMarks(now.chain,now.styleName)};
+    const restyled=JSON.stringify(text.before)!==JSON.stringify(text.after);
     const moved=oldList?.key!==list?.key||oldList?.level!==list?.level;
     if (moved && (oldList?.level||list?.level)) return notSupported('a tracked change of a nested Word list level');
+    const visible=moved || restyled || PARAGRAPH_PROPERTIES.some(key=>before[key]!==attrs[key]);
     if (!sameProperties(old,props,PARAGRAPH_PARTS)) {
-      if (!moved && PARAGRAPH_PROPERTIES.every(key=>before[key]===attrs[key]))
-        return notSupported('a tracked change to Word paragraph settings the editor cannot show');
+      if (!visible) return notSupported('a tracked change to Word paragraph settings the editor cannot show');
       warnings.add('Some tracked Word paragraph settings have no equivalent in the editor. Only the visible formatting can be rejected.');
     }
-    if (!moved && PARAGRAPH_PROPERTIES.every(key=>before[key]===attrs[key])) return null;
+    if (!visible) {
+      if ((was.styleId??'Normal')!==(now.styleId??'Normal')) warnings.add('A tracked change between paragraph styles that look the same in the editor is not kept.');
+      return null;
+    }
     warnings.add('Pending Word paragraph formatting can be accepted or rejected.');
-    return sourceChange('formatting',attribute(records[0],'author'),attribute(records[0],'date'),{...before,...(moved&&{list:membership(oldList)})}).attrs;
+    return sourceChange('formatting',attribute(records[0],'author'),attribute(records[0],'date'),{...before,...(moved&&{list:membership(oldList)}),...(restyled&&{text})}).attrs;
   }
 
   async function paragraph(element:Element,list:WordList|null):Promise<PMNode[]> {
     await budget.pause();
     const props=child(element,'pPr');
-    const {attrs,chain,styleId,styleName}=paragraphAttributes(props,list);
+    const now=paragraphAttributes(props,list);
+    const {attrs,chain,styleName}=now;
     const result:PMNode[]=[];
     let inline:PMNode[]=[];
-    const records=children(props,'pPrChange');
-    const change=records.length?paragraphChange(records,props,attrs,list):null;
-    // A paragraph style also formats its text. The editor stores that on the text, as a decision of its own.
-    const old=records.length?paragraphAttributes(child(records[0],'pPr'),null):null;
-    const restyled=old && (old.styleId??'Normal')!==(styleId??'Normal') ? old : null;
-    const textChanges=new Map<string,Mark>();
+    const change=paragraphChange(props,now,list);
+    const styleText=change?.before?.text as StyleText|undefined;
     const flush=()=>{result.push(schema.node('paragraph',{...attrs,formatChange:change},inline));inline=[];};
     let lastReview:Mark|undefined;
     if (child(props,'pageBreakBefore') && !['0','false','off'].includes(value(props,'pageBreakBefore')??'')) result.push(schema.node('page_break'));
-    function marksOf(run:Element,prop:Element|null,link?:string,style={chain,styleName}) {
+    function marksOf(run:Element,prop:Element|null,link?:string) {
       const character=styleChain(value(child(run,'rPr'),'rStyle')).map(style=>child(style,'rPr'));
-      const sources=[defaults,...style.chain.map(style=>child(style,'rPr')),...character,prop].filter((p):p is Element=>!!p);
-      const hidden=sources.map(source=>child(source,'vanish')).filter(Boolean).at(-1);
-      if (hidden && !['0','false','off'].includes(attribute(hidden,'val')??'')) return notSupported('hidden text');
-      return withoutStyleMarks(runMarks(sources,link),style.styleName);
-    }
-    /** The decision that restores the text formatting of the previous paragraph style. */
-    function textChange(run:Element,prop:Element|null,pending:boolean) {
-      if (!restyled || !children(run).some(part=>['t','delText','tab','noBreakHyphen'].includes(part.localName))) return undefined;
-      const look=(style:{chain:Element[];styleName:string})=>JSON.stringify(marksOf(run,prop,undefined,style).map(mark=>mark.toJSON()).sort((a,b)=>a.type<b.type?-1:1));
-      const before=look(restyled);
-      if (before===look({chain,styleName})) return undefined;
-      if (pending) return notSupported('a tracked paragraph style change around other tracked text');
-      warnings.add('A tracked paragraph style change opens as separate paragraph and text formatting decisions. Accept or reject them together.');
-      let mark=textChanges.get(before);
-      if (!mark) textChanges.set(before,mark=sourceChange('formatting',attribute(records[0],'author'),attribute(records[0],'date'),JSON.parse(before)));
-      return mark;
+      const own=[...character,prop].filter((p):p is Element=>!!p);
+      const result=withoutStyleMarks(runMarks([defaults,...chain.map(style=>child(style,'rPr')),...own].filter((p):p is Element=>!!p),link),styleName);
+      const types=own.flatMap(source=>children(source)).flatMap(setting=>OWN_FORMATS[setting.localName]??[]);
+      if (styleText && repeatsStyle(types,result.map(mark=>mark.toJSON()),styleText,styleName,change!.before.style))
+        warnings.add('Some text sets formatting that its new paragraph style also has. Rejecting the style changes that formatting too.');
+      return result;
     }
     async function appendRun(run:Element,link?:string,review?:Mark) {
       await budget.pause();
       budget.produce(byteLength(run.textContent??'')+byteLength(link??''));
+      refuseHidden(run,chain);
       const prop=child(run,'rPr');
       const format=child(prop,'rPrChange');
       if (format) {
         const old=child(format,'rPr')!;
         if (children(old).some(n=>!['b','i','u','strike','rFonts','sz','color','shd','vertAlign','lang','szCs','bCs','iCs'].includes(n.localName)))
           return notSupported('unavailable previous run formatting');
-        const before=marksOf(run,old).map(m=>m.toJSON());
+        const before=Mark.setFrom(marksOf(run,old)).map(m=>m.toJSON());
         review=sourceChange('formatting',attribute(format,'author'),attribute(format,'date'),before);
         const earlier=child(child(precedingContent(run),'rPr'),'rPrChange');
         if (lastReview && sameOrigin(earlier,format) && JSON.stringify(lastReview.attrs.before)===JSON.stringify(before)) review=lastReview;
         lastReview=review;
       }
       if (value(prop,'rStyle') && !child(run,'commentReference')) warnings.add('Custom character styles were imported as editable formatting; their style names are not retained.');
-      const restyle=textChange(run,prop,!!review);
-      const marks=restyle?restyle.addToSet(marksOf(run,prop,link)):marksOf(run,prop,link);
+      const marks=marksOf(run,prop,link);
       for (const part of children(run)) {
         if (review) {
           if (part.localName==='t'||part.localName==='delText') {
@@ -392,7 +407,11 @@ async function readDocx(file:Blob,filename:string) {
             if (!relation || attribute(image,'link') || attribute(relation,'TargetMode')==='External' || !attribute(relation,'Type')?.endsWith('/image'))
               return notSupported('a linked or unsupported drawing');
             // Importing the whole image would show what the author cropped away.
-            if (['srcRect','fillRect'].some(tag=>descendants(part,tag).some(rect=>['l','t','r','b'].some(side=>parseFloat(attribute(rect,side)??'0')!==0))) ||
+            if ([...descendants(part,'srcRect').map(rect=>({rect,inward:1})),...descendants(part,'fillRect').map(rect=>({rect,inward:-1}))].some(({rect,inward})=>['l','t','r','b'].some(side=>{
+              // In thousandths of a percent. Up to half a percent is rounding. An outward offset adds a margin.
+              const offset=attribute(rect,side)??'0';
+              return !(parseFloat(offset)*(offset.endsWith('%')?1000:1)*inward<=500);
+            })) ||
                 descendants(part,'custGeom').length || descendants(part,'prstGeom').some(shape=>attribute(shape,'prst')!=='rect')) return notSupported('a cropped image');
             if (descendants(part,'xfrm').some(place=>['rot','flipH','flipV'].some(key=>!['0','false',undefined].includes(attribute(place,key))))) warnings.add('Image rotation is not kept.');
             const anchor=child(part,'anchor');
@@ -441,8 +460,6 @@ async function readDocx(file:Blob,filename:string) {
       } else if (!['pPr','bookmarkStart','bookmarkEnd','proofErr'].includes(node.localName)) return notSupported(`unsupported Word paragraph content (${node.localName})`);
     }
     if (inline.length || !result.length) flush();
-    if (restyled && !change && !textChanges.size)
-      warnings.add('A tracked change between paragraph styles that look the same in the editor is not kept.');
     const boundaries=children(child(props,'rPr')).filter(n=>['ins','del'].includes(n.localName));
     if (boundaries.length) {
       if (boundaries.length!==1||result.length!==1||child(props,'sectPr'))
@@ -484,11 +501,12 @@ async function readDocx(file:Blob,filename:string) {
         const rows:PMNode[][]=[];
         const revisions:(Mark|null)[]=[];
         const merges=new Map<number,{row:number;index:number}>();
-        const unknown=(node:Element,known:string[])=>children(node).some(el=>![...known,'bookmarkStart','bookmarkEnd','proofErr'].includes(el.localName));
+        const unknown=(node:Element,known:string[])=>children(node).some(el=>![...known,'bookmarkStart','bookmarkEnd','proofErr','permStart','permEnd'].includes(el.localName));
         if (unknown(element,['tblPr','tblGrid','tr'])) return notSupported('unsupported Word table content');
         for (const row of children(element,'tr')) {
           if (unknown(row,['tblPrEx','trPr','tc'])) return notSupported('unsupported Word table content');
           const props=children(row,'trPr');
+          if (props.some(prop=>child(prop,'hidden') && !['0','false','off'].includes(value(prop,'hidden')??''))) return notSupported('hidden table rows');
           const revisionsHere=props.flatMap(pr=>children(pr).filter(el=>['ins','del'].includes(el.localName)));
           if (revisionsHere.length>1) return notSupported('conflicting table row changes');
           const change=revisionsHere[0];
@@ -602,6 +620,7 @@ async function readDocx(file:Blob,filename:string) {
         if (['pPr','bookmarkStart','bookmarkEnd','proofErr'].includes(run.localName)) continue;
         if (run.localName==='fldSimple') {texts[slot]+=token(attribute(run,'instr')??'');continue;}
         if (run.localName!=='r') return notSupported('a complex Word header or footer');
+        refuseHidden(run,styleChain(value(child(paragraph,'pPr'),'pStyle')??'Normal'));
         if (children(child(run,'rPr')).some(el=>!['noProof','lang','rStyle'].includes(el.localName))) warnings.add('Header and footer text formatting is not kept.');
         for (const item of children(run)) {
           if (['rPr','lastRenderedPageBreak'].includes(item.localName)) continue;
@@ -706,8 +725,27 @@ async function writeDocx({doc,comments}:ExportInput) {
     const run='<w:r>'+(props?'<w:rPr>'+props+'</w:rPr>':'')+text+'</w:r>';
     return link?`<w:hyperlink r:id="${link}">${run}</w:hyperlink>`:run;
   }
+  const OFF:Record<string,string>={bold:'<w:b w:val="0"/>',italic:'<w:i w:val="0"/>',underline:'<w:u w:val="none"/>',strike:'<w:strike w:val="0"/>',
+    highlight:'<w:shd w:val="clear" w:color="auto" w:fill="auto"/>',superscript:'<w:vertAlign w:val="baseline"/>',subscript:'<w:vertAlign w:val="baseline"/>'};
+  /** The paragraph style that supplies text formatting while its change is pending. */
+  let styled:{style:string;after:StyleText['after']}|null=null;
+  const textStyles=new Map<string,{id:string;base:string;formats:StyleText['after']}>();
+  function textStyle(base:string,formats:StyleText['after']|undefined) {
+    if (!formats?.length) return wordStyle(base);
+    const key=JSON.stringify([base,formats]);
+    if (!textStyles.has(key)) textStyles.set(key,{id:'FPText'+(textStyles.size+1),base,formats});
+    return textStyles.get(key)!.id;
+  }
+  const toMarks=(formats:StyleText['after'])=>formats.map(format=>schema.markFromJSON(format));
   function properties(marks:readonly Mark[]) {
     let props='',link:string|undefined;
+    if (styled) {
+      // Word restores the old look only if the text leaves the style's part of it to the style.
+      const {set,off}=ownFormatting(marks.map(mark=>mark.toJSON()),styled.after,styled.style);
+      const lifted=off.filter(type=>type!=='subscript'&&type!=='superscript'||!set.some(format=>/script$/.test(format.type)));
+      props=lifted.map(type=>OFF[type]).join('');
+      marks=[...marks.filter(mark=>['link','reviewChange'].includes(mark.type.name)),...toMarks(set)];
+    }
     for (const mark of marks) {
       const name=mark.type.name;
       if (name==='reviewChange') continue;
@@ -735,13 +773,13 @@ async function writeDocx({doc,comments}:ExportInput) {
     const date=dateOf(review);
     return '<w:'+tag+' w:id="'+(++changeNumber)+'" w:author="'+escape(authorOf(review))+'"'+(date?' w:date="'+date+'"':'')+'>'+run+'</w:'+tag+'>';
   }
-  function paragraphProperties(a:Record<string,any>,list?:{id:number;level:number}) {
+  function paragraphProperties(a:Record<string,any>,list?:{id:number;level:number},formats?:StyleText['after']) {
     const align=a.align?`<w:jc w:val="${a.align==='justify'?'both':escape(a.align)}"/>`:'';
     const spacing=`<w:spacing${a.spaceBefore!=null?` w:before="${twips(a.spaceBefore)}"`:''}${a.spaceAfter!=null?` w:after="${twips(a.spaceAfter)}"`:''}${a.lineHeight?` w:line="${Math.round(a.lineHeight*240)}" w:lineRule="auto"`:''}/>`;
     const left=a.indent+(list?LIST_STEP*(list.level+1):0);
     const first=list&&!a.firstIndent?-LIST_STEP/2:a.firstIndent;
     const ind=`<w:ind w:left="${twips(left)}" w:right="${twips(a.rightIndent)}" ${first<0?`w:hanging="${twips(-first)}"`:`w:firstLine="${twips(first)}"`}/>`;
-    return `<w:pStyle w:val="${wordStyle(a.style)}"/>${list?`<w:numPr><w:ilvl w:val="${list.level}"/><w:numId w:val="${list.id}"/></w:numPr>`:''}${spacing}${ind}${align}`;
+    return `<w:pStyle w:val="${textStyle(a.style,formats)}"/>${list?`<w:numPr><w:ilvl w:val="${list.level}"/><w:numId w:val="${list.id}"/></w:numPr>`:''}${spacing}${ind}${align}`;
   }
   function listDefinition(list:ListMembership,level:number) {
     const id=lists.length+1;
@@ -762,12 +800,16 @@ async function writeDocx({doc,comments}:ExportInput) {
         boundary='<w:rPr><w:'+tag+' '+identity(mark)+'/></w:rPr>';
       }
       let previous='';
+      const styleText=a.formatChange?.before?.text as StyleText|undefined;
       if (a.formatChange) {
-        const {list:old,...before}=requirePrior(a.formatChange);
+        const {list:old,text:_text,...before}=requirePrior(a.formatChange);
         const was=old===undefined?list:old===null?undefined:{id:listDefinition(old,0),level:0};
-        previous='<w:pPrChange '+changed(a.formatChange)+'><w:pPr>'+paragraphProperties(before,was)+'</w:pPr></w:pPrChange>';
+        previous='<w:pPrChange '+changed(a.formatChange)+'><w:pPr>'+paragraphProperties(before,was,styleText?.before)+'</w:pPr></w:pPrChange>';
       }
-      return `<w:p><w:pPr>${paragraphProperties(a,list)}${boundary}${previous}</w:pPr>${renderText(node,inline,revision)}</w:p>`;
+      styled=styleText?{style:a.style,after:styleText.after}:null;
+      const content=renderText(node,inline,revision);
+      styled=null;
+      return `<w:p><w:pPr>${paragraphProperties(a,list,styleText?.after)}${boundary}${previous}</w:pPr>${content}</w:p>`;
     }
     if (node.type.name==='page_break') return '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
     if (node.type.name==='bullet_list'||node.type.name==='ordered_list') {
@@ -895,7 +937,7 @@ async function writeDocx({doc,comments}:ExportInput) {
     const props=normal?'':`<w:pPr><w:keepNext/><w:spacing w:before="${twips(def.spaceBefore)}" w:after="${twips(def.spaceAfter)}"/>${/^h/.test(def.id)?`<w:outlineLvl w:val="${def.outlineLevel!-1}"/>`:''}</w:pPr>`;
     const text=normal?'':`<w:rPr>${def.italic?'<w:i/>':''}${def.color?`<w:color w:val="${def.color.slice(1)}"/>`:''}<w:sz w:val="${def.fontSize*2}"/></w:rPr>`;
     return `<w:style w:type="paragraph" w:styleId="${id}"${normal?' w:default="1"':''}><w:name w:val="${id.replace(/^Heading/,'heading ')}"/>${normal?'':'<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'}<w:qFormat/>${props}${text}</w:style>`;
-  }).join('');
+  }).join('')+[...textStyles.values()].map(({id,base,formats})=>`<w:style w:type="paragraph" w:customStyle="1" w:styleId="${id}"><w:name w:val="FuzzyPeanut text ${id.slice(6)}"/><w:basedOn w:val="${wordStyle(base)}"/><w:next w:val="Normal"/><w:rPr>${properties(toMarks(formats)).props}</w:rPr></w:style>`).join('');
   zip.file('word/styles.xml',`${XML}<w:styles xmlns:w="${word}"><w:docDefaults><w:rPrDefault><w:rPr>${fonts}<w:sz w:val="${DEFAULT_FONT_SIZE*2}"/></w:rPr></w:rPrDefault></w:docDefaults>${styles}</w:styles>`);
   zip.file('[Content_Types].xml',`${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>${parts.join('')}</Types>`);
   const bytes=await zip.generateAsync({type:'arraybuffer',compression:'DEFLATE'});

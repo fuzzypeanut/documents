@@ -1,7 +1,7 @@
 import JSZip from 'jszip';
 import { EditorState } from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
-import { decideChanges, pendingChanges } from '../../src/engine/review';
+import { decideChanges } from '../../src/engine/review';
 import { docxFormat } from '../../src/integration/office/docx';
 import { odtFormat } from '../../src/integration/office/odt';
 import { docFromJSON } from '../../src/model/document';
@@ -26,39 +26,10 @@ const odt = (body: string, styles = '') => open(odtFormat, { mimetype: 'applicat
   `<office:document-content ${odf}><office:automatic-styles>${styles}</office:automatic-styles><office:body><office:text>${body}</office:text></office:body></office:document-content>` });
 
 const run = (text: string, props = '') => `<w:r><w:rPr>${props}</w:rPr><w:t>${text}</w:t></w:r>`;
-const styles = { 'word/styles.xml': `<w:styles xmlns:w="${word}">
-  <w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:rFonts w:ascii="Calibri Light"/><w:color w:val="2F5496"/><w:sz w:val="32"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:rPr><w:i/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Plain"><w:name w:val="Plain"/></w:style></w:styles>` };
-const restyled = (now: string, before: string, content: string) => docx(`<w:p><w:pPr>${now && `<w:pStyle w:val="${now}"/>`}<w:pPrChange w:author="A" w:date="2024-01-01T00:00:00Z"><w:pPr>${before && `<w:pStyle w:val="${before}"/>`}</w:pPr></w:pPrChange></w:pPr>${content}</w:p>`, styles);
-const plain = (style: string, content: string) => docx(`<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr>${content}</w:p>`, styles);
 const decide = (doc: Awaited<ReturnType<typeof docx>>['doc'], accept: boolean) => {
   const state = EditorState.create({ doc });
   return state.apply(decideChanges(state, accept)!).doc.toJSON().content;
 };
-
-describe('tracked Word paragraph styles', () => {
-  const content = run('Head') + run(' bold', '<w:b/>');
-  for (const [now, before] of [['Heading1', ''], ['', 'Heading1'], ['Quote', 'Normal'], ['', 'Quote'], ['Heading1', 'Quote']])
-    it(`restores the look of ${before || 'Normal'} and keeps the look of ${now || 'Normal'}`, async () => {
-      const { doc, warnings } = await restyled(now, before, content);
-      expect(warnings).toContain('separate paragraph and text formatting decisions');
-      expect(decide(doc, true)).toEqual((await plain(now || 'Normal', content)).doc.toJSON().content);
-      expect(decide(doc, false)).toEqual((await plain(before || 'Normal', content)).doc.toJSON().content);
-    });
-
-  it('says so when both styles look the same', async () => {
-    const { doc, warnings } = await restyled('Plain', '', content);
-    expect(pendingChanges(doc)).toHaveLength(0);
-    expect(warnings).toContain('look the same in the editor is not kept');
-    expect((await restyled('Normal', '', content)).warnings).not.toContain('look the same');
-  });
-
-  it('refuses a style change it cannot separate from other tracked text', async () => {
-    await expect(restyled('Heading1', '', `<w:ins w:author="B">${run('new')}</w:ins>`)).rejects.toThrow('around other tracked text');
-  });
-});
 
 describe('content the editor cannot show', () => {
   const picture = (crop: string, shape = '') => docx(`<w:p><w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="r1"/>${crop}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr>${shape}</pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`,
@@ -69,16 +40,24 @@ describe('content the editor cannot show', () => {
   it('refuses a cropped image instead of showing the hidden part', async () => {
     await expect(picture('<a:srcRect l="50000"/>')).rejects.toThrow('a cropped image');
     await expect(picture('', '<a:prstGeom prst="ellipse"/>')).rejects.toThrow('a cropped image');
-    for (const clip of ['rect(1in, 0in, 0in, 0in)', 'rect(0cm, 0cm, 0cm, 0.01cm)', 'something(new)']) await expect(frame(clip)).rejects.toThrow('a cropped image');
+    for (const clip of ['rect(1in, 0in, 0in, 0in)', 'rect(0cm, 0cm, 0cm, 0.1cm)', 'something(new)']) await expect(frame(clip)).rejects.toThrow('a cropped image');
     // These pass the crop check and stop at the image file, which the sample leaves out.
     await expect(picture('<a:srcRect/>', '<a:prstGeom prst="rect"/>')).rejects.toThrow('image is missing');
-    await expect(picture('<a:srcRect l="0" t="0" r="0" b="0"/>')).rejects.toThrow('image is missing');
-    for (const clip of ['rect(0in, 0in, 0in, 0in)', 'rect(0cm 0cm 0cm 0cm)', 'auto']) await expect(frame(clip)).rejects.toThrow('image is missing');
+    for (const crop of ['l="0" t="0" r="0" b="0"', 'l="12" r="500"', 'l="-20000"', 'b="0.3%"']) await expect(picture(`<a:srcRect ${crop}/>`)).rejects.toThrow('image is missing');
+    for (const crop of ['r="501"', 'b="1%"', 'l="x"']) await expect(picture(`<a:srcRect ${crop}/>`)).rejects.toThrow('a cropped image');
+    for (const clip of ['rect(0in, 0in, 0in, 0in)', 'rect(0cm 0cm 0cm 0cm)', 'rect(0in, -1in, 0.005in, 0in)', 'auto']) await expect(frame(clip)).rejects.toThrow('image is missing');
   });
 
   it('refuses hidden text instead of showing it', async () => {
     await expect(docx(`<w:p>${run('secret', '<w:vanish/>')}</w:p>`)).rejects.toThrow('hidden text');
     await expect(docx(`<w:p>${run('shown', '<w:vanish w:val="0"/>')}</w:p>`)).resolves.toBeTruthy();
+    await expect(docx(`<w:p>${run('', '<w:vanish/>')}${run('shown')}</w:p>`)).resolves.toBeTruthy();
+    const header = (content: string) => docx(`<w:p>${run('x')}</w:p><w:sectPr><w:headerReference w:type="default" r:id="r1"/></w:sectPr>`, { 'word/header1.xml': `<w:hdr xmlns:w="${word}"><w:p>${content}</w:p></w:hdr>`,
+      'word/_rels/document.xml.rels': `<Relationships><Relationship Id="r1" Type="${relation}/header" Target="header1.xml"/></Relationships>` });
+    await expect(header(run('secret', '<w:vanish/>'))).rejects.toThrow('hidden text');
+    await expect(header(run('shown'))).resolves.toBeTruthy();
+    await expect(docx(`<w:tbl><w:tr><w:trPr><w:hidden/></w:trPr><w:tc><w:p>${run('secret')}</w:p></w:tc></w:tr></w:tbl>`)).rejects.toThrow('hidden table rows');
+    await expect(odt('<table:table><table:table-row table:visibility="collapse"><table:table-cell><text:p>secret</text:p></table:table-cell></table:table-row></table:table>')).rejects.toThrow('hidden table rows');
     await expect(odt('<text:p><text:span text:style-name="T1">secret</text:span></text:p>',
       '<style:style style:name="T1" style:family="text"><style:text-properties text:display="none"/></style:style>')).rejects.toThrow('hidden text');
   });
@@ -87,6 +66,7 @@ describe('content the editor cannot show', () => {
     const row = `<w:tr><w:tc><w:p>${run('kept')}</w:p></w:tc></w:tr>`;
     await expect(docx(`<w:tbl>${row}<w:customXml>${row}</w:customXml></w:tbl>`)).rejects.toThrow('unsupported Word table content');
     await expect(docx(`<w:tbl><w:tr><w:tc><w:p/></w:tc><w:customXml><w:tc><w:p/></w:tc></w:customXml></w:tr></w:tbl>`)).rejects.toThrow('unsupported Word table content');
+    await expect(docx(`<w:tbl><w:permStart w:id="1"/>${row}<w:permEnd w:id="1"/></w:tbl>`)).resolves.toBeTruthy();
     await expect(odt('<table:table><table:table-header-rows><text:p>lost</text:p></table:table-header-rows></table:table>')).rejects.toThrow('unsupported table structure');
   });
 

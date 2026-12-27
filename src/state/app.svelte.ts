@@ -731,8 +731,22 @@ export class AppState {
     setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
   }
 
+  /** True while a file converts. A second import would compete with it for the editor. */
+  importing = $state(false);
+
   async importFile(file: File) {
-    if (!await this.flushSave()) return;
+    if (this.importing) return;
+    this.importing = true;
+    try {
+      await this.convertFile(file);
+    } finally {
+      this.importing = false;
+    }
+  }
+
+  private async convertFile(file: File) {
+    const unsaved = 'Import stopped because the open document could not be saved. Your file is unchanged.';
+    if (!await this.flushSave()) return this.toast(unsaved, 'error');
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     const format =
       this.services.formats.find((f) => f.import && (f.extension === ext || f.accept?.includes(`.${ext}`))) ??
@@ -745,7 +759,7 @@ export class AppState {
     try {
       const result = await format.import(file, file.name);
       // The open document stays editable during a long conversion.
-      if (!await this.flushSave()) return;
+      if (!await this.flushSave()) return this.toast(unsaved, 'error', keepOriginal);
       if (result.warnings?.length && !window.confirm(result.warnings.join("\n") + "\n\nContinue importing?")) {
         if (keepOriginal) this.toast('Import canceled. Your original file is still available.', 'info', keepOriginal);
         return;

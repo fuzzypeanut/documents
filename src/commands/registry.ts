@@ -91,6 +91,7 @@ def({
   group: 'File',
   global: true,
   run: () => (document.getElementById('fp-import-input') as HTMLInputElement | null)?.click(),
+  enabled: (app) => !app.importing,
 });
 def({ id: 'file.save', label: 'Save now', keys: ['Mod-s'], group: 'File', global: true, run: (app) => void app.save().then((ok) => ok && app.toast('All changes saved.')) });
 def({

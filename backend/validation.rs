@@ -85,9 +85,14 @@ fn previous_properties(kind: &str, value: &Value) -> bool {
         "paragraph" => {
             let mut properties = object.clone();
             let list = properties.remove("list").unwrap_or(Value::Null);
+            // The text formatting that the previous and the proposed paragraph style supply.
+            let text = properties.remove("text");
+            let formats = |value: &Value| value.is_array() && attributes("reviewChange", &serde_json::json!({"before":value}));
             let keys = ["style","align","indent","firstIndent","rightIndent","lineHeight","spaceBefore","spaceAfter"];
             properties.len() == keys.len() && allowed_fields(&properties, &keys)
                 && attributes("paragraph", &Value::Object(properties))
+                && text.is_none_or(|text| text.as_object().is_some_and(|text| text.len() == 2)
+                    && formats(&text["before"]) && formats(&text["after"]))
                 && (list.is_null() || list.as_object().is_some_and(|list| allowed_fields(list, &["type","listStyle","order"]))
                     && choice(&list["type"], &["bullet_list","ordered_list"])
                     && attributes("ordered_list", &serde_json::json!({"listStyle":list["listStyle"],"order":list["order"]})))

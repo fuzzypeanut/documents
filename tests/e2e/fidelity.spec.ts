@@ -78,6 +78,18 @@ for (const kind of kinds) {
     ], { page: paper('letter'), formatChange: change('formatting', { page: paper('legal') }) });
   });
 
+  test(kind + ' keeps tracked paragraph styles and their text formatting reversible', async ({ page }) => {
+    const calibri = { type: 'fontFamily', attrs: { family: 'Calibri' } };
+    const light = [{ type: 'fontFamily', attrs: { family: 'Calibri Light' } }, { type: 'fontSize', attrs: { size: 16 } }, { type: 'color', attrs: { color: '#2F5496' } }];
+    const restyle = { ...plain, text: { before: [calibri], after: [...light].sort((a, b) => a.type < b.type ? -1 : 1) } };
+    await roundTrips(page, kind, 'styles', [
+      { type: 'paragraph', attrs: { style: 'h1', formatChange: change('formatting', restyle) }, content: [
+        text('Part 1\tScope and ', light), text('bold', [{ type: 'bold' }, ...light]), text(' terms', light), { type: 'hard_break' },
+        text('own size ', [light[0], { type: 'fontSize', attrs: { size: 22 } }, light[2]]),
+        text('added', [...light, { type: 'reviewChange', attrs: change('insertion') }]), text('removed', [...light, { type: 'reviewChange', attrs: change('deletion') }]) ] },
+      { type: 'paragraph', content: [text('Body', [calibri])] },
+    ]);
+  });
   test(kind + ' keeps a proposed table and rows reversible', async ({ page }) => {
     const row = (value: string, kind?: string) => ({ type: 'table_row', attrs: { rowChange: kind ? change(kind) : null }, content: [{ type: 'table_cell', content: [paragraph(value)] }] });
     await roundTrips(page, kind, 'tables', [
@@ -243,4 +255,20 @@ test('Word paragraph formatting decisions survive an independent Writer save', a
   expect(first.attrs).toMatchObject({ align: 'center', indent: 18, formatChange: { kind: 'formatting', source: 'Reviewer', before: { style: 'h2', rightIndent: 12 } } });
   await decide(page, false);
   expect((await docJSON(page)).content[0].attrs).toMatchObject({ style: 'h2', align: null, indent: 0, rightIndent: 12, formatChange: null });
+});
+
+test('a tracked paragraph style survives an independent Writer save', async ({ page }) => {
+  await blank(page);
+  page.on('dialog', dialog => dialog.accept());
+  for (const accept of [true, false]) {
+    await reopen(page, await resaved('styles.docx'), 'styles-' + accept, 'docx');
+    expect(await page.evaluate(() => (window as any).fpDocs.reviewChanges.length)).toBe(3);
+    await decide(page, accept);
+    const [heading] = (await docJSON(page)).content;
+    expect(heading.attrs.style).toBe(accept ? 'h1' : 'normal');
+    const look = (part: number) => Object.fromEntries((heading.content[part].marks ?? []).map((mark: Json) => [mark.type, Object.values(mark.attrs ?? {})[0] ?? true]));
+    expect(look(0)).toEqual(accept ? { fontFamily: 'Calibri Light', fontSize: 16, color: '#2F5496' } : { fontFamily: 'Calibri' });
+    expect(look(1)).toEqual({ ...look(0), bold: true });
+    expect(heading.content.at(-1).text).toBe(accept ? 'added' : 'removed');
+  }
 });
