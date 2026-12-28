@@ -184,4 +184,37 @@ test('the Indents dialog sets what the ruler markers set', async ({ page }) => {
   const [one, two] = (await docJSON(page)).content;
   expect([one.attrs.rightIndent, two.attrs.rightIndent]).toEqual([18, 18]);
   expect([one.attrs.indent, two.attrs.indent]).toEqual([36, own]);
+
+  // Different values are shown as mixed, and the limits hold for every paragraph.
+  await page.keyboard.press(`${MOD}+a`);
+  await menu(page, 'Format', 'Align & indent', 'Indents…');
+  await expect(field('Left indent')).toHaveValue('');
+  await expect(field('Left indent')).toHaveAttribute('placeholder', 'Mixed');
+  await expect(field('Right indent')).toHaveValue('0.25');
+  await field('First line').fill('0');
+  await d.getByRole('button', { name: 'OK' }).click();
+  expect((await docJSON(page)).content.map((p: any) => [p.attrs.indent, p.attrs.firstIndent])).toEqual([[36, 0], [own, 0]]);
+  await menu(page, 'Format', 'Align & indent', 'Indents…');
+  await field('First line').fill('-0.25');
+  await expect(d.getByRole('alert')).toHaveText('The text must stay between the page margins in every selected paragraph.');
+  await expect(field('First line')).toHaveAccessibleDescription(/page margins/);
+  await expect(d.getByRole('button', { name: 'OK' })).toBeDisabled();
+  await field('First line').fill('0');
+  await field('Left indent').fill('1');
+  await d.getByRole('button', { name: 'OK' }).click();
+  expect((await docJSON(page)).content.map((p: any) => [p.attrs.indent, p.attrs.firstIndent])).toEqual([[72, 0], [72, 0]]);
+
+  // A shared indent is shown, so 0 removes it from all of them.
+  await menu(page, 'Format', 'Align & indent', 'Indents…');
+  await expect(field('Left indent')).toHaveValue('1');
+  await field('Left indent').fill('0');
+  await d.getByRole('button', { name: 'OK' }).click();
+  expect((await docJSON(page)).content.map((p: any) => p.attrs.indent)).toEqual([0, 0]);
+
+  await menu(page, 'Format', 'Align & indent', 'Indents…');
+  await page.keyboard.press('Escape');
+  await expect(d).toBeHidden();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('!');
+  expect(JSON.stringify(await docJSON(page))).toContain('Two!');
 });
