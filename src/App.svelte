@@ -8,6 +8,7 @@
   import FindBar from './ui/panels/FindBar.svelte';
   import MenuList from './ui/controls/MenuList.svelte';
   import LinkDialog from './ui/dialogs/LinkDialog.svelte';
+  import IndentsDialog from './ui/dialogs/IndentsDialog.svelte';
   import PageSetupDialog from './ui/dialogs/PageSetupDialog.svelte';
   import OpenDialog from './ui/dialogs/OpenDialog.svelte';
   import ShareDialog from './ui/dialogs/ShareDialog.svelte';
@@ -147,6 +148,8 @@
       <LinkDialog {app} onclose={closeDialog} />
     {:else if app.dialog.kind === 'pageSetup' && app.ed}
       <PageSetupDialog {app} onclose={closeDialog} />
+    {:else if app.dialog.kind === 'indents' && app.ed}
+      <IndentsDialog {app} onclose={closeDialog} />
     {:else if app.dialog.kind === 'open'}
       <OpenDialog {app} onclose={closeDialog} />
     {:else if app.dialog.kind === 'share'}

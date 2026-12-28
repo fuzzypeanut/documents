@@ -38,6 +38,7 @@ import type { DocumentFormat, DocumentServices, Role } from '../integration/type
 export type DialogKind =
   | 'link'
   | 'pageSetup'
+  | 'indents'
   | 'wordCount'
   | 'shortcuts'
   | 'open'

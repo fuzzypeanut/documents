@@ -283,6 +283,7 @@ for (const a of ['left', 'center', 'right', 'justify'] as const)
   });
 def({ id: 'format.indent', label: 'Increase indent', keys: ['Mod-]'], group: 'Paragraph formatting', run: ed(C.indent(1)), enabled: editable });
 def({ id: 'format.outdent', label: 'Decrease indent', keys: ['Mod-['], group: 'Paragraph formatting', run: ed(C.indent(-1)), enabled: editable });
+def({ id: 'format.indents', label: 'Indents…', group: 'Paragraph formatting', run: (app) => (app.dialog = { kind: 'indents' }), enabled: editable });
 for (const ls of LINE_SPACINGS)
   def({
     id: `format.lineHeight.${ls.value}`,

@@ -145,6 +145,7 @@ export const MENUS: TopMenu[] = [
           '-',
           { cmd: 'format.indent' },
           { cmd: 'format.outdent' },
+          { cmd: 'format.indents' },
         ],
       },
       {
