@@ -4,6 +4,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY src src
 COPY vite.authority.config.ts notices.mjs ./
+COPY licenses licenses
 # The service embeds this bundle, so its image carries the notices the build put at the end of it (notices.mjs).
 RUN node node_modules/vite/bin/vite.js build --config vite.authority.config.ts && \
     sed -n '/^\/\*! @license$/,$p' dist-authority/authority.js >dist-authority/notices.txt && \
