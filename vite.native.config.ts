@@ -1,11 +1,12 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { jszip } from './vite.jszip';
 import { notices } from './notices.mjs';
 import pkg from './package.json' with { type: 'json' };
 
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(pkg.version) },
-  plugins: [svelte(), {
+  plugins: [svelte(), jszip(), {
     name: 'documents-signed-styles',
     enforce: 'post',
     generateBundle(_options, bundle) {
