@@ -146,7 +146,7 @@ try {
     assert.equal(created.status,201,JSON.stringify(created.data));
     const {id}=created.data;
     await grant(owner,id,'editor');
-    const forged=await call(owner,stream(id),'POST',{version:0,clientId:crypto.randomUUID(),steps:[{
+    const forged=await call(owner,stream(id),'POST',{schemaVersion:1,version:0,clientId:crypto.randomUUID(),steps:[{
       stepType:'replace',from:1,to:1,slice:{content:[{type:'text',text:'Forged',marks:[{
         type:'reviewChange',attrs:{id:'s0123456789abcdef',actor:other,time:Date.now(),kind:'insertion',source:null}
       }]}]}

@@ -1,5 +1,5 @@
 import {grid} from './table';
-import { authorOf, reviewRenderer, dateOf, sourceChange } from './review';
+import { authorOf, reviewRenderer, dateOf, RESTYLED_FORMATTING, sourceChange } from './review';
 import { docFromJSON } from '../../model/document';
 import { commentMarker, marker, markNotes, readNotes, type OfficeNote } from './notes';
 import JSZip from 'jszip';
@@ -371,6 +371,7 @@ async function readDocx(file:Blob,filename:string) {
       const prop=child(run,'rPr');
       const format=child(prop,'rPrChange');
       if (format) {
+        if (styleText) warnings.add(RESTYLED_FORMATTING);
         const old=child(format,'rPr')!;
         if (children(old).some(n=>!['b','i','u','strike','rFonts','sz','color','shd','vertAlign','lang','szCs','bCs','iCs'].includes(n.localName)))
           return notSupported('unavailable previous run formatting');

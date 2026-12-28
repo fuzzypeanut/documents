@@ -1,5 +1,5 @@
 import {grid} from './table';
-import { authorOf, reviewRenderer, dateOf } from './review';
+import { authorOf, reviewRenderer, dateOf, RESTYLED_FORMATTING } from './review';
 import { docFromJSON } from '../../model/document';
 import { commentMarker, marker, markNotes, readNotes, type OfficeNote } from './notes';
 import JSZip from 'jszip';
@@ -188,6 +188,7 @@ export const odtFormat:DocumentFormat={
         await budget.pause();
         const marksHere=insertion?[...active,changes.get(insertion)!.mark]:active;
         if(item.nodeType===3&&item.textContent){
+          if(restyled&&marksHere.some(mark=>mark.attrs.kind==='formatting'&&mark.attrs.before)) warnings.add(RESTYLED_FORMATTING);
           budget.produce(byteLength(item.textContent)+marksHere.reduce((size,mark)=>size+byteLength(mark.attrs.href??''),0));
           result.push(schema.text(item.textContent,marksHere));
           continue;

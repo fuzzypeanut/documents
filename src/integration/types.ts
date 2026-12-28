@@ -182,7 +182,7 @@ export interface DocumentServices {
     list(id:string): Promise<(({recipient:string; groupId?:never} | {groupId:string; recipient?:never}) & {role:Exclude<Role,'owner'>;displayName?:string;disambiguator?:string})[]>;
     change(id:string, subject:{recipient:string} | {groupId:string}, role:Exclude<Role,'owner'> | null): Promise<void>;
   };
-  localDraft?(id:string,onError:()=>void): import('./native/drafts').LocalDraftJournal;
+  localDraft?(id:string,onError:(failed:boolean)=>void): import('./native/drafts').LocalDraftJournal;
   initialDocument?: string;
   documentLocation?(id: string): void;
   libraryLocation?(): void;

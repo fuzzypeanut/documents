@@ -6,6 +6,9 @@ import type { ChangeKind } from '../../engine/review';
 import { notSupported } from './common';
 import { marker } from './notes';
 
+/** A decision on text formatting holds the look under the new paragraph style, which a later answer would bring back. */
+export const RESTYLED_FORMATTING = 'A paragraph has a tracked style and tracked text formatting. To reject both, reject the text formatting first, or reject everything together.';
+
 export const importedActor = '00000000-0000-0000-0000-000000000000';
 
 export function sourceChange(kind: ChangeKind, author = '', date = '', before: unknown[]|Record<string, unknown>|null=null) {

@@ -414,8 +414,8 @@
     align-items: center;
   }
   .mini {
-    width: 14px;
-    margin-left: -2px;
+    width: 24px;
+    margin-left: -4px;
   }
   .list {
     display: grid;

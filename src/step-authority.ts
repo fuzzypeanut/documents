@@ -1,8 +1,10 @@
 import { Step } from 'prosemirror-transform';
+import { SCHEMA_VERSION } from './model/document';
 import { schema } from './model/schema';
 
 // The Rust authority passes only JSON. This bundle has no host bindings or module loader.
 Object.assign(globalThis, {
+  documentSchemaVersion: SCHEMA_VERSION,
   applyDocumentSteps(document: string, steps: string): string {
     let doc = schema.nodeFromJSON(JSON.parse(document));
     for (const value of JSON.parse(steps)) {

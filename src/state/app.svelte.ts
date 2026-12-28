@@ -2,8 +2,11 @@ import { attributeImportedReview } from '../integration/office/review';
 import { allowReviewDecision, decideChanges, pendingChanges, reviewTransaction, unsupportedSuggestion } from '../engine/review';
 import { downloadOriginal } from '../integration/office/common';
 import { downloadLayout } from '../integration/office/pdf';
+import { untilAvailable } from '../integration/native/availability';
 import type { LocalDraftJournal, RecoveredDraft } from '../integration/native/drafts';
 import { createCollabConnector } from '../engine/collab';
+import { isOutdated } from '../integration/native/collaboration';
+import { IMPORT_TIMEOUT, isTimeout } from '../integration/native/request';
 import { bitmap } from '../model/raster';
 import { DocumentConflict } from '../integration/native/documents';
 import { imageSourceAllowed } from '../model/input';
@@ -38,6 +41,7 @@ import type { DocumentFormat, DocumentServices, Role } from '../integration/type
 export type DialogKind =
   | 'link'
   | 'pageSetup'
+  | 'indents'
   | 'wordCount'
   | 'shortcuts'
   | 'open'
@@ -155,8 +159,20 @@ export class AppState {
   private unwatch: (() => void) | null = null;
   private connector: ReturnType<typeof createCollabConnector> | undefined;
   private collaborationFrozen = $state(false);
+  /** The service runs another version of the document schema. Only a page reload loads the matching editor. */
+  outdated = $state(false);
+  /** The document that could not be loaded. The editor stays read-only until it is. */
+  loadFailed = $state('');
+  /** A document without a live connection is being loaded again. */
+  reopening = $state(false);
+  /** The member chose the saved revision. Drop the local draft once that revision is here. */
+  private discardDraft = false;
+  /** A stopped editor holds edits that were never sent. */
+  unsent = $state(false);
   private titlePending = false;
   private journal: LocalDraftJournal | undefined;
+  /** Resolves when the journal of the document that was open before has written or dropped its draft. */
+  private previousDraft: Promise<void> | undefined;
   private draftWarning = false;
   recoveredDraft: RecoveredDraft | undefined = $state.raw();
   private titleWrite: Promise<boolean> | undefined;
@@ -274,12 +290,22 @@ export class AppState {
 
   /* ---------------------------------------------------------- documents */
 
+  private closed = false;
+  /** Counts the documents that were opened or asked for. An earlier request must not replace a later one. */
+  private opening = 0;
+
+  /** The editor was removed from the page. */
+  close() {
+    this.closed = true;
+    void this.journal?.close();
+  }
+
   async start() {
     const hash = new URLSearchParams(location.hash.slice(1));
     try {
       if (this.services.native) {
-        if (this.services.initialDocument && await this.openDocument(this.services.initialDocument)) return;
-        this.services.libraryLocation?.();
+        if (this.services.initialDocument) await this.reopen(this.services.initialDocument);
+        else this.services.libraryLocation?.();
         return;
       }
       if (hash.has('doc')) {
@@ -311,12 +337,17 @@ export class AppState {
     if (!this.editor) throw new Error('Editor not ready');
     this.unwatch?.();
     this.disconnectCollaboration();
+    if (this.discardDraft && this.docId === stored.id) this.journal?.confirmed();
+    this.discardDraft = false;
     this.docId = stored.id;
     this.titlePending = false;
+    this.previousDraft=this.journal?.close();
     this.journal=undefined;
     this.recoveredDraft=undefined;
     this.draftWarning=false;
     this.collaborationFrozen = false;
+    this.loadFailed = '';
+    this.unsent = false;
     this.title = stored.title;
     this.createdAt = stored.createdAt;
     this.comments = comments;
@@ -348,13 +379,20 @@ export class AppState {
           }
         },
         failed: (error,pending) => {
+          if (isOutdated(error)) {
+            this.outdated=true;
+            const unsent=pending || this.titlePending;
+            this.recoverCollaboration('Documents was updated while this page was open. ' + (unsent
+              ? 'Download a copy to keep your unsent changes, then reload the page.' : 'Reload the page to continue editing.'), unsent);
+            return;
+          }
           const status=error && typeof error==='object' && 'status' in error ? error.status : undefined;
           if (status===401 || status===403 || status===404) {
             if (pending || this.titlePending) this.recoverCollaboration('You no longer have access to this document. Download a copy to keep your unsent changes.');
             else this.services.libraryLocation?.();
           } else if (status===409 || status===400 || status===413) {
             if (pending || this.titlePending) this.recoverCollaboration('These edits could not be reconciled. Download a copy or reopen the saved document.');
-            else { this.disconnectCollaboration(); void this.openDocument(stored.id); }
+            else void this.reopen(stored.id);
           } else {
             this.saveStatus='offline';
           }
@@ -381,26 +419,39 @@ export class AppState {
     this.editor.view.dispatch(this.editor.state.tr.setSelection(sel));
     if (['owner','editor'].includes(this.role)) this.startDraftJournal(stored);
     this.connector?.start(this.editor.view);
+    this.opening++;
+    this.reopening = false;
   }
 
   private startDraftJournal(stored:StoredDocument) {
     if (this.journal || !this.services.localDraft) return;
-    const journal=this.services.localDraft(stored.id,()=>{
-      if (this.draftWarning) return;
-      this.draftWarning=true;
+    const journal=this.services.localDraft(stored.id,failed=>{
+      const known=this.draftWarning;
+      this.draftWarning=failed;
+      if (!failed || known || this.closed) return;
       this.toast('This browser could not retain a recovery draft. Keep this tab open or download a copy.','error');
     });
     this.journal=journal;
-    void journal.recovery().then(async draft=>{
-      if (this.journal!==journal || this.docId!==stored.id || !draft ||
-          !['owner','editor'].includes(this.role)) return;
-      if (draft.title===stored.title && JSON.stringify(draft.content)===JSON.stringify(stored.content)) {
+    void this.nextDraft(journal,stored);
+  }
+
+  /** Offers the newest local draft that was not offered yet, if it differs from the stored document. */
+  private async nextDraft(journal:LocalDraftJournal,stored?:StoredDocument) {
+    try {
+      // A draft that was just discarded must be gone before the search.
+      await this.previousDraft;
+      const draft=await journal.recovery();
+      if (this.journal!==journal || !draft || !['owner','editor'].includes(this.role)) return;
+      if (stored && draft.title===stored.title && JSON.stringify(draft.content)===JSON.stringify(stored.content)) {
         await draft.discard();
+        await this.nextDraft(journal,stored);
       } else {
         this.recoveredDraft=draft;
         this.offerDraftRecovery();
       }
-    }).catch(()=>{ /* Journal writes report storage or access failures if needed. */ });
+    } catch {
+      if (this.journal===journal && !this.closed) this.toast('This browser could not check for unsent edits from an earlier visit. Reopen the document to try again.','error');
+    }
   }
 
   private rememberDraft() {
@@ -445,33 +496,78 @@ export class AppState {
     this.saveTimer=null;
   }
 
-  private recoverCollaboration(message:string) {
+  private recoverCollaboration(message:string, unsent=true) {
     this.connector?.stop();
     this.collaborationFrozen=true;
-    this.saveStatus='error';
+    this.unsent=unsent;
+    this.saveStatus=unsent ? 'error' : 'saved';
     this.externalChange=true;
-    this.toast(message,'error',{
-      label:'Download a copy',
-      run:() => {
-        const format=this.services.formats.find(candidate=>candidate.id==='fpdoc');
-        if (format) void this.exportAs(format);
-      },
-    });
+    this.toast(message,'error',unsent ? {label:'Download a copy',run:()=>this.downloadCopy()} : undefined);
   }
 
-  async openDocument(id: string): Promise<boolean> {
+  downloadCopy() {
+    const format=this.services.formats.find(candidate=>candidate.id==='fpdoc');
+    if (format) void this.exportAs(format);
+  }
+
+  get hasUnsavedEdits() {
+    return ['unsaved','saving','error'].includes(this.saveStatus) || this.unsent || this.titlePending || !!this.connector?.pending();
+  }
+
+  /**
+   * Load a document that has no live connection. Without one, edits could not be saved or would replace the shared document.
+   * Resolves after the first answer. While the service is away the document loads by itself once it is back, and the
+   * member can try again sooner. Unsent text stays until the member asks for the saved revision again.
+   */
+  async reopen(id:string) {
+    const turn=++this.opening;
+    const wanted=()=>!this.closed && turn===this.opening;
+    this.loadFailed='';
+    this.reopening=true;
+    const attempt=async()=>{
+      this.disconnectCollaboration();
+      this.collaborationFrozen=true;
+      this.saveStatus='saved';
+      try {
+        if (!await this.openDocument(id,wanted) && wanted()) this.services.libraryLocation?.();
+      } catch (error) {
+        if (wanted()) {
+          console.error(error);
+          this.collaborationFrozen=true;
+          this.loadFailed=id;
+        }
+        throw error;
+      } finally {
+        if (wanted()) this.reopening=false;
+      }
+    };
+    const first=attempt();
+    let started:Promise<void> | undefined=first;
+    void untilAvailable(()=>{
+      const current=started ?? attempt();
+      started=undefined;
+      return current;
+    },()=>wanted() && !this.unsent).catch(()=>{});
+    await first.catch(()=>{});
+  }
+
+  /** Returns false without a change when the answer is no longer `wanted`. */
+  async openDocument(id: string, wanted: () => boolean = () => true): Promise<boolean> {
     if (!await this.flushSave()) return false;
     const stored = await this.services.documents.load(id);
+    if (!wanted()) return false;
     if (!stored) {
       this.toast('That document could not be found.', 'error');
       return false;
     }
     const comments = (await this.services.comments?.list(id).catch(() => [])) ?? [];
+    if (!wanted()) return false;
     await this.load(stored, comments);
     return true;
   }
 
   async reloadFromStorage() {
+    if (this.outdated) return location.reload();
     if (!this.docId) return;
     if (this.saveStatus === 'error') {
       this.dialog = { kind: 'confirm', data: {
@@ -481,11 +577,8 @@ export class AppState {
         danger: true,
         onConfirm: async () => {
           this.services.documents.discardPending?.(this.docId);
-          this.disconnectCollaboration();
-          this.journal?.confirmed();
-          this.titlePending=false;
-          this.saveStatus = 'saved';
-          if (!await this.openDocument(this.docId)) this.services.libraryLocation?.();
+          this.discardDraft=true;
+          await this.reopen(this.docId);
         },
       } };
       return;
@@ -581,11 +674,14 @@ export class AppState {
     const title=this.title;
     try {
       await this.services.documents.rename?.(this.docId,title);
+      // The connection ended meanwhile and no longer knows of unsent edits. Their draft must stay.
+      if (this.collaborationFrozen || this.connector!==connector) return false;
       if (title===this.title) this.titlePending=false;
       if (!this.titlePending && !connector.pending()) this.journal?.confirmed();
       this.saveStatus=this.titlePending || connector.pending() ? 'saving' : 'saved';
       return !this.titlePending;
     } catch (error) {
+      if (this.collaborationFrozen || this.connector!==connector) return false;
       const status=error && typeof error==='object' && 'status' in error ? error.status : undefined;
       if (typeof status === 'number' && status<500 && status!==429) {
         this.recoverCollaboration('The document name could not be saved. Reopen the saved document or download your draft.');
@@ -600,8 +696,9 @@ export class AppState {
     if (this.connector) {
       if (this.collaborationFrozen) return false;
       if (this.titlePending || this.titleWrite) return this.save();
-      if (this.connector.pending()) await this.connector.sync(true);
-      return !this.connector.pending() && !this.collaborationFrozen;
+      const connector=this.connector;
+      if (connector.pending()) await connector.sync(true);
+      return !connector.pending() && !this.collaborationFrozen;
     }
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
@@ -612,7 +709,7 @@ export class AppState {
   }
 
   async save(): Promise<boolean> {
-    if (!this.editor || !this.docId) return false;
+    if (!this.editor || !this.docId || (this.collaborationFrozen && !this.connector)) return false;
     this.saveTimer = null;
     if (this.connector) {
       if (this.collaborationFrozen) return false;
@@ -696,6 +793,8 @@ export class AppState {
     try {
       await this.journal.authorizeRecovery();
       this.download(await format.export({title:draft.title,doc:docFromJSON(draft.content),comments:[]}),draft.title,format.extension);
+      // The draft stays in the browser, because the download can still be cancelled.
+      void this.nextDraft(this.journal);
     } catch {
       this.toast('The recovery draft could not be downloaded. Check your access and try again.','error');
     }
@@ -780,7 +879,7 @@ export class AppState {
       if (this.reviewChanges.length) this.rightPanel = 'review';
       this.toast(`Imported “${file.name}”.`, 'info', result.warnings?.length ? keepOriginal : undefined);
     } catch (e) {
-      this.toast(`Import failed: ${(e as Error).message}`, 'error', keepOriginal);
+      this.toast(isTimeout(e) ? IMPORT_TIMEOUT : `Import failed: ${(e as Error).message}`, 'error', keepOriginal);
     }
   }
 

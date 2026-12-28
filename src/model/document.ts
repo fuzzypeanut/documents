@@ -8,6 +8,12 @@ import { DEFAULT_HEADER_FOOTER, DEFAULT_PAGE, type HeaderFooterSetup, type PageS
 
 export const FORMAT_VERSION = 1;
 
+/**
+ * The schema version that an editor and the service must share to edit a document together. An editor drops
+ * attributes it does not know, so raise this and SCHEMA_VERSION in backend/collaboration.rs with every schema change.
+ */
+export const SCHEMA_VERSION = 1;
+
 /** ProseMirror JSON of the document node. */
 export type DocContentJSON = { type: 'doc'; attrs?: Record<string, unknown>; content?: unknown[] };
 
