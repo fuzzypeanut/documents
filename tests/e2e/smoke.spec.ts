@@ -43,6 +43,10 @@ test('the keyboard leaves the document text after Escape', async ({ page }) => {
   await page.keyboard.press('Tab');
   await expect(text).toBeFocused();
   expect((await docText(page)).split('\t')).toHaveLength(3);
+  await page.keyboard.press('Escape');
+  await text.locator('p').first().click();
+  await page.keyboard.press('Tab');
+  await expect(text).toBeFocused();
 });
 
 test('the arrow keys move the ruler handles', async ({ page }) => {

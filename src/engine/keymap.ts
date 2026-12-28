@@ -80,6 +80,10 @@ export function leaveWithEscape() {
           if (event.key !== 'Shift') leaving = event.key === 'Escape';
           return false;
         },
+        mousedown() {
+          leaving = false;
+          return false;
+        },
         blur() {
           leaving = false;
           return false;
