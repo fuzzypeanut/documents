@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { notices } from './notices.mjs';
 import pkg from './package.json' with { type: 'json' };
 
 export default defineConfig({
@@ -17,7 +18,7 @@ export default defineConfig({
       delete bundle[css.fileName];
       if (Object.keys(bundle).length !== 1) throw new Error('Unexpected unsigned Documents asset');
     },
-  }],
+  }, notices()],
   build: {
     rollupOptions: { output: { inlineDynamicImports: true } },
     outDir: 'dist-native', target: 'es2022',
