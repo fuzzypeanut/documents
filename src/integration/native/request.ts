@@ -11,8 +11,11 @@ export const isTimeout = (error: unknown) => !!error && typeof error === 'object
 
 const unanswered = new WeakSet<object>();
 
-/** `fetch` reports a lost connection as a TypeError, like a defect in our own code. This tells them apart. */
-export const isUnanswered = (error: unknown) => error instanceof TypeError && unanswered.has(error);
+/**
+ * The Shell's request reports a lost connection as a TypeError, and an answer that is not JSON, such as a page of a proxy,
+ * as a SyntaxError. A defect in our own code or in stored content gives the same types. This tells them apart.
+ */
+export const isUnanswered = (error: unknown) => unanswered.has(error as object);
 
 /** Work that sends edits waits for a pull, and each pull is a small part of the history. */
 export const PULL_LIMIT = 5 * 60_000;
@@ -25,7 +28,7 @@ export function timedRequest(request: Request, writeLimit = WRITE_LIMIT, readLim
     try {
       return await request(path, { ...options, signal: options.signal ? AbortSignal.any([options.signal, limit]) : limit });
     } catch (error) {
-      if (error instanceof TypeError) unanswered.add(error);
+      if (error instanceof TypeError || error instanceof SyntaxError) unanswered.add(error);
       throw error;
     }
   };

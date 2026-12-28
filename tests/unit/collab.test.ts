@@ -7,12 +7,16 @@ import { schema } from '../../src/model/schema';
 it('ends a run after 16 rounds, keeps the edits pending and goes on at the next tick', async () => {
   let accept = false;
   let tick = () => {};
+  // Another member always saves first, so the service refuses the edit and the next answer brings one more character.
+  const other = { stepType: 'replace', from: 1, to: 1, slice: { content: [{ type: 'text', text: 'x' }] } };
   const authority = {
-    stepsSince: vi.fn(async (_id: string, version: number) => accept && version === 0 && pushed
-      ? { steps: pushed.steps, clientIDs: pushed.steps.map(() => 'a'), version: pushed.steps.length } : { steps: [], clientIDs: [], version }),
-    push: vi.fn(async (_id: string, _version: number, steps: unknown[]) => { if (accept) pushed = { steps }; return accept; }),
+    stepsSince: vi.fn(async (_id: string, version: number) => version < others ? { steps: [other], clientIDs: ['b'], version: version + 1 }
+      : pushed ? { steps: pushed.steps, clientIDs: pushed.steps.map(() => 'a'), version: version + pushed.steps.length }
+        : { steps: [], clientIDs: [], version }),
+    push: vi.fn(async (_id: string, _version: number, steps: unknown[]) => { if (accept) pushed = { steps }; else others++; return accept; }),
     subscribe: (_id: string, onSteps: () => void) => { tick = onSteps; return () => {}; },
   };
+  let others = 1;
   let pushed: { steps: unknown[] } | undefined;
   const updated = vi.fn();
   const failed = vi.fn();
@@ -23,7 +27,6 @@ it('ends a run after 16 rounds, keeps the edits pending and goes on at the next 
   };
   view.dispatch(view.state.tr.insertText('Edit', 1));
   connector.start(view as unknown as EditorView);
-  // Another member is always faster, so the service accepts nothing.
   await expect(connector.sync()).resolves.toBe(false);
   expect(authority.stepsSince).toHaveBeenCalledTimes(16);
   expect(authority.push).toHaveBeenCalledTimes(16);

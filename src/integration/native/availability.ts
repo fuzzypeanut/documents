@@ -1,8 +1,8 @@
 import { isTimeout, isUnanswered } from './request';
 
 /**
- * The request may succeed unchanged later: no answer, also not in time, or the service is restarting or busy.
- * An error while reading an answer is final, because the same answer would come again.
+ * The request may succeed unchanged later: no answer from the service, also not in time, or it is restarting or busy.
+ * An error while reading the content of an answer is final, because the same content would come again.
  */
 export function transient(error: unknown) {
   if (isTimeout(error)) return true;

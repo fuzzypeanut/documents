@@ -5,6 +5,9 @@ import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { schema } from '../model/schema';
 import type { CollabAuthority, CollaborationUpdates, PresenceState } from '../integration/types';
 
+/** An edit that is sent this often without a confirmed or a new version ends the connection, after about 36 seconds. */
+const MAX_STALLS = 8;
+
 const presenceKey = new PluginKey<DecorationSet>('document-presence');
 
 const remotePresence = new Plugin({
@@ -61,6 +64,9 @@ export function createCollabConnector(
   let stopped = false;
   let retryAt = 0;
   let misses = 0;
+  let stalls = 0;
+  let stalledAt: number | undefined;
+  let sentFrom: number | undefined;
 
   const pending = () => !!view && !!sendableSteps(view.state);
 
@@ -79,7 +85,22 @@ export function createCollabConnector(
         const sendable = sendableSteps(active.state);
         observer?.updated(pulled,!!sendable);
         if (view !== active || stopped) return false;
-        if (pulled.version !== undefined && getVersion(active.state) < pulled.version) continue;
+        const held = getVersion(active.state);
+        if (held !== stalledAt) stalls=0;
+        // After an edit was sent, the service has a newer version: this edit, or the one that came before it.
+        if (sentFrom === held || (pulled.version !== undefined && !Number.isSafeInteger(pulled.version))) {
+          stalls = sendable ? stalls+1 : 1;
+          stalledAt=held;
+          sentFrom=undefined;
+          if (stalls === MAX_STALLS) {
+            stopped=true;
+            observer?.failed(Object.assign(new Error('The service does not confirm this edit.'),{status:409}),true);
+            return false;
+          }
+          retryAt=Date.now()+Math.min(8000,400*2**stalls);
+          return false;
+        }
+        if (pulled.version !== undefined && held < pulled.version) continue;
         if (pulled.presence) drawPresence(active,pulled.presence,clientID);
         if (sendable) {
           if (pulled.role && !['owner','editor'].includes(pulled.role)) return false;
@@ -92,6 +113,7 @@ export function createCollabConnector(
             batch.push(value);
           }
           await authority.push(docId,sendable.version,batch,sendable.clientID);
+          sentFrom=held;
           continue;
         }
         if (authority.publishSelection && typeof clientID==='string' && ['owner','editor'].includes(pulled.role ?? '')) {
