@@ -161,7 +161,7 @@ Run `FP_PLATFORM_DIR=/path/to/platform bash tests/run-backend.sh` against the is
 
 ### Native document library and review
 
-The native root opens the library. Individual documents use `/document/{id}` inside the Shell application route. Older links with `#doc={id}` forward to the canonical path. The library loads 25 rows per page and supports personal, recent, shared and starred views. The document list and its search, sort and view controls sit outside the editor. Future office applications can use the same interaction with their own resource contracts. Documents has no Files dependency.
+The native root opens the library. Individual documents use `/document/{id}` inside the Shell application route. Older links with `#doc={id}` forward to the canonical path. The library loads 25 rows per page and supports personal, recent, shared and starred views. The document list and its search, sort and view controls sit outside the editor. Future office applications can use the same interaction with their own resource contracts. Documents requires Files, and its documents and grants stay in the Documents database.
 
 Owners select a person or group by name in the resource-scoped sharing picker. The server retains canonical IDs and rechecks eligibility on grant writes. The deployment must configure the Authorization sharing broker and its opt-in organization directory policy. Opening a shared document still requires the recipient's current organization and route authorization. Viewers can read the current version and discussion. Commenters can also participate in discussions. Editors can edit content, rename and use revision history. Owners manage grants and delete their documents. Owners can also grant access to a discoverable, approved group. The installation must admit the group IDs for the exact organization and Documents personal route in the existing Authorization group-check policy. Documents stores grants to those IDs and asks Authorization for current matches. The strongest current grant applies. Documents never stores group memberships.
 
@@ -185,10 +185,12 @@ Run `node tests/collaboration-browser.mjs {group|draft|measure}` in the signed b
 
 ## Files and Mail
 
-Documents provides the optional `org.fuzzypeanut.documents.resources` 1.0.0 capability ([contract](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/contracts/capabilities/office-resources.openapi.json)). When Files and Mail are installed after it in the same organization:
+Documents requires Files 1.0.0-dev.16 or later 1.x. The Registry refuses to install it with `DEPENDENCY_MISSING` until a compatible Files is active, and Files can't be removed while Documents is installed. The signed manifest contributes `open-editor` to the `org.fuzzypeanut.files.office-editors` extension point, so Files offers Documents to members who may use it (platform [PRD 0043](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/prds/Done/0043-office-editors-require-files.md)). Content, versions and grants stay in Documents. Files stores only references.
+
+Documents provides the `org.fuzzypeanut.documents.resources` 1.0.0 capability ([contract](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/contracts/capabilities/office-resources.openapi.json)). In the same organization:
 
 - Files can create a document from a folder, or link an existing one, and open it here.
-- Mail can attach a copy of a document, directly or through its Files link.
+- Mail, when installed, can attach a copy of a document, directly or through its Files link.
 
 Copies are exported only in the native `.fpdoc` format (`application/vnd.fuzzypeanut.document+json`), up to 8 MiB. Standard formats such as DOCX, ODT and PDF are available from the editor's own export, not through the capability. Every request, including each chunk of an export, rechecks the member's current access to the document, and a copy grants the recipient no access to the original. [Interoperability record](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/docs/evidence/native-interoperability-integration/README.md)
 
