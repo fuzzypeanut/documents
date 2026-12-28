@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { untilAvailable } from '../../src/integration/native/availability';
+import { timedRequest } from '../../src/integration/native/request';
 
 const failure = (status: number) => Object.assign(new Error('HTTP ' + status), { status });
 
@@ -8,9 +9,10 @@ describe('opening a file while the service is away', () => {
 
   it('repeats the request until the service answers', async () => {
     vi.useFakeTimers();
-    const attempt = vi.fn<() => Promise<string>>()
+    const attempt = vi.fn<() => Promise<any>>()
       .mockRejectedValueOnce(new TypeError('Failed to fetch')).mockRejectedValueOnce(failure(503)).mockResolvedValue('file');
-    const opened = untilAvailable(attempt, () => true);
+    const request = timedRequest(attempt);
+    const opened = untilAvailable(() => request<string>('/file'), () => true);
     await vi.advanceTimersByTimeAsync(3000);
     await expect(opened).resolves.toBe('file');
     expect(attempt).toHaveBeenCalledTimes(3);
@@ -22,6 +24,12 @@ describe('opening a file while the service is away', () => {
     const opened = untilAvailable(attempt, () => true);
     await vi.advanceTimersByTimeAsync(1000);
     await expect(opened).resolves.toBe('file');
+  });
+
+  it('does not repeat an answer that our own code fails to read', async () => {
+    const unreadable = vi.fn().mockRejectedValue(new TypeError('Cannot read properties of null'));
+    await expect(untilAvailable(unreadable, () => true)).rejects.toThrow('Cannot read');
+    expect(unreadable).toHaveBeenCalledTimes(1);
   });
 
   it('does not repeat a refusal, and stops when the editor is closed', async () => {

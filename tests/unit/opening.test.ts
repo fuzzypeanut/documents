@@ -3,6 +3,8 @@ import { EditorState } from 'prosemirror-state';
 import { AppState } from '../../src/state/app.svelte';
 import { createStoredDocument, docToJSON } from '../../src/model/document';
 import { schema } from '../../src/model/schema';
+import { NativeDocumentRepository } from '../../src/integration/native/documents';
+import { timedRequest } from '../../src/integration/native/request';
 
 const failure = (status: number) => Object.assign(new Error('HTTP ' + status), { status });
 const content = (text: string) => docToJSON(schema.node('doc', null, [schema.node('paragraph', null, text ? [schema.text(text)] : [])]));
@@ -50,6 +52,23 @@ it('leaves a refused document to the member', async () => {
   expect([load.mock.calls.length, app.loadFailed, app.readOnly, library.mock.calls.length]).toEqual([1, 'file', true, 0]);
   await app.reopen(app.loadFailed);
   expect([app.loadFailed, app.readOnly]).toEqual(['', false]);
+});
+
+it('says that a malformed answer did not load, without asking again by itself or writing', async () => {
+  const request = vi.fn(async (): Promise<any> => null);
+  const { app } = editor({ documents: new NativeDocumentRepository(timedRequest(request)) });
+  await app.start();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect([request.mock.calls.length, app.loadFailed, app.reopening, app.readOnly]).toEqual([1, 'file', false, true]);
+});
+
+it('still waits for a service that gives no answer', async () => {
+  const request = vi.fn(async (): Promise<any> => ({ ...stored('file'), role: 'owner', revision: 1 }))
+    .mockRejectedValueOnce(new TypeError('Failed to fetch')).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  const { app, text } = editor({ documents: new NativeDocumentRepository(timedRequest(request)) });
+  await app.start();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect([request.mock.calls.length, app.loadFailed, text()]).toEqual([3, '', 'file']);
 });
 
 it('uses only the newest attempt', async () => {
