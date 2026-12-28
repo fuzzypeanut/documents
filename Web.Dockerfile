@@ -11,6 +11,7 @@ COPY package.json package-lock.json ./
 RUN npm ci && ln -s documents/node_modules ../node_modules
 COPY . .
 RUN npm run check && npm test && npm run build && node node_modules/vite/bin/vite.js build --config vite.native.config.ts
+RUN node tests/jszip-build.mjs dist dist-native
 
 FROM scratch
 COPY --from=build /work/components/documents/dist-native /dist
