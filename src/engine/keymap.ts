@@ -5,7 +5,7 @@ import { keymap } from 'prosemirror-keymap';
 import { baseKeymap, chainCommands, splitBlockAs, newlineInCode, createParagraphNear, liftEmptyBlock, exitCode } from 'prosemirror-commands';
 import { liftListItem, sinkListItem, splitListItem } from 'prosemirror-schema-list';
 import { goToNextCell } from 'prosemirror-tables';
-import type { Command } from 'prosemirror-state';
+import { Plugin, type Command } from 'prosemirror-state';
 import { schema } from '../model/schema';
 import { styleDef } from '../model/styles';
 import { indent, isInList } from './commands';
@@ -67,6 +67,27 @@ const shiftTab: Command = (state, dispatch) => {
   indent(-1)(state, dispatch);
   return true;
 };
+
+/** Tab edits the text, so Escape lets the next Tab leave it (WCAG 2.1.2). The editor's description says so. */
+export function leaveWithEscape() {
+  let leaving = false;
+  return new Plugin({
+    props: {
+      handleDOMEvents: {
+        keydown(_view, event) {
+          // True keeps the editor's own handlers away, so that the browser moves the focus.
+          if (event.key === 'Tab' && leaving) return true;
+          if (event.key !== 'Shift') leaving = event.key === 'Escape';
+          return false;
+        },
+        blur() {
+          leaving = false;
+          return false;
+        },
+      },
+    },
+  });
+}
 
 export function structuralKeymap() {
   return keymap({

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { sample } from './fixtures';
+import { blank, docText, sample } from './fixtures';
 
 test('opens the sample report without errors and keeps the menus keyboard-accessible', async ({ page }) => {
   const errors = await sample(page);
@@ -20,6 +20,29 @@ test('opens the sample report without errors and keeps the menus keyboard-access
   await expect(page.locator('.fp-menu')).toHaveCount(0);
   await page.screenshot({ path: 'test-results/sample-report.png' });
   expect(errors).toEqual([]);
+});
+
+test('the keyboard leaves the document text after Escape', async ({ page }) => {
+  await blank(page);
+  const text = page.locator('.fp-editor');
+  await expect(text).toHaveAccessibleDescription(/Escape and then Tab/);
+  await page.keyboard.type('One');
+  await page.keyboard.press('Tab');
+  await expect(text).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Tab');
+  await expect(text).not.toBeFocused();
+  await text.focus();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Shift+Tab');
+  await expect(text).not.toBeFocused();
+  // Without Escape directly before it, Tab edits the text again.
+  await text.focus();
+  await page.keyboard.press('Escape');
+  await page.keyboard.type('x');
+  await page.keyboard.press('Tab');
+  await expect(text).toBeFocused();
+  expect((await docText(page)).split('\t')).toHaveLength(3);
 });
 
 test('opens the Zoom toolbar menu from the keyboard', async ({ page }) => {
