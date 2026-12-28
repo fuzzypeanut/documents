@@ -1,6 +1,6 @@
 # PRD — Native Documents
 
-Status: **Increment 1 done.** This PRD holds the shared Documents context and Increment 1. Done: [0014-2 sharing and review](0014-2-documents-sharing-and-review.md), [0014-3 collaboration](0014-3-documents-collaboration.md) and [0014-4 Office interoperability, first slices](0014-4-documents-office-interoperability.md). [PRD 0049](0049-documents-office-fidelity.md) completed the remaining Office fidelity requirements. Open: [PRD 0043](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/prds/Todo/0043-office-editors-require-files.md) (Documents requires Files).
+Status: **Increment 1 done.** This PRD holds the shared Documents context and Increment 1. Done: [0014-2 sharing and review](0014-2-documents-sharing-and-review.md), [0014-3 collaboration](0014-3-documents-collaboration.md) and [0014-4 Office interoperability, first slices](0014-4-documents-office-interoperability.md). [PRD 0049](0049-documents-office-fidelity.md) completed the remaining Office fidelity requirements. Done in the platform repository: [PRD 0043](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/prds/Done/0043-office-editors-require-files.md) (Documents requires Files).
 
 Owner approved adoption of the Craft Anything Svelte 5 and ProseMirror editor. Develop on `prd/office-documents` against integrated main `56f547a`. Retain the workspace, schema, commands, typography, layout engine, host interfaces and automated regressions. Use the shared design system for host-facing controls and theme tokens. [Documents specification](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/SPECIFICATION.md#115-documents)
 
@@ -15,7 +15,7 @@ Track advanced pagination, section breaks, multi-page tables, advanced image pos
 
 ## Amendment (2026-12-13): Documents requires Files
 
-The owner decided on 2026-12-12 that Documents, Spreadsheets and Presentations keep their documents in Files and share through it, and that installing an editor installs Files ([decision register](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/docs/decisions.md#product-architecture-directive-answers-owner-directed-2026-12-12)). The statements marked *Superseded* in this PRD no longer apply. The manifest, cycle, installer and data-ownership work this needs for all three editors is [PRD 0043](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/prds/Todo/0043-office-editors-require-files.md).
+The owner decided on 2026-12-12 that Documents, Spreadsheets and Presentations keep their documents in Files and share through it, and that installing an editor installs Files ([decision register](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/docs/decisions.md#product-architecture-directive-answers-owner-directed-2026-12-12)). The statements marked *Superseded* in this PRD no longer apply. The manifest, cycle, installer and data-ownership work this needs for all three editors is [PRD 0043](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/prds/Done/0043-office-editors-require-files.md).
 
 ## Increment 1 review evidence
 
