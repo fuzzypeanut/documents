@@ -7,6 +7,17 @@
   let { app }: { app: AppState } = $props();
   let draft = $state('');
   let editing = $state(false);
+  /** The button stays while its attempt runs, so that the keyboard focus is not lost. */
+  let retrying = $state(false);
+  async function retry() {
+    if (retrying || !app.loadFailed) return;
+    retrying = true;
+    try {
+      await app.reopen(app.loadFailed);
+    } finally {
+      retrying = false;
+    }
+  }
   const value = $derived(editing ? draft : app.title);
   const openComments = $derived(app.comments.filter((c) => !c.resolved).length);
   const statusText = $derived(
@@ -78,8 +89,8 @@
       {#if app.recoveredDraft}
         <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.offerDraftRecovery()}>Recover local draft</button>
       {/if}
-      {#if app.loadFailed}
-        <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.reopen(app.loadFailed)}>The document could not be loaded · Try again</button>
+      {#if app.loadFailed || retrying}
+        <button type="button" class="fp-btn fp-btn-sm" aria-disabled={retrying} onclick={retry}>The document could not be loaded · Try again</button>
       {/if}
       {#if app.unsent}
         <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.downloadCopy()}>Download a copy</button>
