@@ -3,8 +3,11 @@ WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY src src
-COPY vite.authority.config.ts ./
-RUN node node_modules/vite/bin/vite.js build --config vite.authority.config.ts
+COPY vite.authority.config.ts notices.mjs ./
+# The service embeds this bundle, so its image carries the notices the build put at the end of it (notices.mjs).
+RUN node node_modules/vite/bin/vite.js build --config vite.authority.config.ts && \
+    sed -n '/^\/\*! @license$/,$p' dist-authority/authority.js >dist-authority/notices.txt && \
+    grep -q 'prosemirror-model ' dist-authority/notices.txt
 
 FROM rust@sha256:c0a38f5662afdb298898da1d70b909af4bda4e0acff2dc52aea6360a9b9c6956 AS build
 ENV CARGO_BUILD_JOBS=4
@@ -25,6 +28,7 @@ RUN target="$(uname -m)-unknown-linux-musl" && CC=musl-gcc cargo test --target "
 
 FROM scratch
 COPY LICENSE NOTICE /usr/share/licenses/fp-documents/
+COPY --from=authority /src/dist-authority/notices.txt /usr/share/licenses/fp-documents/AUTHORITY-NOTICES.txt
 COPY --from=build /fp-documents /usr/local/bin/fp-documents
 USER 999:999
 ENTRYPOINT ["/usr/local/bin/fp-documents"]
