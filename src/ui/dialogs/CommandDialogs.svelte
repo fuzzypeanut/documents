@@ -13,6 +13,7 @@
     ['Text editing', 'Line break', 'Shift-Enter'],
     ['Text editing', 'Indent list item / next table cell', 'Tab'],
     ['Text editing', 'Outdent list item / previous table cell', 'Shift-Tab'],
+    ['Text editing', 'Leave the text: press this key, then Tab', 'Escape'],
     ['Text editing', 'Select all', 'Mod-a'],
     ['Text editing', 'Paste without formatting', 'Mod-Shift-v'],
     ['Comments', 'Post comment / reply', 'Mod-Enter'],

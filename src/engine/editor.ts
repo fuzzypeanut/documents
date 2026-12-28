@@ -12,7 +12,7 @@ import { columnResizing, tableEditing, fixTables } from 'prosemirror-tables';
 import type { Node as PMNode } from 'prosemirror-model';
 import { schema } from '../model/schema';
 import { autoformat } from './inputRules';
-import { baseKeys, structuralKeymap } from './keymap';
+import { baseKeys, leaveWithEscape, structuralKeymap } from './keymap';
 import { findPlugin } from './find';
 import { commentsPlugin } from './comments';
 import { createPagination, paginationKey, type PaginationState } from './pagination';
@@ -54,6 +54,7 @@ export class EditorController {
       ...(opts.plugins ?? []),
       history({ depth: 500, newGroupDelay: 600 }),
       autoformat(),
+      leaveWithEscape(),
       structuralKeymap(),
       baseKeys(),
       dropCursor({ color: 'var(--fp-accent)', width: 2 }),
@@ -67,7 +68,8 @@ export class EditorController {
     this.view = new EditorView(mount, {
       state: createEditorState(opts.doc, this.plugins),
       editable: () => (opts.editable ? opts.editable() : true),
-      attributes: { spellcheck: String(opts.spellcheck ?? true), class: 'fp-editor', 'aria-label': 'Document text', role: 'textbox', 'aria-multiline': 'true' },
+      attributes: { spellcheck: String(opts.spellcheck ?? true), class: 'fp-editor', 'aria-label': 'Document text', role: 'textbox', 'aria-multiline': 'true',
+        'aria-description': 'Tab indents or moves to the next table cell. To leave the text, press Escape and then Tab.' },
       nodeViews: {
         image: (node, view, getPos) => new ImageView(node, view, getPos, opts.nativeImages),
       },
