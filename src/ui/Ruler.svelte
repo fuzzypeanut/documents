@@ -46,23 +46,48 @@
     return Math.round(px / step) * step;
   };
 
+  const current = (kind: DragKind) => ({ marginLeft: mLeft, marginRight: mRight, indent: indentPx, first: firstPx, right: rightPx })[kind];
+
+  function limit(kind: DragKind, v: number) {
+    if (kind === 'marginLeft' || kind === 'marginRight') return Math.max(0, Math.min(v, g.width - (kind === 'marginLeft' ? mRight : mLeft) - 96));
+    if (kind === 'indent' || kind === 'first') return Math.max(0, Math.min(v, g.width - mLeft - mRight - rightPx - 24));
+    return Math.max(0, Math.min(v, g.width - mLeft - mRight - indentPx - 24));
+  }
+
+  function apply(kind: DragKind, value: number, firstAbs: number, focus = true) {
+    if (!page) return;
+    const pt = round(value / PX_PER_PT, 1);
+    if (kind === 'marginLeft' || kind === 'marginRight') {
+      const next: PageSetup = { ...page, margins: { ...page.margins, [kind === 'marginLeft' ? 'left' : 'right']: pt } };
+      if (!validateMargins(next)) app.run(setPageSetup(next), focus);
+    } else if (kind === 'indent') {
+      app.run(setParagraphAttrs({ indent: pt, firstIndent: round((firstAbs - value) / PX_PER_PT, 1) }), focus);
+    } else if (kind === 'first') {
+      app.run(setParagraphAttrs((a) => ({ firstIndent: round(pt - (a.indent || 0), 1) })), focus);
+    } else app.run(setParagraphAttrs({ rightIndent: pt }), focus);
+  }
+
+  /** The arrow keys move a handle by one ruler step. The handle keeps the focus for the next step. */
+  function key(kind: DragKind, e: KeyboardEvent) {
+    if (app.readOnly || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    e.preventDefault();
+    const dir = (e.key === 'ArrowRight' ? 1 : -1) * (kind === 'marginRight' || kind === 'right' ? -1 : 1);
+    apply(kind, limit(kind, snap(current(kind) + (dir * unitPx) / minor)), firstPx, false);
+  }
+
   function start(kind: DragKind, e: PointerEvent) {
     if (app.readOnly || e.button !== 0) return;
     e.preventDefault();
     const target = e.currentTarget as HTMLElement;
     target.setPointerCapture(e.pointerId);
     const startX = e.clientX;
-    const initial = { marginLeft: mLeft, marginRight: mRight, indent: indentPx, first: firstPx, right: rightPx }[kind];
+    const initial = current(kind);
     drag = { kind, value: initial };
     const firstAbs = firstPx;
     const move = (ev: PointerEvent) => {
       const dx = (ev.clientX - startX) / zoom;
       const dir = kind === 'marginRight' || kind === 'right' ? -1 : 1;
-      let v = snap(initial + dir * dx);
-      if (kind === 'marginLeft' || kind === 'marginRight') v = Math.max(0, Math.min(v, g.width - (kind === 'marginLeft' ? mRight : mLeft) - 96));
-      else if (kind === 'indent' || kind === 'first') v = Math.max(0, Math.min(v, g.width - mLeft - mRight - rightPx - 24));
-      else v = Math.max(0, Math.min(v, g.width - mLeft - mRight - indentPx - 24));
-      drag = { kind, value: v };
+      drag = { kind, value: limit(kind, snap(initial + dir * dx)) };
     };
     const up = () => {
       target.removeEventListener('pointermove', move);
@@ -70,16 +95,7 @@
       target.removeEventListener('pointercancel', up);
       const d = drag;
       drag = null;
-      if (!d || !page) return;
-      const pt = round(d.value / PX_PER_PT, 1);
-      if (d.kind === 'marginLeft' || d.kind === 'marginRight') {
-        const next: PageSetup = { ...page, margins: { ...page.margins, [d.kind === 'marginLeft' ? 'left' : 'right']: pt } };
-        if (!validateMargins(next)) app.run(setPageSetup(next));
-      } else if (d.kind === 'indent') {
-        app.run(setParagraphAttrs({ indent: pt, firstIndent: round((firstAbs - d.value) / PX_PER_PT, 1) }));
-      } else if (d.kind === 'first') {
-        app.run(setParagraphAttrs((a) => ({ firstIndent: round(pt - (a.indent || 0), 1) })));
-      } else app.run(setParagraphAttrs({ rightIndent: pt }));
+      if (d) apply(d.kind, d.value, firstAbs);
     };
     target.addEventListener('pointermove', move);
     target.addEventListener('pointerup', up);
@@ -103,12 +119,12 @@
       {/each}
     </svg>
     <!-- Margin handles -->
-    <button type="button" class="mh" style:left="{mLeft * zoom - 4}px" title="Left margin {fmt(mLeft)}" aria-label="Left margin" onpointerdown={(e) => start('marginLeft', e)}></button>
-    <button type="button" class="mh" style:left="{(g.width - mRight) * zoom - 4}px" title="Right margin {fmt(mRight)}" aria-label="Right margin" onpointerdown={(e) => start('marginRight', e)}></button>
+    <button type="button" class="mh" style:left="{mLeft * zoom - 4}px" title="Left margin {fmt(mLeft)}" aria-label="Left margin" onpointerdown={(e) => start('marginLeft', e)} onkeydown={(e) => key('marginLeft', e)}></button>
+    <button type="button" class="mh" style:left="{(g.width - mRight) * zoom - 4}px" title="Right margin {fmt(mRight)}" aria-label="Right margin" onpointerdown={(e) => start('marginRight', e)} onkeydown={(e) => key('marginRight', e)}></button>
     <!-- Indent markers -->
-    <button type="button" class="mk first" style:left="{(mLeft + firstPx) * zoom}px" title="First line indent {fmt(firstPx)}" aria-label="First line indent" onpointerdown={(e) => start('first', e)}></button>
-    <button type="button" class="mk left" style:left="{(mLeft + indentPx) * zoom}px" title="Left indent {fmt(indentPx)}" aria-label="Left indent" onpointerdown={(e) => start('indent', e)}></button>
-    <button type="button" class="mk left" style:left="{(g.width - mRight - rightPx) * zoom}px" title="Right indent {fmt(rightPx)}" aria-label="Right indent" onpointerdown={(e) => start('right', e)}></button>
+    <button type="button" class="mk first" style:left="{(mLeft + firstPx) * zoom}px" title="First line indent {fmt(firstPx)}" aria-label="First line indent" onpointerdown={(e) => start('first', e)} onkeydown={(e) => key('first', e)}></button>
+    <button type="button" class="mk left" style:left="{(mLeft + indentPx) * zoom}px" title="Left indent {fmt(indentPx)}" aria-label="Left indent" onpointerdown={(e) => start('indent', e)} onkeydown={(e) => key('indent', e)}></button>
+    <button type="button" class="mk left" style:left="{(g.width - mRight - rightPx) * zoom}px" title="Right indent {fmt(rightPx)}" aria-label="Right indent" onpointerdown={(e) => start('right', e)} onkeydown={(e) => key('right', e)}></button>
     {#if drag}
       {@const x = drag.kind === 'marginLeft' ? mLeft : drag.kind === 'marginRight' ? g.width - mRight : drag.kind === 'indent' ? mLeft + indentPx : drag.kind === 'first' ? mLeft + firstPx : g.width - mRight - rightPx}
       <div class="tip" style:left="{x * zoom}px">{fmt(drag.value)}</div>

@@ -45,6 +45,25 @@ test('the keyboard leaves the document text after Escape', async ({ page }) => {
   expect((await docText(page)).split('\t')).toHaveLength(3);
 });
 
+test('the arrow keys move the ruler handles', async ({ page }) => {
+  await blank(page);
+  await page.keyboard.type('One');
+  const handle = (name: string) => page.locator('.fp-ruler').getByRole('button', { name, exact: true });
+  for (const name of ['Left indent', 'Right indent', 'First line indent', 'Left margin', 'Right margin']) {
+    const left = async () => (await handle(name).boundingBox())!.x;
+    const before = await left();
+    await handle(name).focus();
+    const inward = name.startsWith('Right') ? 'ArrowLeft' : 'ArrowRight';
+    await page.keyboard.press(inward);
+    await page.keyboard.press(inward);
+    await expect.poll(async () => Math.sign((await left()) - before)).toBe(name.startsWith('Right') ? -1 : 1);
+    await expect(handle(name)).toBeFocused();
+  }
+  await page.locator('.fp-editor').focus();
+  await page.keyboard.type('Two');
+  expect(await docText(page)).toContain('Two');
+});
+
 test('opens the Zoom toolbar menu from the keyboard', async ({ page }) => {
   await page.goto('/#new');
   await page.locator('.fp-editor').waitFor();
