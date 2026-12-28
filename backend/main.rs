@@ -46,7 +46,7 @@ struct App {
     principal: String,
     organization: Option<String>,
     readiness: Ed25519KeyPair,
-    draft_key: Option<ring::hmac::Key>,
+    draft_key: ring::hmac::Key,
 }
 
 #[derive(Deserialize)]
@@ -132,7 +132,7 @@ async fn draft_key_for_document(
         Some(_) => return Err(DENIED),
         None => return Err(MISSING),
     }
-    let master=app.draft_key.as_ref().ok_or(UNAVAILABLE)?;
+    let master=&app.draft_key;
     let scope=serde_json::to_vec(&("documents-draft-v1", &who.organization_id, who.sub, id)).map_err(|_| INVALID)?;
     let derived=ring::hmac::sign(master,&scope);
     Ok(Json(json!({"key":URL_SAFE_NO_PAD.encode(derived.as_ref())})))
@@ -160,6 +160,16 @@ async fn readiness(State(app): State<Arc<App>>, Json(challenge): Json<Challenge>
     let message = format!("{header}.{claims}");
     let signature = URL_SAFE_NO_PAD.encode(app.readiness.sign(message.as_bytes()));
     Ok(Json(json!({"proof":format!("{message}.{signature}")})))
+}
+
+/// The master key of local recovery drafts: the provisioned one, otherwise the one this installation's database holds.
+async fn draft_key(db: &PgPool, provisioned: Option<String>) -> Result<ring::hmac::Key> {
+    let secret: Vec<u8> = match provisioned {
+        Some(encoded) => URL_SAFE_NO_PAD.decode(encoded)?,
+        None => sqlx::query_scalar("SELECT secret FROM draft_key").fetch_one(db).await?,
+    };
+    ensure!(secret.len() == 32, "invalid draft protection key");
+    Ok(ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &secret))
 }
 
 #[tokio::main]
@@ -194,11 +204,7 @@ async fn main() -> Result<()> {
     let certs = CertificateDer::pem_file_iter(bundle.join("tls.crt"))?.collect::<Result<Vec<_>, _>>()?;
     let key = PrivateKeyDer::from_pem_file(bundle.join("tls.key"))?;
     let tls = ServerConfig::builder().with_client_cert_verifier(client).with_single_cert(certs, key)?;
-    let draft_key = config.draft_key.map(|encoded| -> Result<_> {
-        let key=URL_SAFE_NO_PAD.decode(encoded)?;
-        ensure!(key.len()==32,"invalid draft protection key");
-        Ok(ring::hmac::Key::new(ring::hmac::HMAC_SHA256,&key))
-    }).transpose()?;
+    let draft_key = draft_key(&db, config.draft_key).await?;
     tokio::spawn(fp_office_provider::expire_transfers(db.clone()));
     let app = Router::new()
         .merge(fp_office_provider::router::<App>())

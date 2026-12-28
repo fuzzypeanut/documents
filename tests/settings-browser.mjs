@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 import {chromium} from 'playwright-core';
 
 // Exercise the real native bundle in independent contexts, with settings transport simulated.
@@ -126,6 +127,237 @@ async function pageDefault() {
   console.log('PASS the editor opens without the settings service, says so and follows the workspace theme');
   console.log('PASS personal page default, organization lock and server-applied page on a new document');
 }
+// The Shell unmounts the editor before it reloads the page. The newest edit must be in the draft when that is done,
+// however slow the browser is.
+const slowDrafts = page => page.evaluate(() => {
+  const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+  crypto.subtle.encrypt = async (...args) => {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return encrypt(...args);
+  };
+});
+const closeEditor = page => page.evaluate(async () => {
+  await window.instance.unmount();
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open('fp.documents.encrypted-drafts', 1);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const all = db.transaction('drafts').objectStore('drafts').getAll();
+  await new Promise(resolve => { all.onsuccess = resolve; });
+  db.close();
+  return all.result.length;
+});
+// The page is reloaded while the whole service is away. The document and the unsent edits come back with the service.
+async function outage() {
+  const page = await open();
+  const start = () => page.evaluate(async () => {
+    const {mount} = await import('/main.js');
+    const id = '00000000-0000-4000-8000-000000000001';
+    window.failed = [];
+    window.instance = await mount(document.querySelector('main'), {
+      organization:'example', location:'/document/' + id, user:{actorId:'one'}, navigate:()=>true,
+      async request(path) {
+        if (sessionStorage.getItem('down')) {
+          window.failed.push(path);
+          throw Object.assign(new Error('unavailable'), {status:503});
+        }
+        if (path === '/settings/effective') return {values:{}};
+        if (path === '/settings/personal') return {revision:0, values:{}};
+        if (path.startsWith('/documents?')) return {id, revision:1, title:'Existing', role:'owner', collaborationVersion:0,
+          content:{type:'doc', content:[{type:'paragraph', content:[{type:'text', text:'Saved text'}]}]},
+          createdAt:'2026-01-01T00:00:00Z', updatedAt:'2026-01-01T00:00:00Z'};
+        if (path.startsWith('/draft-key/')) return {key:'A'.repeat(43)};
+        if (path.startsWith('/collaboration/')) return {version:0, steps:[], clientIds:[], role:'owner', revision:1, title:'Existing', presence:[]};
+        return {items:[], entries:[]};
+      },
+    });
+  });
+  await start();
+  const editor = page.locator('.fp-editor');
+  await editor.getByText('Saved text').waitFor();
+  await page.waitForFunction(async () => (await indexedDB.databases()).some(db => db.name === 'fp.documents.encrypted-drafts'));
+  await page.evaluate(() => sessionStorage.setItem('down', '1'));
+  await editor.locator('p').first().click();
+  await slowDrafts(page);
+  await page.keyboard.insertText('Unsent ');
+  assert.equal(await closeEditor(page), 1, 'the editor closed before its draft was written');
+  await page.reload();
+  await start();
+  await page.getByText(/Settings could not be loaded/).waitFor();
+  await page.waitForFunction(() => window.failed.filter(path => path.startsWith('/documents?')).length >= 2);
+  assert.equal(await editor.getByText('Saved text').count(), 0);
+  // It keeps trying by itself. Until it succeeds the page says so, offers to try at once and takes no edits.
+  await page.getByRole('button', {name:'The document could not be loaded · Try again'}).waitFor();
+  await locked(page);
+  await page.evaluate(() => sessionStorage.removeItem('down'));
+  await editor.getByText('Saved text').waitFor();
+  await page.getByRole('dialog', {name:'Recover unsent edits?'}).waitFor();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', {name:'Download draft'}).click()]);
+  assert.match(await readFile(await download.path(), 'utf8'), /Unsent/);
+  console.log('PASS a reload during an outage opens the document and offers the draft when the service is back');
+}
+// A native editor on one shared document. The page sets window.service to choose how the service answers.
+async function sharedEditor(service = {}) {
+  const page = await open();
+  await page.evaluate(async service => {
+    const {mount} = await import('/main.js');
+    const id = crypto.randomUUID();
+    window.service = {schemaVersion:1, ...service}; window.writes = [];
+    const fail = (status, code) => { throw Object.assign(new Error(code), {status, code}); };
+    await mount(document.querySelector('main'), {
+      organization:'example', location:'/document/' + id, user:{actorId:'one'}, navigate:()=>true,
+      async request(path, options) {
+        const {load, pull, push, schemaVersion} = window.service;
+        const method = options?.method ?? 'GET';
+        if (path.startsWith('/documents')) {
+          if (method !== 'GET') window.writes.push(method + ' ' + path);
+          while (window.service.load === 'wait') await new Promise(done => setTimeout(done, 50));
+          if (load > 0) fail(load, 'UNAVAILABLE');
+          return {id, revision:1, title:'Shared', role:'owner', collaborationVersion:0,
+            content:{type:'doc', content:[{type:'paragraph', content:[{type:'text', text:'Saved text'}]}]}, createdAt:'2026-01-01T00:00:00Z', updatedAt:'2026-01-01T00:00:00Z'};
+        }
+        if (path.startsWith('/collaboration/')) {
+          if (method === 'POST') { window.writes.push(JSON.parse(options.body)); fail(...push ?? [409, 'EDITOR_OUTDATED']); }
+          if (pull) fail(...pull);
+          return {steps:[], clientIDs:[], version:0, revision:1, title:'Shared', role:'owner', presence:[], schemaVersion};
+        }
+        if (path.startsWith('/draft-key/')) return {key:'A'.repeat(43)};
+        return {items:[], entries:[], values:{}};
+      },
+    });
+  }, service);
+  await page.locator('.fp-loading').waitFor({state:'detached'});
+  return {page, editor:page.locator('.fp-editor'), reload:page.getByRole('button', {name:'Documents was updated · Reload page'})};
+}
+const serve = (page, change) => page.evaluate(value => { Object.assign(window.service, value); }, change);
+const locked = page => page.locator('.fp-editor[contenteditable=false]').waitFor();
+async function leaving(page, leave) {
+  const question = page.waitForEvent('dialog').then(async dialog => { await dialog.accept(); return dialog.type(); });
+  await Promise.all([page.waitForEvent('load'), leave()]);
+  assert.equal(await question, 'beforeunload');
+}
+// The service moves to another document schema while a tab is open. The tab must stop, say so and reload.
+async function outdated() {
+  // A reader learns it from the next update, without losing anything.
+  const idle = await sharedEditor();
+  await serve(idle.page, {schemaVersion:2});
+  await idle.reload.waitFor();
+  await locked(idle.page);
+  assert.equal(await idle.page.getByRole('button', {name:'Download a copy'}).count(), 0);
+  await Promise.all([idle.page.waitForEvent('load'), idle.reload.click()]);
+  // A writer whose steps are refused keeps the text and is asked before leaving.
+  const busy = await sharedEditor();
+  await busy.editor.click();
+  await busy.page.keyboard.insertText('Unsent');
+  await busy.reload.waitFor();
+  assert.equal(await busy.page.evaluate(() => window.writes[0].schemaVersion), 1);
+  const message = busy.page.getByText(/Download a copy to keep your unsent changes, then reload/);
+  await message.waitFor();
+  await message.waitFor({state:'detached'});
+  // The offer outlasts the message.
+  const [copy] = await Promise.all([busy.page.waitForEvent('download'), busy.page.getByRole('button', {name:'Download a copy'}).click()]);
+  assert.match(await readFile(await copy.path(), 'utf8'), /Unsent/);
+  await leaving(busy.page, () => busy.reload.click());
+  console.log('PASS an editor from another release stops, keeps unsent text and offers a page reload');
+}
+async function unavailable() {
+  const retry = page => page.getByRole('button', {name:'The document could not be loaded · Try again'});
+  const first = await sharedEditor({load:503});
+  await retry(first.page).waitFor();
+  await locked(first.page);
+  assert.equal(await first.page.getByText('Not loaded', {exact:true}).isVisible(), true);
+  // The page also repeats the request by itself, so hold the answer until the click.
+  await serve(first.page, {load:'wait'});
+  await retry(first.page).click();
+  await first.page.getByText('Loading…', {exact:true}).waitFor();
+  await serve(first.page, {load:0});
+  await first.page.locator('.fp-editor[contenteditable=true]', {hasText:'Saved text'}).waitFor();
+  // A reset stream whose document cannot be reopened must not fall back to replacing the shared document.
+  await serve(first.page, {pull:[409, 'COLLABORATION_RESET'], load:503});
+  await retry(first.page).waitFor();
+  await locked(first.page);
+  await first.editor.click();
+  await first.page.keyboard.insertText('Lost');
+  await first.page.waitForTimeout(1500);
+  assert.equal(await first.editor.innerText(), 'Saved text');
+  assert.deepEqual(await first.page.evaluate(() => window.writes), []);
+  await serve(first.page, {pull:null, load:'wait'});
+  await retry(first.page).click();
+  await serve(first.page, {load:0});
+  await first.page.locator('.fp-editor[contenteditable=true]').waitFor();
+  // An edit that the service does not answer stays pending.
+  await serve(first.page, {push:[503, 'UNAVAILABLE']});
+  await first.editor.click();
+  await first.page.keyboard.insertText('Pending');
+  await first.page.getByText('Offline', {exact:true}).waitFor();
+  await leaving(first.page, () => first.page.reload());
+  console.log('PASS a document that cannot be loaded stays read-only, and leaving with pending edits asks first');
+}
+async function discarded() {
+  const {page, editor} = await sharedEditor({push:[400, 'INVALID_REQUEST']});
+  const drafts = () => page.evaluate(() => new Promise(done => {
+    const opened = indexedDB.open('fp.documents.encrypted-drafts', 1);
+    opened.onsuccess = () => { opened.result.transaction('drafts').objectStore('drafts').count().onsuccess = event => { opened.result.close(); done(event.target.result); }; };
+  }));
+  const stored = async count => { for (let attempt = 0; await drafts() !== count; attempt++) { assert.ok(attempt < 50, `expected ${count} drafts`); await page.waitForTimeout(100); } };
+  const retry = page.getByRole('button', {name:'The document could not be loaded · Try again'});
+  const copy = page.locator('header').getByRole('button', {name:'Download a copy'});
+  await editor.click();
+  await page.keyboard.insertText('Unsent');
+  await copy.waitFor();
+  await stored(1);
+  await serve(page, {load:503});
+  await page.getByRole('button', {name:/Changed in another tab/}).click();
+  await page.getByRole('button', {name:'Open saved revision'}).click();
+  // The saved revision did not arrive, so the text and its draft are still the only copy.
+  await retry.waitFor();
+  assert.equal(await copy.isVisible(), true);
+  await page.waitForTimeout(500);
+  assert.equal(await drafts(), 1);
+  await serve(page, {load:'wait'});
+  await retry.click();
+  await page.getByText('Loading…', {exact:true}).waitFor();
+  assert.equal(await copy.isVisible(), true);
+  assert.equal(await page.getByText('Saved', {exact:true}).count(), 0);
+  assert.equal(await page.getByRole('button', {name:/Changed in another tab/}).count(), 0);
+  await serve(page, {load:0});
+  await page.locator('.fp-editor[contenteditable=true]').waitFor();
+  assert.equal(await editor.innerText(), 'Saved text');
+  await stored(0);
+  assert.equal(await copy.count(), 0);
+  assert.equal(await page.getByRole('button', {name:'Recover local draft'}).count(), 0);
+  console.log('PASS a draft is discarded only once the saved revision has opened, and a retry shows that it is loading');
+}
+async function duplicate() {
+  const page = await open();
+  await page.evaluate(async () => {
+    const {mount} = await import('/main.js');
+    window.keys = [];
+    await mount(document.querySelector('main'), {
+      organization:'example', location:'/', user:{actorId:'one'}, navigate:path => { window.opened = path; return true; },
+      async request(path, options) {
+        if (path.includes('operation=duplicate')) {
+          window.keys.push(new Headers(options.headers).get('Idempotency-Key'));
+          if (window.keys.length === 1) throw new DOMException('No answer', 'TimeoutError');
+          return {id:'copy', revision:1};
+        }
+        if (path.startsWith('/library')) return {nextCursor:null, items:[{id:'10000000-0000-4000-8000-000000000001', title:'Report', revision:3,
+          role:'owner', starred:false, createdAt:'2026-01-01T00:00:00Z', updatedAt:'2026-01-01T00:00:00Z'}]};
+        return {items:[], values:{}, revision:0};
+      },
+    });
+  });
+  for (const attempt of [1, 2]) {
+    await page.locator('[id$="-trigger"]').click();
+    await page.getByRole('menuitem', {name:/copy|duplicate/i}).click();
+    await page.waitForFunction(count => window.keys.length === count, attempt);
+  }
+  await page.waitForFunction(() => window.opened);
+  const [one, two] = await page.evaluate(() => window.keys);
+  assert.ok(one && one === two);
+  console.log('PASS duplicating again after no answer repeats the same request');
+}
 const read = page => page.locator("button[aria-label=\"Grid view\"]").getAttribute("aria-pressed", {timeout:5000});
 try {
   const first = await open();
@@ -147,5 +379,10 @@ try {
   await mount(second, true, 'two');
   assert.notEqual(await read(second), "true");
   await pageDefault();
+  await outage();
+  await outdated();
+  await unavailable();
+  await discarded();
+  await duplicate();
   console.log('PASS migration once, cross-browser preferences, offline warning and cache isolation');
 } finally { await browser.close(); }

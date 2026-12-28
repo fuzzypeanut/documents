@@ -809,7 +809,7 @@
             "description": "Operation succeeded"
           },
           "409": {
-            "description": "Collaboration history requires recovery"
+            "description": "Collaboration history requires recovery, or the editor must reload"
           },
           "default": {
             "description": "Versioned platform error"
@@ -830,6 +830,10 @@
                     "type": "string",
                     "format": "uuid"
                   },
+                  "schemaVersion": {
+                    "type": "integer",
+                    "description": "Document schema version of the editor. Another or missing version is refused with EDITOR_OUTDATED."
+                  },
                   "steps": {
                     "type": "array",
                     "minItems": 1,
@@ -842,6 +846,7 @@
                 "required": [
                   "version",
                   "clientId",
+                  "schemaVersion",
                   "steps"
                 ],
                 "additionalProperties": false

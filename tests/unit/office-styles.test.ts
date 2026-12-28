@@ -142,4 +142,22 @@ describe('a tracked paragraph style change', () => {
     expect((await docx(paragraph('Normal', run('Text'), ''))).warnings).not.toContain('look the same');
     expect((await docx(paragraph('Heading1', run('Text', '<w:sz w:val="32"/>'), ''))).warnings).toContain('Some text sets formatting');
   });
+
+  it('names the safe order when its paragraph also has tracked text formatting', async () => {
+    const [bold, , rejected] = contents['other tracked formatting'];
+    const source = await docx(paragraph('Heading1', bold, '') + paragraph('', run('After')));
+    const warning = 'reject the text formatting first';
+    expect(source.warnings).toContain(warning);
+    expect((await docx(paragraph('Heading1', bold) + paragraph('Heading1', contents['an inserted word'][0], ''))).warnings).not.toContain(warning);
+    for (const format of [docxFormat, odtFormat]) {
+      const copy = await reopen(format, source);
+      expect(copy.warnings).toContain(warning);
+      let state = EditorState.create({ doc: copy.doc });
+      for (const text of [true, false]) {
+        const { change } = pendingChanges(state.doc).find(item => Array.isArray(item.change.before) === text)!;
+        state = state.apply(decideChanges(state, false, change.id)!);
+      }
+      expect(plain(state.doc)).toEqual(plain((await docx(paragraph('', rejected!) + paragraph('', run('After')))).doc));
+    }
+  });
 });
