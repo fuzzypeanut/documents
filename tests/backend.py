@@ -336,10 +336,13 @@ def settings():
     chosen = blank()
     assert request(id=chosen)["content"]["attrs"]["page"]["size"] == "a4"
     server = change({page:dict(value="legal portrait 48 48 48 48 #ffffff",locked=True)})
+    started = time.monotonic()
     request("PUT", path="settings/server", fields=server, admin=True)
+    assert from_files() == from_files("org-second") == "legal"
+    assert time.monotonic() - started <= 5
+    print("PASS a server setting applies to new documents in both organizations within five seconds")
     request("PUT", path=personal, fields=change({page:None},1), expected=403)
     request("PUT", path="settings/organization", fields=change({page:None},1), admin=True, expected=403)
-    assert from_files() == from_files("org-second") == "legal"
     assert request(id=blank())["content"]["attrs"]["page"]["size"] == "legal"
     assert request(id=chosen)["content"]["attrs"]["page"]["size"] == "a4"
     imported = request("POST",fields=payload,expected=201)
