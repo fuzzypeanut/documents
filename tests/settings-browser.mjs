@@ -208,12 +208,12 @@ async function sharedEditor(service = {}) {
     await mount(document.querySelector('main'), {
       organization:'example', location:'/document/' + id, user:{actorId:'one'}, navigate:()=>true,
       async request(path, options) {
-        const {load, pull, push, schemaVersion} = window.service;
+        const {pull, push, schemaVersion} = window.service;
         const method = options?.method ?? 'GET';
         if (path.startsWith('/documents')) {
           if (method !== 'GET') window.writes.push(method + ' ' + path);
           while (window.service.load === 'wait') await new Promise(done => setTimeout(done, 50));
-          if (load > 0) fail(load, 'UNAVAILABLE');
+          if (window.service.load > 0) fail(window.service.load, 'UNAVAILABLE');
           return {id, revision:1, title:'Shared', role:'owner', collaborationVersion:0,
             content:{type:'doc', content:[{type:'paragraph', content:[{type:'text', text:'Saved text'}]}]}, createdAt:'2026-01-01T00:00:00Z', updatedAt:'2026-01-01T00:00:00Z'};
         }
@@ -271,6 +271,16 @@ async function unavailable() {
   await serve(first.page, {load:'wait'});
   await retry(first.page).click();
   await first.page.getByText('Loading…', {exact:true}).waitFor();
+  // The button stays and keeps the focus, also when the attempt fails.
+  const focused = () => retry(first.page).evaluate(button => button.getRootNode().activeElement === button);
+  assert.equal(await retry(first.page).getAttribute('aria-disabled'), 'true');
+  assert.equal(await focused(), true);
+  await serve(first.page, {load:503});
+  await first.page.getByText('Not loaded', {exact:true}).waitFor();
+  assert.equal(await retry(first.page).getAttribute('aria-disabled'), 'false');
+  assert.equal(await focused(), true);
+  await serve(first.page, {load:'wait'});
+  await retry(first.page).click();
   await serve(first.page, {load:0});
   await first.page.locator('.fp-editor[contenteditable=true]', {hasText:'Saved text'}).waitFor();
   // A reset stream whose document cannot be reopened must not fall back to replacing the shared document.
