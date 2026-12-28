@@ -90,3 +90,14 @@ it('stops trying when the editor has closed', async () => {
   await new Promise(resolve => setTimeout(resolve, 1200));
   expect(unavailable).toBe(left);
 });
+
+it('has removed a discarded draft when closing is done', async () => {
+  const writer = journal();
+  writer.remember(draft('discarded'));
+  await draftsWritten();
+  expect(rows.size).toBe(1);
+  writer.confirmed();
+  await writer.close();
+  expect(rows.size).toBe(0);
+  expect(await journal().recovery()).toBeUndefined();
+});

@@ -77,14 +77,15 @@
       <button type="button" class="fp-btn fp-btn-sm" disabled={!app.reviewChanges.length} onclick={() => app.navigateChange(1)}>Next change</button>
       {#if app.canReview}
         <button type="button" class="fp-btn fp-btn-sm" disabled={!app.reviewChanges.length} onclick={() => app.confirmAllChanges(true)}>Accept all</button>
-        <button type="button" class="fp-btn fp-btn-sm" disabled={!app.reviewChanges.length} onclick={() => app.confirmAllChanges(false)}>Reject all</button>
+        <button type="button" class="fp-btn fp-btn-sm" disabled={!app.reviewChanges.length||app.reviewChanges.some(item=>item.change.kind==='formatting'&&!item.change.before)} onclick={() => app.confirmAllChanges(false)}>Reject all</button>
       {/if}
     </div>
     <div class="list">
       {#each app.reviewChanges as { change, ranges } (change.id)}
         <div class="rev review-item">
           <button type="button" class="rev-main" onclick={() => app.selectChange(change.id)}>
-            <strong>{change.kind === 'insertion' ? 'Insertion' : 'Deletion'}</strong>
+            <strong>{{ text: '', row: 'Table row ', break: 'Paragraph break ', paragraph: 'Paragraph ', cell: 'Cell ', page: 'Page setup ' }[ranges[0].scope]}{change.kind === 'formatting' ? ranges[0].scope === 'text' ? 'Formatting' : 'formatting' : change.kind === 'insertion' ? 'Insertion' : 'Deletion'}</strong>
+            {#if change.kind==='formatting' && !change.before}<span>Original formatting unavailable. Only acceptance is possible.</span>{/if}
             <span title={change.actor}>{change.actor === app.services.user.id ? 'You' : 'Collaborator'} {change.time ? ' · ' + dateTime(change.time) : ''}</span>
             {#if change.source}<span>Source author: {change.source}</span>{/if}
             <span>{ranges.map(range => app.ed?.doc.textBetween(range.from,range.to)).join(' ').slice(0,140)}</span>
@@ -92,7 +93,7 @@
           {#if app.canReview}
             <div class="review-actions" role="group" aria-label={'Resolve ' + change.kind}>
               <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.resolveChange(true,change.id)}>Accept</button>
-              <button type="button" class="fp-btn fp-btn-sm" onclick={() => app.resolveChange(false,change.id)}>Reject</button>
+              <button type="button" class="fp-btn fp-btn-sm" disabled={change.kind==='formatting' && !change.before} onclick={() => app.resolveChange(false,change.id)}>Reject</button>
             </div>
           {/if}
         </div>

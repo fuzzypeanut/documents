@@ -1,5 +1,8 @@
-/** The request may succeed unchanged later: no answer, or the service is restarting or busy. */
+import { isTimeout } from './request';
+
+/** The request may succeed unchanged later: no answer, also not in time, or the service is restarting or busy. */
 export function transient(error: unknown) {
+  if (isTimeout(error)) return true;
   const status = (error as { status?: number })?.status;
   return status === undefined ? error instanceof TypeError : status === 0 || status === 429 || status >= 500;
 }

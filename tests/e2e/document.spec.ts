@@ -118,6 +118,39 @@ test('pagination: content flows onto new pages, page breaks force a page, margin
   await expect(page.locator('.fp-editor-host')).toHaveCSS('width', '864px');
 });
 
+test('pagination: page boundaries leave at least two lines of a paragraph on each side', async ({ page }) => {
+  await blank(page);
+  await page.evaluate(() => {
+    const view = (window as any).fpDocs.editor.view;
+    const { schema } = view.state;
+    const words = 'Quarterly figures were reviewed with the regional teams before publication. ';
+    const paragraphs = Array.from({ length: 60 }, (_, i) => schema.node('paragraph', null, schema.text(words.repeat(2 + (i % 5)))));
+    view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, paragraphs));
+  });
+  await expect.poll(() => pageCount(page)).toBeGreaterThanOrEqual(4);
+  const splits = await page.evaluate(() => {
+    const pages = [...document.querySelectorAll('.fp-page')].map((p) => p.getBoundingClientRect());
+    const found: number[][] = [];
+    for (const paragraph of document.querySelectorAll('.fp-editor p')) {
+      const lines = new Map<number, Set<number>>();
+      const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+      for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(t);
+        for (const rect of range.getClientRects()) {
+          const index = pages.findIndex((p) => rect.top >= p.top && rect.bottom <= p.bottom);
+          if (!lines.has(index)) lines.set(index, new Set());
+          lines.get(index)!.add(Math.round(rect.top));
+        }
+      }
+      if (lines.size > 1) found.push([...lines.values()].map((set) => set.size));
+    }
+    return found;
+  });
+  expect(splits.length).toBeGreaterThan(0);
+  expect(Math.min(...splits.flat())).toBeGreaterThanOrEqual(2);
+});
+
 test('headers, footers and page numbers', async ({ page }) => {
   await blank(page);
   await page.evaluate(() => {

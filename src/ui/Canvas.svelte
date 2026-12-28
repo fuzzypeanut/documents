@@ -31,7 +31,17 @@
   const g = $derived(page ? pageGeometry(page) : pageGeometry({ size: 'letter', orientation: 'portrait', margins: { top: 72, right: 72, bottom: 72, left: 72 }, color: '#fff' }));
   const gap = $derived(app.printing ? 0 : GAP);
   const pageCount = $derived(app.layout.pageCount);
-  const stackHeight = $derived(pageCount * g.height + (pageCount - 1) * gap);
+  const sheets = $derived.by(() => {
+    let top = 0;
+    return Array.from({length:pageCount}, (_,index)=>{
+      const paper = app.layout.geometry?.[index] ?? g;
+      const sheet = {paper,top};
+      top += paper.height + gap;
+      return sheet;
+    });
+  });
+  const stackHeight = $derived(sheets.at(-1)!.top + sheets.at(-1)!.paper.height);
+  const stackWidth = $derived(sheets.reduce((max,sheet)=>Math.max(max,sheet.paper.width),g.width));
 
   const openThreads = $derived(app.comments.filter((c) => !c.resolved));
   const showComments = $derived(!app.printPreview && (openThreads.length > 0 || !!app.draftComment) && scrollerWidth > 860);
@@ -41,9 +51,9 @@
   });
 
   const zoom = $derived.by(() => {
-    if (app.zoom === 'fit') return Math.max(0.25, Math.min(3, (scrollerWidth - 48 - (showComments ? commentsW : 0)) / g.width));
+    if (app.zoom === 'fit') return Math.max(0.25, Math.min(3, (scrollerWidth - 48 - (showComments ? commentsW : 0)) / stackWidth));
     // On narrow screens a fixed zoom that doesn't fit falls back to fitting the width.
-    const fitW = (scrollerWidth - 32) / g.width;
+    const fitW = (scrollerWidth - 32) / stackWidth;
     return scrollerWidth < 1000 && app.zoom > fitW ? Math.max(0.25, fitW) : (app.zoom as number);
   });
   $effect(() => {
@@ -106,7 +116,8 @@
     void scrollTick;
     if (!scroller) return 1;
     const mid = scroller.scrollTop + scroller.clientHeight / 3;
-    return Math.min(pageCount, Math.max(1, Math.floor(mid / ((g.height + gap) * zoom)) + 1));
+    const next = sheets.findIndex(sheet=>sheet.top * zoom > mid);
+    return next < 0 ? pageCount : Math.max(1,next);
   });
 
   /** Clicking blank page area places the cursor at the nearest text, like a word processor. */
@@ -255,25 +266,24 @@
     <Ruler {app} geometry={g} {zoom} offset={rulerOffset} />
   {/if}
   <div class="fp-canvas fp-scroll" class:is-preview={app.printPreview} bind:this={scroller} onscroll={onScroll}>
-    <div class="fp-canvas-inner" style:width="{g.width * zoom + (showComments ? commentsW : 0)}px">
-      <div class="fp-stack-wrap" bind:this={stackWrap} style:width="{g.width * zoom}px" style:height="{stackHeight * zoom}px">
+    <div class="fp-canvas-inner" style:width="{stackWidth * zoom + (showComments ? commentsW : 0)}px">
+      <div class="fp-stack-wrap" bind:this={stackWrap} style:width="{stackWidth * zoom}px" style:height="{stackHeight * zoom}px">
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           class="fp-stack"
           class:fp-readonly={app.readOnly}
-          style:width="{g.width}px"
+          style:width="{stackWidth}px"
           style:height="{stackHeight}px"
           style:transform="scale({zoom})"
           style:--fp-page-color={page?.color ?? '#fff'}
           onmousedown={onStackDown}
         >
-          {#each Array(pageCount) as _, i (i)}
-            {@const top = i * (g.height + gap)}
-            <div class="fp-page" style:top="{top}px" style:width="{g.width}px" style:height="{g.height}px" data-page={i + 1} aria-label="Page {i + 1}">
+          {#each sheets as {paper, top}, i (i)}
+            <div class="fp-page" style:top="{top}px" style:width="{paper.width}px" style:height="{paper.height}px" data-page={i + 1} aria-label="Page {i + 1}">
               {#each ['header', 'footer'] as const as region (region)}
                 {@const editingHere = app.headerFooterEdit?.page === i && app.headerFooterEdit.region === region}
                 {#if editingHere && hf}
-                  <HeaderFooterEditor {app} {region} pageIndex={i} geometry={g} setup={hf} />
+                  <HeaderFooterEditor {app} {region} pageIndex={i} geometry={paper} setup={hf} />
                 {:else}
                   {@const t = hfText(i, region)}
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -281,7 +291,7 @@
                     class="fp-hf-zone"
                     style:top={region === 'header' ? '0' : 'auto'}
                     style:bottom={region === 'footer' ? '0' : 'auto'}
-                    style:height="{region === 'header' ? g.marginTop : g.marginBottom}px"
+                    style:height="{region === 'header' ? paper.marginTop : paper.marginBottom}px"
                     title={app.readOnly ? undefined : `Double-click to edit the ${region}`}
                     ondblclick={() => {
                       if (!app.readOnly) app.headerFooterEdit = { page: i, region };
@@ -289,8 +299,8 @@
                   >
                     <div
                       class="fp-hf"
-                      style:left="{g.marginLeft}px"
-                      style:right="{g.marginRight}px"
+                      style:left="{paper.marginLeft}px"
+                      style:right="{paper.marginRight}px"
                       style:top={region === 'header' ? `${(hf?.headerMargin ?? 36) * (4 / 3)}px` : 'auto'}
                       style:bottom={region === 'footer' ? `${(hf?.footerMargin ?? 36) * (4 / 3)}px` : 'auto'}
                     >
@@ -306,7 +316,7 @@
       </div>
 
       {#if showComments}
-        <div class="fp-comments-col" style:left="{g.width * zoom + 24}px" style:width="{commentsW - 36}px">
+        <div class="fp-comments-col" style:left="{stackWidth * zoom + 24}px" style:width="{commentsW - 36}px">
           {#if app.draftComment && anchors[app.draftComment.id] !== undefined}
             <div class="card-pos" style:top="{cardTops[app.draftComment.id] ?? anchors[app.draftComment.id]}px" bind:this={cardEls[app.draftComment.id]}>
               <CommentCard {app} draft />

@@ -85,11 +85,15 @@ export class LocalDraftJournal {
     this.queue(null);
   }
 
-  /** The editor is going away. A pending draft is written once more, and stored drafts stay for the next visit. */
-  close() {
+  /**
+   * The editor is going away. A pending draft is written once more, and stored drafts stay for the next visit.
+   * Resolves when nothing is being written any more.
+   */
+  async close() {
     this.closed=true;
     clearTimeout(this.timer);
     if (this.queued!==undefined) this.start();
+    while (this.worker) await this.worker;
   }
 
   private queue(operation:(()=>Draft) | null) {

@@ -16,6 +16,14 @@ describe('opening a file while the service is away', () => {
     expect(attempt).toHaveBeenCalledTimes(3);
   });
 
+  it('repeats a request that got no answer in time', async () => {
+    vi.useFakeTimers();
+    const attempt = vi.fn<() => Promise<string>>().mockRejectedValueOnce(new DOMException('No answer', 'TimeoutError')).mockResolvedValue('file');
+    const opened = untilAvailable(attempt, () => true);
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(opened).resolves.toBe('file');
+  });
+
   it('does not repeat a refusal, and stops when the editor is closed', async () => {
     vi.useFakeTimers();
     const refused = vi.fn().mockRejectedValue(failure(403));

@@ -1,6 +1,6 @@
 # PRD 0014-4 — Documents increment 4: Office interoperability, first slices
 
-Status: **Done for the qualified subset.** Increment 4 of the [Documents PRD](0014-documents-native.md), which holds the shared context. The first interoperability slice, PDF, review comments, tracked-text conversion and native tracked review qualified as signed `1.0.0-dev.13` and entered private controlled development at `c5c2b71` ([evidence](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/docs/verification-documents.md#documents-dev14-in-persistent-owner-dev)). The explicit requirements this subset does not cover continue as [PRD 0049](../Todo/0049-documents-office-fidelity.md).
+Status: **Done for the qualified subset.** Increment 4 of the [Documents PRD](0014-documents-native.md), which holds the shared context. The first interoperability slice, PDF, review comments, tracked-text conversion and native tracked review qualified as signed `1.0.0-dev.13` and entered private controlled development at `c5c2b71` ([evidence](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/docs/verification-documents.md#documents-dev14-in-persistent-owner-dev)). The explicit requirements this subset does not cover continue as [PRD 0049](0049-documents-office-fidelity.md).
 
 ## Increment 4 Office interoperability traceability
 

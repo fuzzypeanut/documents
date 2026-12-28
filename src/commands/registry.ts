@@ -91,6 +91,7 @@ def({
   group: 'File',
   global: true,
   run: () => (document.getElementById('fp-import-input') as HTMLInputElement | null)?.click(),
+  enabled: (app) => !app.importing,
 });
 def({ id: 'file.save', label: 'Save now', keys: ['Mod-s'], group: 'File', global: true, run: (app) => void app.save().then((ok) => ok && app.toast('All changes saved.')) });
 def({
@@ -209,6 +210,7 @@ def({ id: 'insert.imageUpload', label: 'Upload from computer…', group: 'Insert
 def({ id: 'insert.hr', label: 'Horizontal line', group: 'Insert', run: ed(C.insertHorizontalRule), enabled: editable });
 def({ id: 'insert.link', label: 'Link…', keys: ['Mod-k'], group: 'Insert', run: (app) => (app.dialog = { kind: 'link' }), enabled: editable });
 def({ id: 'insert.comment', label: 'Comment', keys: ['Mod-Alt-m'], group: 'Insert', global: true, run: (app) => app.startComment(), enabled: (app) => !!app.ed && app.canComment });
+def({ id: 'insert.sectionBreak', label: 'Section break (next page)', group: 'Insert', run: ed(C.insertSectionBreak), enabled: app => editable(app) && !!app.ed && C.insertSectionBreak(app.ed) });
 def({ id: 'insert.pageBreak', label: 'Page break', keys: ['Mod-Enter'], group: 'Insert', run: ed(C.insertPageBreak), enabled: editable });
 def({ id: 'insert.header', label: 'Header', group: 'Insert', run: (app) => (app.headerFooterEdit = { page: 0, region: 'header' }), enabled: editable });
 def({ id: 'insert.footer', label: 'Footer', group: 'Insert', run: (app) => (app.headerFooterEdit = { page: 0, region: 'footer' }), enabled: editable });

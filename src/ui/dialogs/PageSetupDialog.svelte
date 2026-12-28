@@ -2,13 +2,13 @@
   import { encodePage } from '../../preferences';
   import Modal from '../controls/Modal.svelte';
   import { PAPER_SIZES, validateMargins, measurementUnits, type PageSetup, type PaperSizeId, DEFAULT_PAGE } from '../../model/page';
-  import { setPageSetup } from '../../engine/commands';
+  import { setPageSetup, sectionAt } from '../../engine/commands';
   import { round } from '../../model/units';
   import type { AppState } from '../../state/app.svelte';
 
   let { app, onclose }: { app: AppState; onclose: () => void } = $props();
   // svelte-ignore state_referenced_locally
-  const current = app.ed!.doc.attrs.page as PageSetup;
+  const { page: current, position } = sectionAt(app.ed!);
 
   let size: PaperSizeId = $state(current.size);
   let orientation = $state(current.orientation);
@@ -95,6 +95,7 @@
       {/each}
     </div>
   </div>
+  {#if position>=0}<p>Changes apply to this section.</p>{/if}
   {#if error}<p class="err" role="alert">{error}</p>{/if}
   {#snippet actions()}
     <button type="button" class="fp-btn fp-btn-text" onclick={reset}>Reset</button>

@@ -3,6 +3,7 @@
   import { downloadOriginal } from '../office/common';
   import { attributeImportedReview } from '../office/review';
   import { documentWrite } from './documents';
+  import { IMPORT_TIMEOUT, isTimeout } from './request';
   import { docxFormat } from '../office/docx';
   import { odtFormat } from '../office/odt';
   import { emptyDoc, docToJSON } from '../../model/document';
@@ -48,6 +49,8 @@
   let pending: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout>;
   let actionKey: string | undefined;
+  /** A repeated request with the same key returns the copy that an unanswered one made. */
+  const duplicateKeys = new Map<string, string>();
   let dialog: HTMLDialogElement | undefined = $state();
   let focusAfterDialog: HTMLButtonElement | null = null;
   const libraryId = $props.id();
@@ -225,7 +228,7 @@
         notice = 'Import canceled. Your original file is still available.';
         return;
       }
-      const title = result.title?.replace(/[\u0000-\u001f\u007f]/g, '').trim() || 'Imported document';
+      const title = result.title?.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim() || 'Imported document';
       if (new TextEncoder().encode(title).length > 256) throw new Error('Shorten the filename before importing.');
       const receipt = await request<{id:string}>('/documents', {
         method: 'POST',
@@ -235,7 +238,7 @@
       original = undefined;
       navigate(editorPath(receipt.id));
     } catch (reason) {
-      error = reason instanceof Error ? reason.message : 'The document could not be imported.';
+      error = isTimeout(reason) ? IMPORT_TIMEOUT : reason instanceof Error ? reason.message : 'The document could not be imported.';
     } finally {
       working = false;
     }
@@ -256,11 +259,15 @@
         notice = 'Document deleted.';
       } else {
         query.set('operation',operation);
+        const copy = entry.id + '/' + entry.revision;
+        const key = operation === 'duplicate' && duplicateKeys.get(copy) || crypto.randomUUID();
+        if (operation === 'duplicate') duplicateKeys.set(copy, key);
         const result = await request<{id:string}>('/documents?' + query, {
-          method:operation === 'duplicate' ? 'POST' : 'PUT',headers:headers(crypto.randomUUID(),entry.revision),
+          method:operation === 'duplicate' ? 'POST' : 'PUT',headers:headers(key,entry.revision),
           body:operation === 'rename' ? JSON.stringify({title}) : undefined,
         });
         if (operation === 'duplicate') {
+          duplicateKeys.delete(copy);
           navigate(editorPath(result.id));
           return;
         }

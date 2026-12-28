@@ -1,7 +1,13 @@
+import { PULL_LIMIT } from './request';
 import type { CollabAuthority, CollaborationUpdates } from '../types';
-import type { DocContentJSON } from '../../model/document';
+import { SCHEMA_VERSION, type DocContentJSON } from '../../model/document';
 
 type Request = <T>(path:string, options?:RequestInit) => Promise<T>;
+
+/** The service refuses steps from an editor with another document schema under this code. */
+const OUTDATED = 'EDITOR_OUTDATED';
+
+export const isOutdated = (error:unknown) => !!error && typeof error==='object' && 'code' in error && error.code===OUTDATED;
 
 export class NativeCollaboration implements CollabAuthority {
   private attempt: {body:string; key:string} | undefined;
@@ -13,12 +19,16 @@ export class NativeCollaboration implements CollabAuthority {
     return {doc:document.content,version:document.collaborationVersion};
   }
 
-  stepsSince(id:string, version:number) {
-    return this.request<CollaborationUpdates>('/collaboration/' + id + '?version=' + version);
+  async stepsSince(id:string, version:number) {
+    const updates = await this.request<CollaborationUpdates & {schemaVersion?:number}>('/collaboration/' + id + '?version=' + version,
+      {signal:AbortSignal.timeout(PULL_LIMIT)});
+    // Stop before applying steps this editor would read incompletely.
+    if ((updates.schemaVersion ?? SCHEMA_VERSION) !== SCHEMA_VERSION) throw Object.assign(new Error('Editor outdated'),{code:OUTDATED});
+    return updates;
   }
 
   async push(id:string, version:number, steps:unknown[], clientID:string | number) {
-    const body = JSON.stringify({version,steps,clientId:clientID});
+    const body = JSON.stringify({version,schemaVersion:SCHEMA_VERSION,steps,clientId:clientID});
     if (this.attempt?.body !== body) this.attempt={body,key:crypto.randomUUID()};
     const response = await this.request<{accepted:boolean}>('/collaboration/' + id, {
       method:'POST', headers:{'Content-Type':'application/json','Idempotency-Key':this.attempt.key}, body,

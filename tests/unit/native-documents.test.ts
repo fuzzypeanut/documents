@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { createStoredDocument } from '../../src/model/document';
+import { describe, expect, it, vi } from 'vitest';
+import { createStoredDocument, SCHEMA_VERSION } from '../../src/model/document';
+import { schema } from '../../src/model/schema';
+import { isOutdated, NativeCollaboration } from '../../src/integration/native/collaboration';
+import { isTimeout, timedRequest } from '../../src/integration/native/request';
 import { DocumentConflict, NativeDocumentRepository } from '../../src/integration/native/documents';
 
 describe('native Documents persistence adapter', () => {
@@ -33,5 +36,102 @@ describe('native Documents persistence adapter', () => {
     await expect(store.save(doc)).rejects.toBeInstanceOf(DocumentConflict);
     await expect(store.save(doc)).rejects.toBeInstanceOf(DocumentConflict);
     expect(attempts).toEqual(['"4"', '"4"']);
+  });
+});
+
+describe('the native request limit', () => {
+  const unanswered = <T>(_path: string, options?: RequestInit) =>
+    new Promise<T>((_resolve, reject) => options!.signal!.addEventListener('abort', () => reject(options!.signal!.reason)));
+
+  it('ends an import save that gets no answer', async () => {
+    const save = new NativeDocumentRepository(timedRequest(unanswered, 20)).save(createStoredDocument());
+    expect(isTimeout(await save.catch(error => error))).toBe(true);
+  });
+
+  it('lets a slow download finish', async () => {
+    const slow = <T>(_path: string, options?: RequestInit) => new Promise<T>((resolve, reject) => {
+      options!.signal!.addEventListener('abort', () => reject(options!.signal!.reason));
+      setTimeout(() => resolve('content' as T), 80);
+    });
+    for (const options of [undefined, { method: 'GET' }]) expect(await timedRequest(slow, 10)('/documents?id=1', options)).toBe('content');
+    expect(isTimeout(await timedRequest(slow, 10)('/documents', { method: 'POST' }).catch(error => error))).toBe(true);
+  });
+
+  it('gives a collaboration pull less time than a document', async () => {
+    const limit = vi.spyOn(AbortSignal, 'timeout');
+    const request = timedRequest(async <T>() => ({ steps: [], clientIDs: [] }) as T);
+    await new NativeCollaboration(request).stepsSince('d', 1);
+    expect(Math.min(...limit.mock.calls.map(([time]) => time))).toBe(5 * 60_000);
+    limit.mockClear();
+    await request('/documents?id=d');
+    expect(limit.mock.calls).toEqual([[30 * 60_000]]);
+    limit.mockRestore();
+  });
+
+  it('keeps the signal of the caller', async () => {
+    const caller = new AbortController();
+    const search = timedRequest(unanswered)('/library', { signal: caller.signal });
+    caller.abort();
+    const error = await search.catch((reason: Error) => reason) as Error;
+    expect([error.name, isTimeout(error)]).toEqual(['AbortError', false]);
+  });
+});
+
+describe('the document schema version', () => {
+  it('is sent with steps, and stops an editor that does not match before it applies any', async () => {
+    let body = '';
+    let served = SCHEMA_VERSION;
+    const authority = new NativeCollaboration(async <T>(_path: string, options?: RequestInit) => {
+      if (options?.body) body = options.body as string;
+      return { accepted: true, steps: [], clientIDs: [], schemaVersion: served } as T;
+    });
+    await authority.push('d', 3, [{}], 'a');
+    expect(JSON.parse(body)).toMatchObject({ version: 3, schemaVersion: SCHEMA_VERSION });
+    await authority.stepsSince('d', 3);
+    served++;
+    expect(isOutdated(await authority.stepsSince('d', 3).catch(error => error))).toBe(true);
+  });
+
+  // An open editor drops attributes it does not know and cannot build content it does not allow. When this fails,
+  // raise both schema versions with the change. Values inside an attribute, such as formatChange.before, are not
+  // covered: raise the versions by hand when their fields change.
+  it('covers these attributes and content rules', () => {
+    const shape = Object.values({ ...schema.nodes, ...schema.marks }).map(type => {
+      const { attrs, content, marks, group, excludes } = type.spec;
+      return [type.name, ...Object.keys(attrs ?? {}), ...Object.entries({ content, marks, group, excludes })
+        .filter(([, rule]) => rule !== undefined).map(([name, rule]) => `${name}=(${rule})`)].join(' ');
+    });
+    expect([SCHEMA_VERSION, ...shape]).toMatchInlineSnapshot(`
+      [
+        1,
+        "doc page headerFooter formatChange content=(block+)",
+        "paragraph formatChange breakChange style align indent firstIndent rightIndent lineHeight spaceBefore spaceAfter content=(inline*) group=(block)",
+        "text group=(inline)",
+        "hard_break group=(inline)",
+        "image src alt title width height wrap group=(inline)",
+        "horizontal_rule group=(block)",
+        "page_break section formatChange group=(block)",
+        "bullet_list listStyle content=(list_item+) group=(block)",
+        "ordered_list order listStyle content=(list_item+) group=(block)",
+        "list_item checked content=(paragraph block*)",
+        "table content=(table_row+) group=(block)",
+        "table_row rowChange content=((table_cell | table_header)*)",
+        "table_cell colspan rowspan colwidth formatChange background content=(block+)",
+        "table_header colspan rowspan colwidth formatChange background content=(block+)",
+        "link href title",
+        "bold",
+        "italic",
+        "underline",
+        "strike",
+        "superscript excludes=(subscript)",
+        "subscript excludes=(superscript)",
+        "fontFamily family",
+        "fontSize size",
+        "color color",
+        "highlight color",
+        "reviewChange id actor time kind source before",
+        "comment id excludes=()",
+      ]
+    `);
   });
 });

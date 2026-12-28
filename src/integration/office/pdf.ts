@@ -47,7 +47,10 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
     }
     throw new Error(unsupported);
   }
+  const paper = rects.map(rect => ({width:rect.width*scale,height:rect.height*scale}));
   pages.forEach((element, index) => {
+    const size = paper[index];
+    const orientation = size.width > size.height ? 'landscape' : 'portrait';
     if (index) pdf.addPage([size.width, size.height], orientation);
     const background = rgb(getComputedStyle(element).backgroundColor);
     if (background && background.some(component => component !== 255)) {
@@ -63,7 +66,7 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
     const style = getComputedStyle(cell);
     const rect = cell.getBoundingClientRect();
     const { index, x, y, w, h } = location(rect);
-    if (y < -1 || y + h > size.height + 1) throw new Error(unsupported);
+    if (y < -1 || y + h > paper[index].height + 1) throw new Error(unsupported);
     pdf.setPage(index + 1);
     const background = rgb(style.backgroundColor);
     if (background) {
@@ -91,7 +94,7 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
     if (!context) throw new Error(unsupported);
     context.drawImage(image, 0, 0);
     const box = location(image.getBoundingClientRect());
-    if (box.y < -1 || box.y + box.h > size.height + 1) throw new Error(unsupported);
+    if (box.y < -1 || box.y + box.h > paper[box.index].height + 1) throw new Error(unsupported);
     pdf.setPage(box.index + 1);
     pdf.addImage(canvas.toDataURL('image/png'), 'PNG', box.x, box.y, box.w, box.h);
   }
@@ -129,7 +132,7 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
         }
         if (!boxes.length) return;
         const { index, x, y, w, h } = location(boxes[0]);
-        if (x + w > size.width + 1 || x < -1 || y + h > size.height + 1) throw new Error(unsupported);
+        if (x + w > paper[index].width + 1 || x < -1 || y + h > paper[index].height + 1) throw new Error(unsupported);
         pdf.setPage(index + 1);
         if (highlight) {
           pdf.setFillColor(...highlight);
