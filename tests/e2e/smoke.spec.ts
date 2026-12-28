@@ -52,7 +52,7 @@ test('the keyboard leaves the document text after Escape', async ({ page }) => {
 test('the arrow keys move the ruler handles', async ({ page }) => {
   await blank(page);
   await page.keyboard.type('One');
-  const handle = (name: string) => page.locator('.fp-ruler').getByRole('button', { name, exact: true });
+  const handle = (name: string) => page.locator('.fp-ruler').getByRole('slider', { name, exact: true });
   for (const name of ['Left indent', 'Right indent', 'First line indent', 'Left margin', 'Right margin']) {
     const left = async () => (await handle(name).boundingBox())!.x;
     const before = await left();
@@ -62,6 +62,10 @@ test('the arrow keys move the ruler handles', async ({ page }) => {
     await page.keyboard.press(inward);
     await expect.poll(async () => Math.sign((await left()) - before)).toBe(name.startsWith('Right') ? -1 : 1);
     await expect(handle(name)).toBeFocused();
+    const start = name.endsWith('margin') ? 1 : 0;
+    await expect(handle(name)).toHaveAttribute('aria-valuenow', String(start + 0.25));
+    await expect(handle(name)).toHaveAttribute('aria-valuetext', `${start + 0.25} inches`);
+    expect(Number(await handle(name).getAttribute('aria-valuemax'))).toBeGreaterThan(start + 0.25);
   }
   await page.locator('.fp-editor').focus();
   await page.keyboard.type('Two');

@@ -103,6 +103,19 @@
   }
 
   const fmt = (px: number) => (units === 'in' ? `${round(px / 96, 2)}"` : `${round(px / unitPx, 2)} cm`);
+
+  /** What a screen reader says about a handle: its position between its limits, in the units of the ruler. */
+  const slider = (kind: DragKind) => {
+    const value = (px: number) => round(px / unitPx, 2);
+    const now = value(current(kind));
+    return {
+      role: 'slider',
+      'aria-valuemin': 0,
+      'aria-valuemax': Math.max(now, value(limit(kind, Infinity))),
+      'aria-valuenow': now,
+      'aria-valuetext': `${now} ${units === 'in' ? 'inches' : 'centimetres'}`,
+    } as const;
+  };
 </script>
 
 <div class="fp-ruler" aria-label="Ruler">
@@ -119,12 +132,12 @@
       {/each}
     </svg>
     <!-- Margin handles -->
-    <button type="button" class="mh" style:left="{mLeft * zoom - 4}px" title="Left margin {fmt(mLeft)}" aria-label="Left margin" onpointerdown={(e) => start('marginLeft', e)} onkeydown={(e) => key('marginLeft', e)}></button>
-    <button type="button" class="mh" style:left="{(g.width - mRight) * zoom - 4}px" title="Right margin {fmt(mRight)}" aria-label="Right margin" onpointerdown={(e) => start('marginRight', e)} onkeydown={(e) => key('marginRight', e)}></button>
+    <button type="button" class="mh" style:left="{mLeft * zoom - 4}px" title="Left margin {fmt(mLeft)}" aria-label="Left margin" {...slider('marginLeft')} onpointerdown={(e) => start('marginLeft', e)} onkeydown={(e) => key('marginLeft', e)}></button>
+    <button type="button" class="mh" style:left="{(g.width - mRight) * zoom - 4}px" title="Right margin {fmt(mRight)}" aria-label="Right margin" {...slider('marginRight')} onpointerdown={(e) => start('marginRight', e)} onkeydown={(e) => key('marginRight', e)}></button>
     <!-- Indent markers -->
-    <button type="button" class="mk first" style:left="{(mLeft + firstPx) * zoom}px" title="First line indent {fmt(firstPx)}" aria-label="First line indent" onpointerdown={(e) => start('first', e)} onkeydown={(e) => key('first', e)}></button>
-    <button type="button" class="mk left" style:left="{(mLeft + indentPx) * zoom}px" title="Left indent {fmt(indentPx)}" aria-label="Left indent" onpointerdown={(e) => start('indent', e)} onkeydown={(e) => key('indent', e)}></button>
-    <button type="button" class="mk left" style:left="{(g.width - mRight - rightPx) * zoom}px" title="Right indent {fmt(rightPx)}" aria-label="Right indent" onpointerdown={(e) => start('right', e)} onkeydown={(e) => key('right', e)}></button>
+    <button type="button" class="mk first" style:left="{(mLeft + firstPx) * zoom}px" title="First line indent {fmt(firstPx)}" aria-label="First line indent" {...slider('first')} onpointerdown={(e) => start('first', e)} onkeydown={(e) => key('first', e)}></button>
+    <button type="button" class="mk left" style:left="{(mLeft + indentPx) * zoom}px" title="Left indent {fmt(indentPx)}" aria-label="Left indent" {...slider('indent')} onpointerdown={(e) => start('indent', e)} onkeydown={(e) => key('indent', e)}></button>
+    <button type="button" class="mk left" style:left="{(g.width - mRight - rightPx) * zoom}px" title="Right indent {fmt(rightPx)}" aria-label="Right indent" {...slider('right')} onpointerdown={(e) => start('right', e)} onkeydown={(e) => key('right', e)}></button>
     {#if drag}
       {@const x = drag.kind === 'marginLeft' ? mLeft : drag.kind === 'marginRight' ? g.width - mRight : drag.kind === 'indent' ? mLeft + indentPx : drag.kind === 'first' ? mLeft + firstPx : g.width - mRight - rightPx}
       <div class="tip" style:left="{x * zoom}px">{fmt(drag.value)}</div>

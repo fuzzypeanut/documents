@@ -145,6 +145,7 @@ test('keyboard shortcuts dialog lists shortcuts', async ({ page }) => {
   await page.keyboard.press(`${MOD}+/`);
   const d = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
   await expect(d).toContainText('Bold');
+  await expect(d).toContainText('Leave the text: press this key, then Tab');
   await d.getByPlaceholder('Search keyboard shortcuts').fill('page break');
   await expect(d.locator('dt')).toHaveText(['Page break']);
 });
