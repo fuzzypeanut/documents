@@ -65,7 +65,7 @@
   bind:this={field}
   onfocus={(e) => {
     draft = shown;
-    if (!list?.contains(e.relatedTarget as Node | null)) open = true;
+    open = true;
     e.currentTarget.select();
   }}
   oninput={(e) => (draft = e.currentTarget.value)}

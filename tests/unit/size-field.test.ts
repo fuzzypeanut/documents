@@ -65,6 +65,15 @@ it('returns from the list to the field, and with a second Escape to the text', a
   expect(left).toHaveBeenCalledOnce();
 });
 
+it('gives the focus back to the field when nothing had it', async () => {
+  focus(field);
+  field.blur();
+  expect(document.activeElement).toBe(document.body);
+  await press('Escape');
+  expect(list()).toBeNull();
+  expect(document.activeElement).toBe(field);
+});
+
 it('goes back to the field above the first size', async () => {
   focus(field);
   await press('ArrowDown');

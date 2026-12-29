@@ -19,6 +19,19 @@ test('the size list never takes the focus back from the text', async ({ page }) 
   expect(errors).toEqual([]);
 });
 
+for (const [name, label] of [['Text colour', 'color'], ['Insert table', 'table']])
+  test(`Escape returns to ${name} after a click on an empty part of its popover`, async ({ page }) => {
+    await blank(page);
+    const button = page.getByRole('button', { name, exact: true });
+    await button.click();
+    const popover = page.getByRole('dialog', { name: label, exact: true });
+    await popover.click({ position: { x: 2, y: 2 } });
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(popover).toHaveCount(0);
+    await expect(button).toBeFocused();
+  });
+
 test('a size is chosen with the keyboard and with the mouse', async ({ page }) => {
   await blank(page);
   await page.keyboard.type('word');

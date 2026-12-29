@@ -32,12 +32,15 @@
     };
     const key = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      const inside = holds(document.activeElement);
-      onclose();
+      // After a click on an empty part of the popover nothing has the focus.
+      const focused = document.activeElement;
       // Elsewhere Escape belongs to what has the focus, such as the text.
-      if (!inside) return;
-      e.stopPropagation();
-      anchor.focus();
+      if (!focused || focused === document.body || holds(focused)) {
+        e.stopPropagation();
+        anchor.focus();
+      }
+      // Last, because an anchor may open its popover when it gets the focus.
+      onclose();
     };
     // The event of the element that loses the focus does not always name the next one.
     const leave = (e: FocusEvent) => {
