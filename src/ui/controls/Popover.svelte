@@ -26,23 +26,30 @@
       if (top + p.height > innerHeight - 8) top = Math.max(8, r.top - p.height - 4);
       if (focusFirst) (el.querySelector('input, button, [tabindex]') as HTMLElement | null)?.focus({ preventScroll: true });
     });
+    const holds = (node: Node | null) => !!el?.contains(node) || anchor.contains(node);
     const down = (e: PointerEvent) => {
-      const t = e.target as Node;
-      if (el?.contains(t) || anchor.contains(t)) return;
-      onclose();
+      if (!holds(e.target as Node)) onclose();
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onclose();
-        anchor.focus();
-      }
+      if (e.key !== 'Escape') return;
+      const inside = holds(document.activeElement);
+      onclose();
+      // Elsewhere Escape belongs to what has the focus, such as the text.
+      if (!inside) return;
+      e.stopPropagation();
+      anchor.focus();
+    };
+    // The event of the element that loses the focus does not always name the next one.
+    const leave = (e: FocusEvent) => {
+      if (!holds(e.target as Node)) onclose();
     };
     window.addEventListener('pointerdown', down, true);
     window.addEventListener('keydown', key, true);
+    window.addEventListener('focusin', leave, true);
     return () => {
       window.removeEventListener('pointerdown', down, true);
       window.removeEventListener('keydown', key, true);
+      window.removeEventListener('focusin', leave, true);
     };
   });
 </script>
