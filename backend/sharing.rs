@@ -50,7 +50,7 @@ async fn directory(app: &App, who: &Claims, id: Uuid, operation: Value) -> Resul
     app.authorization.request(Method::POST, "/api/v1/authorization/sharing-directory", &proof, Some(&body), None)
         .await.map_err(|error| match error {
             fuzzypeanut_sdk::Error::Api { status:400, .. } => INVALID,
-            fuzzypeanut_sdk::Error::Api { status:401 | 403, .. } => DENIED,
+            fuzzypeanut_sdk::Error::Api { status:403, .. } => DENIED,
             _ => UNAVAILABLE,
         })
 }

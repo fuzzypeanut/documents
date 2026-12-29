@@ -85,10 +85,10 @@ def token(org, who, **extra):
         signed = run("openssl","pkeyutl","-sign","-rawin","-inkey","issuer.pem","-in",message.name)
     return payload + "." + encoded(signed)
 
-def request(method="GET", id=None, fields=None, revision=None, key=None, org="org-first", who=actor, expected=200, params=None, path="documents", admin=False, timeout=5, age=0):
+def request(method="GET", id=None, fields=None, revision=None, key=None, org="org-first", who=actor, expected=200, params=None, path="documents", admin=False, timeout=5, proof={}):
     tls = ssl.create_default_context(cafile=root/"ca.crt")
     tls.load_cert_chain(root/"tls.crt",root/"tls.key")
-    headers = {"Authorization":"Bearer "+token(org, who, **({"delegated_by":"admin-gateway"} if admin else {}), **({"exp":int(time.time())-age} if age else {})),"Content-Type":"application/json"}
+    headers = {"Authorization":"Bearer "+token(org, who, **({"delegated_by":"admin-gateway"} if admin else {}), **proof),"Content-Type":"application/json"}
     if method != "GET":
         headers["Idempotency-Key"] = key or str(uuid4())
     if revision:
@@ -268,6 +268,19 @@ def history():
     write("history-id", id)
     print("PASS the history keeps what a change replaces, without a copy for every edit")
 
+def removed_at_once():
+    """Another editor removes what the owner has just written, in ways that do not look large."""
+    words = "Words of the owner. " * 200
+    cut = lambda to: {"stepType":"replace","from":1,"to":to}
+    kept = lambda: max(json.dumps(request(id=id, params={"revision":version})["content"]).count("Words of the owner") for version in versions(id))
+    for pushes, most in (([[cut(991)]] * 4, 150), ([[cut(3001.0)]], 200), ([[cut(501), cut(502)]] * 3, 149)):
+        id = request("POST", fields={"title":"Losses","content":{"type":"doc","content":[{"type":"paragraph"}]}}, expected=201)["id"]
+        request("PUT", path="sharing/" + id, fields={"recipient":other,"role":"editor"})
+        push(id, typed(words))
+        for steps in pushes: push(id, *steps, who=other)
+        assert kept() >= most, (pushes, kept())
+    print("PASS the history keeps new work that another member removes at once")
+
 def aged():
     """The caller made the copies older than the shortest interval."""
     id = (root/"history-id").read_text()
@@ -317,7 +330,13 @@ def limits(case):
         for _ in range(2): push(id, {"stepType":"replace","from":1,"to":600}, who=other)
         assert "Paragraph of the owner Paragraph" in kept()
         assert versions(id)[2:] == before[1:]
+        push(id, typed("Late words of the owner "))
         print("PASS the work of another member is kept before small changes too")
+    elif case == "due":
+        # The caller made it time for the next copy, with no space for one from before a large change.
+        assert paused()
+        push(id, everything("Nothing left again"), who=other)
+        assert versions(id)[1:] == before
 
 def full():
     """The caller set the space of each member to nothing."""
@@ -643,8 +662,10 @@ def waited(expected):
         return
     # Authorization was asked before the wait, so the answer is about the member and not about an old proof.
     assert answer["code"] == "DOCUMENT_NOT_FOUND"
-    # A proof that ran out on the way says nothing about the member.
-    assert request(age=1, expected=503)["code"] == "DOCUMENTS_UNAVAILABLE"
+    # A proof that ran out on the way, or that is not valid yet for Authorization, says nothing about the member.
+    now = int(time.time())
+    for proof in ({"exp":now-1}, {"iat":now+3,"nbf":now+3,"exp":now+8}):
+        assert request(proof=proof, expected=503)["code"] == "DOCUMENTS_UNAVAILABLE"
     print("PASS a group without access gives none, also after a wait")
 
 def star():
@@ -685,4 +706,4 @@ def audit():
     server.serve_forever()
 
 if __name__ == "__main__":
-    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"stalled":stalled,"abandoned":abandoned,"star":star,"groups":groups,"audited":audited,"audit":audit,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()
+    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"losses":removed_at_once,"stalled":stalled,"abandoned":abandoned,"star":star,"groups":groups,"audited":audited,"audit":audit,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()

@@ -80,7 +80,7 @@ async fn authorize(
         Ok(result) if result.decision == Decision::Allow => Ok(who),
         Ok(_)
         | Err(fuzzypeanut_sdk::Error::Api {
-            status: 400..=499, ..
+            status: 400 | 402..=499, ..
         }) => Err(DENIED),
         Err(_) => Err(UNAVAILABLE),
     }

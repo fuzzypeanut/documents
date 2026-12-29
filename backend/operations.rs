@@ -351,7 +351,7 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
                     !retained_review_version(&mut tx, scope.0, id, content).await? { return Err(INVALID); }
             } else if !validation::review_transition(Some(&json::Tree::Null), &tree, who.sub) { return Err(INVALID); }
             drop(tree);
-            keep_copy(&mut tx, who, id, true).await?;
+            keep_copy(&mut tx, who, id, 0, true).await?;
             sqlx::query("UPDATE document SET title=$3,content=$4::text::jsonb,revision=$5,updated_at=clock_timestamp(),changed_by=$6,
                          unkept=array_append(array_remove(unkept,$6),$6),
                          collaboration_version=collaboration_version+1,collaboration_floor=collaboration_version+1
@@ -362,7 +362,7 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
                 .bind(scope.0).bind(id).execute(&mut *tx).await?;
         }
         "rename" => {
-            keep_copy(&mut tx, who, id, false).await?;
+            keep_copy(&mut tx, who, id, 0, false).await?;
             sqlx::query("UPDATE document SET title=$3,revision=$4,updated_at=clock_timestamp(),changed_by=$5,
                          unkept=array_append(array_remove(unkept,$5),$5) WHERE organization=$1 AND id=$2")
                 .bind(scope.0).bind(id).bind(rename.ok_or(INVALID)?).bind(new_revision).bind(who.sub).execute(&mut *tx).await?;
@@ -410,22 +410,25 @@ const fn copy_interval(history: i64) -> f64 {
     }
 }
 
+/// So many replaced positions are a large change.
+const MUCH: i64 = 1000;
+
 /// Keeps the state that the next statement replaces in the history, when it is time for a copy, before a LARGE change, or
-/// when it has work of other members. The caller holds the row lock.
-async fn keep_copy(db: &mut sqlx::PgConnection, who: &Claims, id: Uuid, large: bool) -> Result<(), Fault> {
-    let (others, history, age): (bool, i64, Option<f64>) = sqlx::query_as(
-        "SELECT array_remove(unkept,$3) <> '{}',history_bytes[1],
+/// when it has work of other members. That work can wait for a minute, but not while more than a little of the document was
+/// REPLACED since the last copy. It goes to the copies that only move on when others have worked again, so nobody can push
+/// it out with edits of their own. Returns whether the history has the state. The caller holds the row lock.
+async fn keep_copy(db: &mut sqlx::PgConnection, who: &Claims, id: Uuid, replaced: i64, large: bool) -> Result<bool, Fault> {
+    let (others, before, history, age): (bool, i64, i64, Option<f64>) = sqlx::query_as(
+        "SELECT array_remove(unkept,$3) <> '{}',replaced,history_bytes[1],
              (SELECT extract(epoch FROM clock_timestamp()-occurred_at)::float8 FROM document_revision r
               WHERE (r.organization,r.actor,r.document_id)=(d.organization,d.actor,d.id) ORDER BY version DESC LIMIT 1)
          FROM document d WHERE organization=$1 AND id=$2")
         .bind(&who.organization_id).bind(id).bind(who.sub).fetch_one(&mut *db).await?;
-    if large && keep_document(db, who, id, 3).await? { return Ok(()); }
-    if age.is_none_or(|age| age >= copy_interval(history)) {
-        keep_document(db, who, id, 1).await?;
-    } else if others && (large || age.is_some_and(|age| age >= 60.0)) {
-        keep_document(db, who, id, 2).await?;
-    }
-    Ok(())
+    if large && keep_document(db, who, id, 3).await? { return Ok(true); }
+    let much = large || before + replaced >= MUCH;
+    if others && (much || age.is_none_or(|age| age >= 60.0)) && keep_document(db, who, id, 2).await? { return Ok(true); }
+    if age.is_none_or(|age| age >= copy_interval(history)) { return keep_document(db, who, id, 1).await; }
+    Ok(false)
 }
 
 async fn keep_document(db: &mut sqlx::PgConnection, who: &Claims, id: Uuid, reason: i16) -> Result<bool, Fault> {

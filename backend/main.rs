@@ -138,7 +138,8 @@ async fn checked_actor(app: &App, headers: &HeaderMap) -> Result<Claims, Fault> 
         Ok(true) => Ok(claims),
         // Not an answer about the member. The proof was too old when Authorization read it.
         _ if claims.expired() => Err(UNAVAILABLE),
-        Ok(false) | Err(fuzzypeanut_sdk::Error::Api { status: 401 | 403, .. }) => Err(DENIED),
+        // 401 is about the proof as well, such as a key or a clock that Authorization does not follow yet.
+        Ok(false) | Err(fuzzypeanut_sdk::Error::Api { status: 403, .. }) => Err(DENIED),
         Err(_) => Err(UNAVAILABLE),
     }
 }

@@ -52,6 +52,7 @@ docker run --rm --network "${project}_postgres" -v "$root/client:/fixture:ro" \
 docker run -d --name "$project-documents" --network "${project}_postgres" --network-alias client \
     --memory "$memory" --memory-swap "$memory" --read-only --cap-drop ALL --security-opt no-new-privileges -v "$root/client:/run/fp/workload:ro" -v "$root/client:/fixture:ro" "$documents" >/dev/null
 fixture crud || { docker logs "$project-documents"; docker logs "$project-authorization"; exit 1; }
+fixture losses
 docker restart "$project-documents" >/dev/null
 fixture persisted
 fixture bounds || { docker inspect "$project-documents" --format '{{json .State}}'; exit 1; }
@@ -75,6 +76,10 @@ psql_documents <<<"UPDATE document_revision SET kept_at=kept_at-interval '31 day
 fixture limits old
 history 1073741824,0,0; aged '2 days'; fixture limits interval
 history 268435456,0,0; aged '10 minutes'; fixture limits handover; aged '1 minute'; fixture limits removed
+history 0,0,1073741824; aged '6 minutes'; fixture limits due
+[[ $(psql_documents <<<"SELECT kind FROM document_revision JOIN document d ON (d.organization,d.id)=(document_revision.organization,document_id)
+    WHERE d.title='History' ORDER BY version DESC LIMIT 1") == 2 ]]
+echo "PASS a copy with the work of others goes where one member cannot push it out"
 space="UPDATE editor_settings SET choices=choices"
 psql_documents <<<"$space || '{\"org.fuzzypeanut.documents.member-storage\":0}' WHERE organization='' AND member=''"
 fixture full

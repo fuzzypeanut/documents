@@ -4,6 +4,8 @@ ALTER TABLE document
     ADD COLUMN changed_by uuid,
     -- The members with edits since the last copy.
     ADD COLUMN unkept uuid[] NOT NULL DEFAULT '{}',
+    -- The positions that edits replaced since the last copy.
+    ADD COLUMN replaced bigint NOT NULL DEFAULT 0,
     -- The stored bytes of its copies of each kind.
     ADD COLUMN history_bytes bigint[] NOT NULL DEFAULT '{0,0,0}';
 ALTER TABLE document_revision
@@ -52,7 +54,7 @@ BEGIN
             SELECT version,title,content FROM document_revision
             WHERE organization=tenant AND actor=d.actor AND document_id=target ORDER BY version DESC LIMIT 100
         ) r WHERE r.version=d.revision OR (pg_column_size(r.content)=d.bytes AND r.title=d.title AND r.content=d.content)) THEN
-        UPDATE document SET unkept='{}' WHERE organization=tenant AND id=target;
+        UPDATE document SET unkept='{}',replaced=0 WHERE organization=tenant AND id=target;
         RETURN true;
     END IF;
     surplus := least(d.bytes, d.used + d.bytes - history_share(tenant, target));
@@ -73,7 +75,7 @@ BEGIN
     INSERT INTO document_revision (organization,actor,document_id,version,title,content,occurred_at,changed_by,kind)
         SELECT organization,actor,id,revision,title,content,updated_at,coalesce(changed_by,actor),reason
         FROM document WHERE organization=tenant AND id=target;
-    UPDATE document SET unkept='{}',history_bytes[reason]=d.used+d.bytes-freed WHERE organization=tenant AND id=target;
+    UPDATE document SET unkept='{}',replaced=0,history_bytes[reason]=d.used+d.bytes-freed WHERE organization=tenant AND id=target;
     RETURN true;
 END $$;
 

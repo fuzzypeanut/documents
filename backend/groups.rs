@@ -21,7 +21,7 @@ pub(super) async fn matching(app: &App, who: &Claims, candidates: &[String]) -> 
         let decision: Decision = app.authorization.request(
             Method::POST, "/api/v1/authorization/group-membership/check", &who.delegation, Some(&body), None
         ).await.map_err(|error| match error {
-            fuzzypeanut_sdk::Error::Api { status:401 | 403, .. } if !who.expired() => DENIED,
+            fuzzypeanut_sdk::Error::Api { status:403, .. } if !who.expired() => DENIED,
             _ => UNAVAILABLE,
         })?;
         if decision.policy_revision <= 0 ||

@@ -10,7 +10,7 @@ BEGIN
     EXECUTE format('REVOKE ALL ON _sqlx_migrations, document, document_revision, document_history, document_mutation, document_grant,
         document_group_grant, document_star, document_comment, document_step, document_presence, document_collaborator FROM %1$I', runtime);
     EXECUTE format('GRANT SELECT, INSERT, UPDATE (title, content, revision, updated_at, deleted_at, collaboration_version,
-        collaboration_floor, changed_by, unkept) ON document TO %1$I', runtime);
+        collaboration_floor, changed_by, unkept, replaced) ON document TO %1$I', runtime);
     EXECUTE format('GRANT SELECT ON document_history TO %1$I', runtime);
     -- The previous release still inserts copies itself while the new one starts.
     EXECUTE format('GRANT SELECT, INSERT ON document_revision TO %1$I', runtime);

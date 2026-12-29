@@ -49,16 +49,23 @@ fn engine_memory(bytes: usize) -> usize { (16 * MIB + bytes * 64).min(96 * MIB) 
 /// The engine beside the stored text, the steps and the result, and afterwards the compact trees instead of the engine.
 fn apply_memory(bytes: usize) -> usize { (engine_memory(bytes) + bytes * 3).min(json::WORK.total()) }
 
-/// Whether the steps replace a large part together, or the start of the document as restoring a version does. The history
-/// then keeps what was there.
-fn replaces_much(steps: &[&RawValue]) -> bool {
+/// How many positions the steps replace together, and whether that is a large change, or one from the start of the document
+/// as restoring a version is. The history then keeps what was there. The engine takes every number that JavaScript has, and
+/// the last of a repeated key. So a step that cannot be read here in the same way counts as large.
+fn replaced(steps: &[&RawValue]) -> (i64, bool) {
     #[derive(Deserialize)]
-    struct Range { #[serde(default)] from: i64, #[serde(default)] to: i64 }
-    let mut replaced = 0_i64;
-    steps.iter().filter_map(|step| serde_json::from_str::<Range>(step.get()).ok()).any(|range| {
-        replaced = replaced.saturating_add(range.to.saturating_sub(range.from).max(0));
-        replaced >= 1000 || (range.from == 0 && range.to > 0)
-    })
+    struct Range { #[serde(default)] from: f64, #[serde(default)] to: f64 }
+    let (mut positions, mut large) = (0.0, false);
+    for step in steps {
+        match serde_json::from_str::<Range>(step.get()) {
+            Ok(Range { from, to }) => {
+                positions += (to - from).max(0.0);
+                large |= from < 1.0 && to > 0.0;
+            }
+            Err(_) => large = true,
+        }
+    }
+    (positions.min(MAX_CONTENT as f64) as i64, large || positions >= MUCH as f64)
 }
 
 /// The new content, and what `review_transitions` says about it.
@@ -204,7 +211,7 @@ pub(super) async fn push(
         .bind(tenant).bind(id).fetch_one(&mut *tx).await?;
     // It grew since its memory was reserved. The editor sends the same request again.
     if content.len() > size { return Err(UNAVAILABLE); }
-    let (count, author, replaced) = (push.steps.len() as i64, who.sub, replaces_much(&push.steps));
+    let (count, author, (replaced, large)) = (push.steps.len() as i64, who.sub, replaced(&push.steps));
     let steps = format!("[{}]", push.steps.iter().map(|step| step.get()).collect::<Vec<_>>().join(","));
     let ((content, (review_valid, review_undo)), steps) = tokio::task::spawn_blocking(move ||
         apply(&content, &steps, author).map(|result| (result, steps))).await.map_err(|_| UNAVAILABLE)??;
@@ -216,10 +223,12 @@ pub(super) async fn push(
     let revision = row.revision.checked_add(1).ok_or(UNAVAILABLE)?;
     let floor = row.collaboration_floor.max(version.saturating_sub(RETAINED_STEPS));
     // Taking a decision back is only possible to a state that the history has.
-    keep_copy(&mut tx, &who, id, replaced || !review_undo).await?;
+    let kept = keep_copy(&mut tx, &who, id, replaced, large || !review_undo).await?;
     sqlx::query("UPDATE document SET content=$3::text::jsonb,revision=$4,collaboration_version=$5,collaboration_floor=$6,
-                 updated_at=clock_timestamp(),changed_by=$7,unkept=array_append(array_remove(unkept,$7),$7) WHERE organization=$1 AND id=$2")
-        .bind(tenant).bind(id).bind(&content).bind(revision).bind(version).bind(floor).bind(who.sub).execute(&mut *tx).await?;
+                 updated_at=clock_timestamp(),changed_by=$7,unkept=array_append(array_remove(unkept,$7),$7),
+                 replaced=least(replaced+$8,1000000) WHERE organization=$1 AND id=$2")
+        .bind(tenant).bind(id).bind(&content).bind(revision).bind(version).bind(floor).bind(who.sub)
+        .bind(if kept { 0 } else { replaced }).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO document_step (organization,document_id,version,client_id,step)
                  SELECT $1,$2,$3+ordinality,$4,step FROM jsonb_array_elements($5::text::jsonb) WITH ORDINALITY AS rows(step,ordinality)")
         .bind(tenant).bind(id).bind(push.version).bind(push.client_id).bind(&steps).execute(&mut *tx).await?;
@@ -308,15 +317,18 @@ mod tests {
     }
 
     #[test]
-    fn a_push_replaces_much_when_its_steps_do_together() {
-        let much = |steps: &[&str]| {
+    fn a_push_is_large_when_its_steps_are_together_or_cannot_be_read() {
+        let count = |steps: &[&str]| {
             let steps: Vec<_> = steps.iter().map(|step| RawValue::from_string(step.to_string()).unwrap()).collect();
-            replaces_much(&steps.iter().map(AsRef::as_ref).collect::<Vec<_>>())
+            replaced(&steps.iter().map(AsRef::as_ref).collect::<Vec<_>>())
         };
-        assert!(!much(&[r#"{"from":5,"to":604}"#, r#"{"from":5,"to":405}"#]));
-        assert!(much(&[r#"{"from":5,"to":605}"#, r#"{"from":5,"to":405}"#]));
-        assert!(much(&[r#"{"from":0,"to":3}"#]));
-        assert!(!much(&[r#"{"from":0,"to":0}"#, r#"{"stepType":"other"}"#]));
+        assert_eq!(count(&[r#"{"from":5,"to":604}"#, r#"{"from":5,"to":405}"#]), (999, false));
+        assert_eq!(count(&[r#"{"from":5,"to":605}"#, r#"{"from":5,"to":405}"#]), (1000, true));
+        assert_eq!(count(&[r#"{"from":0,"to":3}"#]), (3, true));
+        assert_eq!(count(&[r#"{"from":0,"to":0}"#, r#"{"stepType":"other"}"#]), (0, false));
+        for step in [r#"{"from":1,"to":3001.0}"#, r#"{"from":1,"to":3e3}"#, r#"{"from":1,"to":2,"to":3001}"#, r#"{"from":1,"to":"3001"}"#] {
+            assert!(count(&[step]).1, "{step}");
+        }
     }
 
     #[test]

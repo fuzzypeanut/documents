@@ -186,7 +186,7 @@ A member who loses all access while the document is open does not keep it on the
 Every accepted edit is stored at once, as steps and as the newest state of the document. The version history does not get a copy for each of them. A copy names the member who edited last before it and can contain edits of others. The history keeps the state before an edit
 
 - after an interval of five minutes, an hour from 64 MiB of such copies and a day from 256 MiB,
-- after a minute, when the state has new work of another member,
+- when the state has new work of another member: after a minute, or at once when 1000 or more positions were replaced since the last copy,
 - always before a large change: a restore, a large replacement, a whole save, or a decision about a suggestion that its member could not take back without the copy.
 
 Each of the three kinds has its own share for each document: 1 GiB, or a quarter of what all copies of the owner's documents have left of 20 GiB, and always at least 64 MiB. When a share is full, the oldest copy gives way to the new one. Copies from before large changes stay for 30 days. If they fill their share earlier, the history panel says so. The work of another member is kept all the same, and copies at intervals go on. Sizes are those that PostgreSQL stores, after compression.
