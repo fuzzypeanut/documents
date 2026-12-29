@@ -28,6 +28,7 @@ struct Thread {
     edited_at: Option<i64>,
     resolved: bool,
     resolved_at: Option<i64>,
+    #[serde(deserialize_with = "json::at_most::<_, _, 40>")]
     replies: Vec<Reply>,
 }
 

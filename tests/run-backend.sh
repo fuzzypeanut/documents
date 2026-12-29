@@ -76,6 +76,7 @@ psql_documents <<<"UPDATE document_revision SET kept_at=kept_at-interval '31 day
 fixture limits old
 history 1073741824,0,0; aged '2 days'; fixture limits interval
 history 268435456,0,0; aged '10 minutes'; fixture limits handover; aged '1 minute'; fixture limits removed
+psql_documents <<<"UPDATE document_revision SET kept_at=now()"
 history 0,0,1073741824; aged '6 minutes'; fixture limits due
 [[ $(psql_documents <<<"SELECT kind FROM document_revision JOIN document d ON (d.organization,d.id)=(document_revision.organization,document_id)
     WHERE d.title='History' ORDER BY version DESC LIMIT 1") == 2 ]]

@@ -36,4 +36,5 @@ Keep the controlled K3s benchmark as a regression baseline. It measured 1.30 s p
 - Settings writes and the diagnosis ask Authorization inside their database transaction. They should ask before it, as documents do.
 - The two places for Office conversions are in the office-provider crate of the platform, and one member can hold both. Each member should have at most one.
 - Refused requests are not recorded in the audit, and changes to settings stay in the application's own audit table. Both should reach platform Audit.
+- A document with about 60,000 or more paragraphs can be saved, but the time limit for applying an edit refuses every edit in it as invalid. The time should fit the size of the document, and running out of it should not be called an invalid edit.
 - The lists check up to 1024 groups of an organization. A document that is shared only through a further group is missing there, although its link works.
