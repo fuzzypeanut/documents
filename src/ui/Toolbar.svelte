@@ -5,16 +5,17 @@
   import Popover from './controls/Popover.svelte';
   import ColorPicker from './controls/ColorPicker.svelte';
   import TableGrid from './controls/TableGrid.svelte';
+  import SizeField from './controls/SizeField.svelte';
   import { execute, getCommand, shortcutOf, isEnabled } from '../commands/registry';
   import type { MenuItem } from '../commands/menus';
   import * as C from '../engine/commands';
-  import { FONTS, FONT_SIZES, PARAGRAPH_STYLES, BULLET_STYLES, NUMBER_STYLES, DEFAULT_FONT, fontStack, styleDef } from '../model/styles';
+  import { FONTS, PARAGRAPH_STYLES, BULLET_STYLES, NUMBER_STYLES, DEFAULT_FONT, fontStack, styleDef } from '../model/styles';
   import { schema } from '../model/schema';
   import type { AppState } from '../state/app.svelte';
 
   let { app }: { app: AppState } = $props();
 
-  type PopKind = 'zoom' | 'style' | 'font' | 'size' | 'color' | 'highlight' | 'image' | 'table' | 'align' | 'spacing' | 'bullets' | 'numbers' | 'mode';
+  type PopKind = 'zoom' | 'style' | 'font' | 'color' | 'highlight' | 'image' | 'table' | 'align' | 'spacing' | 'bullets' | 'numbers' | 'mode';
   let pop: PopKind | null = $state(null);
   let anchor: HTMLElement | null = $state(null);
 
@@ -43,17 +44,6 @@
   const highlight = $derived(ed ? (C.markAttr(ed, schema.marks.highlight, 'color') as string | null | undefined) : null);
   const align = $derived(ed ? (C.paragraphAttr(ed, 'align') ?? 'left') : 'left');
   const zoomLabel = $derived(app.zoom === 'fit' ? 'Fit' : `${Math.round((app.zoom as number) * 100)}%`);
-
-  let sizeDraft: string | null = $state(null);
-  const sizeValue = $derived(sizeDraft ?? (fontSize === undefined ? '' : String(fontSize)));
-
-  function applySize() {
-    const n = parseFloat(sizeDraft ?? '');
-    sizeDraft = null;
-    pop = null;
-    if (Number.isFinite(n) && n > 0) app.run(C.setFontSize(n));
-    else app.editor?.focus();
-  }
 
   const active = (id: string) => {
     void ed;
@@ -126,35 +116,7 @@
   <div class="sep"></div>
   <div class="grp size">
     {@render btn('format.sizeDown', I.Minus)}
-    <input
-      class="size-input"
-      aria-label="Font size"
-      title="Font size"
-      inputmode="decimal"
-      value={sizeValue}
-      disabled={ro}
-      onfocus={(e) => {
-        sizeDraft = sizeValue;
-        anchor = e.currentTarget as HTMLElement;
-        pop = 'size';
-        (e.currentTarget as HTMLInputElement).select();
-      }}
-      oninput={(e) => (sizeDraft = (e.currentTarget as HTMLInputElement).value)}
-      onkeydown={(e) => {
-        if (e.key === 'Enter') applySize();
-        else if (e.key === 'Escape') {
-          sizeDraft = null;
-          pop = null;
-          app.editor?.focus();
-        }
-      }}
-      onblur={() => {
-        setTimeout(() => {
-          if (pop === 'size') pop = null;
-          sizeDraft = null;
-        }, 150);
-      }}
-    />
+    <SizeField value={fontSize} disabled={ro} onpick={(size) => app.run(C.setFontSize(size))} onleave={() => app.editor?.focus()} />
     {@render btn('format.sizeUp', I.Plus)}
   </div>
   <div class="sep"></div>
@@ -219,7 +181,7 @@
   {:else if pop === 'numbers'}
     <MenuList items={numberItems} {app} x={r.left} y={r.bottom + 4} ignore={anchor} onclose={close} label="Numbering styles" />
   {:else}
-    <Popover {anchor} onclose={close} label={pop} focusFirst={pop !== 'size'}>
+    <Popover {anchor} onclose={close} label={pop}>
       {#if pop === 'style'}
         <div class="list styles" role="listbox" aria-label="Paragraph styles">
           {#each PARAGRAPH_STYLES as s (s.id)}
@@ -253,24 +215,6 @@
                 close();
                 app.run(C.setFontFamily(f.name === DEFAULT_FONT ? null : f.name));
               }}>{f.name}</button
-            >
-          {/each}
-        </div>
-      {:else if pop === 'size'}
-        <div class="list sizes" role="listbox" aria-label="Font sizes">
-          {#each FONT_SIZES as s (s)}
-            <button
-              type="button"
-              role="option"
-              aria-selected={fontSize === s}
-              class="opt"
-              class:on={fontSize === s}
-              onmousedown={(e) => e.preventDefault()}
-              onclick={() => {
-                sizeDraft = null;
-                close();
-                app.run(C.setFontSize(s));
-              }}>{s}</button
             >
           {/each}
         </div>
@@ -383,19 +327,6 @@
     gap: 6px;
     padding: 0 6px 0 10px;
   }
-  .size-input {
-    width: 38px;
-    height: 26px;
-    text-align: center;
-    border: 1px solid var(--fp-border-strong);
-    border-radius: var(--fp-radius-sm);
-    background: transparent;
-    padding: 0;
-  }
-  .size-input:focus {
-    outline: 2px solid var(--fp-accent);
-    border-color: transparent;
-  }
   .color {
     position: relative;
     flex-direction: column;
@@ -437,12 +368,6 @@
   }
   .opt.on {
     background: var(--fp-active);
-  }
-  .sizes {
-    min-width: 64px;
-  }
-  .sizes .opt {
-    text-align: center;
   }
   .aligns {
     display: flex;
