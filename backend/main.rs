@@ -53,6 +53,7 @@ struct App {
 struct Claims {
     sub: Uuid,
     organization_id: String,
+    exp: i64,
     device_protocol: Option<String>,
     device_books: Option<Vec<String>>,
     #[serde(skip)]
@@ -77,6 +78,11 @@ impl IntoResponse for Fault {
 }
 impl From<sqlx::Error> for Fault {
     fn from(_: sqlx::Error) -> Self { UNAVAILABLE }
+}
+
+impl Claims {
+    /// A request can wait for longer than its proof lives. Authorization then refuses the proof like a missing right.
+    fn expired(&self) -> bool { self.exp <= chrono::Utc::now().timestamp() }
 }
 
 async fn actor(app: &App, headers: &HeaderMap) -> Result<Claims, Fault> {
