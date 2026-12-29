@@ -595,6 +595,13 @@ def bounds():
     assert statuses <= {200, 201, 503} and 200 in statuses, statuses
     print("PASS large documents are saved, opened, imported and exported within the memory of the service")
 
+def abandoned():
+    """The caller holds a lock on the table. Eight members ask for their documents, and leave before there is an answer."""
+    def ask(_):
+        try: request(timeout=4)
+        except (OSError, AssertionError): pass
+    with ThreadPoolExecutor(8) as pool: list(pool.map(ask, range(8)))
+
 def waited(expected):
     """The caller holds a lock on the document for longer than a proof lives, and shares it with a group."""
     star = "stars/" + (root/"persistent-id").read_text()
@@ -614,4 +621,4 @@ def waited(expected):
     print("PASS a proof that expired during a wait does not make a shared document look missing")
 
 if __name__ == "__main__":
-    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()
+    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"abandoned":abandoned,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()

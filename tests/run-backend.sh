@@ -83,6 +83,32 @@ psql_documents <<<"CREATE TABLE sizes AS SELECT id, history_bytes FROM document;
     UPDATE document SET history_bytes='{1073741824,1073741824,1073741824}'"
 fixture room
 psql_documents <<<"UPDATE document d SET history_bytes=s.history_bytes FROM sizes s WHERE s.id=d.id; DROP TABLE sizes"
+# Clients leave while their statements wait for a lock, which then ends in an error. All connections must work afterwards.
+abandoned() {
+    psql_documents <<SQL &
+BEGIN;
+LOCK TABLE document;
+DO \$\$ BEGIN
+    FOR half_second IN 1..60 LOOP
+        PERFORM pg_stat_clear_snapshot();
+        EXIT WHEN (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock') >= 8;
+        PERFORM pg_sleep(0.5);
+    END LOOP;
+END \$\$;
+SELECT 'waiting ' || count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock';
+DO \$\$ BEGIN PERFORM pg_sleep($1); END \$\$;
+COMMIT;
+SQL
+    local lock=$!
+    sleep 2
+    fixture abandoned
+    wait "$lock"
+}
+# Longer than the service waits for a lock.
+[[ $(abandoned 12) == "waiting 8" ]]
+sleep 2
+[[ $(abandoned 0) == "waiting 8" ]]
+echo "PASS all database connections work again after requests that nobody waited for"
 shared="SELECT id FROM document WHERE organization='org-first' AND title='Second draft'"
 psql_documents <<<"INSERT INTO document_group_grant SELECT 'org-first', id, 'group-waiting', 'viewer' FROM ($shared) shared"
 wait_for_lock() {
