@@ -83,7 +83,7 @@ def token(org, who, **extra):
         signed = run("openssl","pkeyutl","-sign","-rawin","-inkey","issuer.pem","-in",message.name)
     return payload + "." + encoded(signed)
 
-def request(method="GET", id=None, fields=None, revision=None, key=None, org="org-first", who=actor, expected=200, params=None, path="documents", admin=False):
+def request(method="GET", id=None, fields=None, revision=None, key=None, org="org-first", who=actor, expected=200, params=None, path="documents", admin=False, timeout=5):
     tls = ssl.create_default_context(cafile=root/"ca.crt")
     tls.load_cert_chain(root/"tls.crt",root/"tls.key")
     headers = {"Authorization":"Bearer "+token(org, who, **({"delegated_by":"admin-gateway"} if admin else {})),"Content-Type":"application/json"}
@@ -96,7 +96,7 @@ def request(method="GET", id=None, fields=None, revision=None, key=None, org="or
     target = url.rsplit("/",1)[0] + "/" + path + ("?"+urlencode(query) if query else "")
     try:
         answer = urlopen(Request(target, method=method, headers=headers,
-                                 data=json.dumps(fields).encode() if fields else None), context=tls, timeout=5)
+                                 data=json.dumps(fields).encode() if fields else None), context=tls, timeout=timeout)
     except HTTPError as error:
         answer = error
     with answer:
@@ -368,5 +368,16 @@ def persisted():
     assert request(path=f"draft-key/{doc_id}")["key"] == (root/"persistent-draft-key").read_text()
     print("PASS Documents, imported reviews, revision history and the draft protection key survive runtime restart")
 
+def waited():
+    """The caller holds a lock on the document for longer than a proof lives."""
+    star = "stars/" + (root/"persistent-id").read_text()
+    started = time.monotonic()
+    refused = request("PUT", path=star, who=other, expected=503, timeout=20)
+    assert time.monotonic() - started > 4, "the document was not locked"
+    assert refused["code"] == "DOCUMENTS_UNAVAILABLE"
+    # With a proof that is still valid, a group without access gives none.
+    request("PUT", path=star, who=other, expected=404)
+    print("PASS a proof that expired during a wait does not make a shared document look missing")
+
 if __name__ == "__main__":
-    {"prepare":prepare,"crud":test,"persisted":persisted}[sys.argv[1]]()
+    {"prepare":prepare,"crud":test,"persisted":persisted,"waited":waited}[sys.argv[1]]()

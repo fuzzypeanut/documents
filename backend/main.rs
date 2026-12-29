@@ -53,6 +53,7 @@ struct App {
 struct Claims {
     sub: Uuid,
     organization_id: String,
+    exp: i64,
     device_protocol: Option<String>,
     device_books: Option<Vec<String>>,
     #[serde(skip)]

@@ -1,7 +1,12 @@
 export type Request = <T>(path: string, options?: RequestInit) => Promise<T>;
 
-/** The Gateway reads a request for up to 30 seconds. This leaves the service as long to answer. */
+/** How long a write may take, apart from the time that a slow connection needs for its body. */
 const WRITE_LIMIT = 60_000;
+/** The Gateway reads a request for up to five minutes. That is enough for the largest one, 4 MiB, at 14 KB each second. */
+const BODY_LIMIT = 5 * 60_000;
+const BYTES_PER_MS = 14;
+const uploadTime = (body: RequestInit['body']) =>
+  typeof body === 'string' ? Math.min(Math.ceil(new Blob([body]).size / BYTES_PER_MS), BODY_LIMIT) : 0;
 /** The Gateway sets no limit on an answer, and a large document takes minutes on a slow connection. */
 const READ_LIMIT = 30 * 60_000;
 
@@ -24,7 +29,7 @@ export const PULL_LIMIT = 5 * 60_000;
 // The search for people to share with is a read sent as POST. The shorter limit suits it.
 export function timedRequest(request: Request, writeLimit = WRITE_LIMIT, readLimit = READ_LIMIT): Request {
   return async (path, options = {}) => {
-    const limit = AbortSignal.timeout((options.method ?? 'GET') === 'GET' ? readLimit : writeLimit);
+    const limit = AbortSignal.timeout((options.method ?? 'GET') === 'GET' ? readLimit : writeLimit + uploadTime(options.body));
     try {
       return await request(path, { ...options, signal: options.signal ? AbortSignal.any([options.signal, limit]) : limit });
     } catch (error) {

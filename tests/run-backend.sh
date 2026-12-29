@@ -52,6 +52,19 @@ docker run -d --name "$project-documents" --network "${project}_postgres" --netw
 fixture crud || { docker logs "$project-documents"; docker logs "$project-authorization"; exit 1; }
 docker restart "$project-documents" >/dev/null
 fixture persisted
+# A group that Authorization has not admitted, and a lock that outlives the proof of a request.
+psql_documents() {
+    compose exec -T postgres sh -ec 'export PGUSER=postgres PGPASSWORD="$(cat /run/fp/admin-password)"
+        psql -X -v ON_ERROR_STOP=1 -d fp_documents -qAt'
+}
+shared="SELECT id FROM document WHERE organization='org-first' AND title='Second draft'"
+psql_documents <<<"INSERT INTO document_group_grant SELECT 'org-first', id, 'group-waiting', 'viewer' FROM ($shared) shared"
+psql_documents <<<"BEGIN; $shared FOR UPDATE; SELECT pg_sleep(10); COMMIT" >/dev/null &
+lock=$!
+for _ in $(seq 20); do [[ -n $(psql_documents <<<"$shared FOR UPDATE SKIP LOCKED") ]] || break; done
+fixture waited
+wait "$lock"
+psql_documents <<<"DELETE FROM document_group_grant WHERE group_id='group-waiting'"
 # A successful diagnosis writes one content-free receipt. Denials add none.
 compose exec -T postgres sh -ec 'export PGUSER=postgres PGPASSWORD="$(cat /run/fp/admin-password)"
     psql -X -v ON_ERROR_STOP=1 -d fp_documents -At' <<'SQL' | grep -Fx '1|1'
