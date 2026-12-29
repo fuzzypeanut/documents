@@ -647,6 +647,13 @@ def abandoned():
         except (OSError, AssertionError): pass
     with ThreadPoolExecutor(8) as pool: list(pool.map(ask, range(8)))
 
+def stopped():
+    """The caller stops the database while this request waits in it."""
+    started = time.monotonic()
+    request(expected=503, timeout=100)
+    waited = time.monotonic() - started
+    assert 50 < waited < 80, waited
+
 def waited(expected):
     """The caller holds a lock on the document for longer than a proof lives, and shares it with a group."""
     star = "stars/" + (root/"persistent-id").read_text()
@@ -706,4 +713,4 @@ def audit():
     server.serve_forever()
 
 if __name__ == "__main__":
-    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"losses":removed_at_once,"stalled":stalled,"abandoned":abandoned,"star":star,"groups":groups,"audited":audited,"audit":audit,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()
+    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"losses":removed_at_once,"stalled":stalled,"abandoned":abandoned,"stopped":stopped,"star":star,"groups":groups,"audited":audited,"audit":audit,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()

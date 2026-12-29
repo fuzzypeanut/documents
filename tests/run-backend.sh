@@ -115,6 +115,22 @@ SQL
 sleep 2
 [[ $(abandoned 0) == "waiting 8" ]]
 echo "PASS all database connections work again after requests that nobody waited for"
+# The database stops while a request waits in it, and goes on later.
+psql_documents <<<"BEGIN; LOCK TABLE document; SELECT pg_sleep(8); COMMIT" >/dev/null &
+lock=$!
+sleep 1
+fixture stopped &
+stopped=$!
+sleep 4
+docker pause "$project-postgres-1" >/dev/null
+ended=0
+wait "$stopped" || ended=$?
+docker unpause "$project-postgres-1" >/dev/null
+wait "$lock"
+[[ $ended == 0 ]]
+sleep 2
+[[ $(abandoned 0) == "waiting 8" ]]
+echo "PASS a request ends when the database does not answer, and the service works again afterwards"
 shared="SELECT id FROM document WHERE organization='org-first' AND title='Second draft'"
 # While the service finds out about groups, it holds no lock on the document.
 grouped() {
