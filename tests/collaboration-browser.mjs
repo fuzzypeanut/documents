@@ -222,7 +222,8 @@ try {
       await new Promise(resolve=>setTimeout(resolve,100));
     }
     assert.equal((await call(peer,at(id))).status,404);
-    await peer.waitForURL(workspace,{timeout:15_000});
+    await peer.getByRole('heading',{name:'You no longer have access to this document'}).waitFor({timeout:20_000});
+    assert.ok(!(await peer.locator('.fp-app').textContent()).includes('Group witness'));
     assert.equal((await call(peer,'/draft-key/'+id)).status,404);
     assert.equal((await call(peer,'/comments/'+id)).status,404);
     assert.equal((await call(peer,stream(id)+'?version=0')).status,404);
