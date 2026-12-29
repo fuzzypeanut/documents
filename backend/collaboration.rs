@@ -172,6 +172,8 @@ pub(super) async fn push(
     let size = stored_size(&app.db, tenant, id, None).await?;
     let mut memory = json::WORK.reserve(Some(who.sub), apply_memory(size + body.len())).await?;
     let groups=groups::decide(&app,&who,id).await?;
+    // Before the place for applying, so that smaller edits of others need not wait.
+    let _turn = json::turn(size + body.len()).await?;
     let permit = APPLYING.reserve(Some(who.sub), PLACE).await?;
     let mut tx = app.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")

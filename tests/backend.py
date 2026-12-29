@@ -564,6 +564,10 @@ def heavy():
     content = {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":f"Paragraph {n}"}]} for n in range(40_000)]}
     data = json.dumps({"title":"Large","content":content}).encode()
     together("large saves of two members", [("POST", "documents", data, who) for who in (actor, other)] * 3, {201}, {201})
+    # Many small values take the most memory in PostgreSQL, which has one limit for all applications.
+    dense = {"type":"paragraph","attrs":dict.fromkeys(("indent","firstIndent","rightIndent","spaceBefore","spaceAfter","lineHeight"), 1)}
+    dense = json.dumps({"title":"Dense","content":{"type":"doc","content":[dense] * 49_000}}, separators=(",",":")).encode()
+    together("dense saves of two members", [("POST", "documents", dense, who) for who in (actor, other)] * 3, {201}, {201})
     assert send("POST", "documents", data)[0] == 201
 
 def bounds():

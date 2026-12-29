@@ -76,7 +76,7 @@ impl office::Provider for App {
     async fn create(&self, tx: &mut Transaction<'_,Postgres>, who: &Claims, title: &str, source: Option<&[u8]>)
         -> Result<office::Resource,office::Fault>
     {
-        let mut _memory = None;
+        let (mut _memory, mut _turn) = (None, None);
         let (content, action) = if let Some(bytes) = source {
             let bundle: Bundle = serde_json::from_slice(bytes).map_err(|_| office::FAILED)?;
             // Import cannot attribute an existing discussion to its original canonical users.
@@ -90,6 +90,7 @@ impl office::Provider for App {
             if size.written > MAX_CONTENT { return Err(office::FAILED); }
             // At most two transfers run at once, so the others still get a database connection while this one waits.
             _memory = Some(json::WORK.reserve(Some(who.sub), size.bytes + content.len() * 3).await.map_err(Fault::from)?);
+            _turn = json::turn(content.len()).await.map_err(Fault::from)?;
             (content,"import")
         } else {
             (r#"{"type":"doc","content":[{"type":"paragraph"}]}"#,"create")

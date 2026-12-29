@@ -235,6 +235,11 @@ echo "PASS the application has no more rights on its tables than it needs"
 # Only the request whose database was stopped ran into the time limit.
 [[ $(docker logs "$project-documents" 2>&1 | grep -c "a request was ended") == 1 ]]
 echo "PASS no other request ran into the time limit"
+# Every application uses this PostgreSQL. When the kernel ends one of its processes for its memory, all of them are interrupted.
+compose logs --no-color postgres >"$root/postgres.log" 2>&1
+grep -q "ready to accept connections" "$root/postgres.log"
+! grep "terminated by signal" "$root/postgres.log" || exit 1
+echo "PASS large requests leave PostgreSQL enough memory"
 # One record that Audit never takes does not hold back the later ones.
 fixture audited
 docker run -d --name "$project-audit" --network "container:$project-authorization" --user 999:999 -v "$root/client:/fixture:ro" \

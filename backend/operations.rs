@@ -284,6 +284,7 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
     hash.update(&body);
     let digest = hash.finalize();
     let groups = if expected.is_some() { groups::decide(app,who,source).await? } else { groups::Decision::default() };
+    let _turn = json::turn(input.as_ref().map_or(0, |(_, content, ..)| content.len())).await?;
     let mut tx = app.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("{}/{}/{request}", scope.0, scope.1)).execute(&mut *tx).await?;
