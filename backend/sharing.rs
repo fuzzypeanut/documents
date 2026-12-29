@@ -168,6 +168,8 @@ pub(super) async fn change(
         return Ok(Json(json!({"saved":true})));
     }
     eligible?;
+    // Who received or lost access, for the audit.
+    let entry = json!({"recipient":grant.recipient,"groupId":grant.group_id,"role":role});
     if let Some(group)=grant.group_id {
         if let Some(role)=role {
             let changed=sqlx::query(
@@ -204,8 +206,8 @@ pub(super) async fn change(
         }
     }
     sqlx::query("INSERT INTO document_mutation (organization,actor,request_id,document_id,action,request_digest,status,result)
-                 VALUES ($1,$2,$3,$4,$5,$6,200,'null'::jsonb)")
-        .bind(tenant).bind(who.sub).bind(request).bind(id).bind(operation).bind(digest.as_slice()).execute(&mut *tx).await?;
+                 VALUES ($1,$2,$3,$4,$5,$6,200,$7)")
+        .bind(tenant).bind(who.sub).bind(request).bind(id).bind(operation).bind(digest.as_slice()).bind(entry).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"saved":true})))
 }

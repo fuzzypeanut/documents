@@ -13,7 +13,7 @@ documents=${FP_TEST_DOCUMENTS_IMAGE:-fuzzypeanut-documents:implementation}
 memory=$(sed -n 's/.*"memoryMiB":\([0-9]*\).*/\1m/p' "$tests/../package.py")
 compose() { docker compose -p "$project" -f components/deploy/compose.yaml -f components/deploy/tests/compose.test.yaml "$@"; }
 cleanup() {
-    docker rm -f "$project-documents" "$project-authorization" "$project-identity" >/dev/null 2>&1 || true
+    docker rm -f "$project-documents" "$project-audit" "$project-authorization" "$project-identity" >/dev/null 2>&1 || true
     compose down --volumes >/dev/null 2>&1 || true
     docker run --rm --network none -v "$root:/fixture" --entrypoint sh "$postgres" -ec 'find /fixture -mindepth 1 -delete'
     rmdir "$root"
@@ -135,6 +135,9 @@ echo "PASS no lock on a document waits for the groups of a member"
 psql_documents <<<"INSERT INTO document_group_grant SELECT 'org-first', id, 'group-' || n, 'viewer' FROM ($shared) shared, generate_series(1,200) n"
 fixture groups
 psql_documents <<<"DELETE FROM document_group_grant WHERE group_id LIKE 'group-%'"
+[[ $(psql_documents <<<"SELECT bool_or(action='share' AND result @> '{\"recipient\":\"46de3c9a-04d8-41ce-a54e-dde67e4dcbac\",\"role\":\"editor\"}'),
+    bool_or(action='read-version' AND result->'version' IS NOT NULL) FROM document_mutation") == "t|t" ]]
+echo "PASS the records say who received which role, and that an earlier version was read"
 # A group that Authorization has not admitted, and a lock that outlives the proof of a request.
 psql_documents <<<"INSERT INTO document_group_grant SELECT 'org-first', id, 'group-waiting', 'viewer' FROM ($shared) shared"
 wait_for_lock() {
@@ -180,6 +183,15 @@ SELECT has_table_privilege(runtime, 'editor_setting_audit', 'UPDATE, DELETE, TRU
 FROM (SELECT rolname AS runtime FROM pg_roles WHERE rolname IN ('fp_documents_r', 'fp_documents_runtime')) roles;
 SQL
 echo "PASS the application cannot change its settings receipts or audit rows"
+# One record that Audit never takes does not hold back the later ones.
+fixture audited
+docker run -d --name "$project-audit" --network "container:$project-authorization" --user 999:999 -v "$root/client:/fixture:ro" \
+    -v "$tests:/tests:ro" "$python" python -B /tests/backend.py audit >/dev/null
+docker restart "$project-documents" >/dev/null
+undelivered="SELECT count(*) FROM document_mutation WHERE organization='org-first' AND audit_delivered_at IS NULL"
+for _ in $(seq 60); do [[ $(psql_documents <<<"$undelivered") == 1 ]] && break; sleep 1; done
+[[ $(psql_documents <<<"$undelivered") == 1 ]] || { docker logs --tail 5 "$project-documents"; docker logs "$project-audit"; exit 1; }
+echo "PASS a record that Audit refuses does not hold back the later ones"
 
 # Validate only the synthetic settings transcript. Keep service keys out of this container.
 docker run --rm -i -v "$tests/manifest-requirements.lock:/requirements.lock:ro" \

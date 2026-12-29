@@ -630,5 +630,33 @@ def groups():
         request(path="library", params={"view":view}, who=other)
     print("PASS many shared groups do not end the lists of other members")
 
+def audited():
+    """The next start of the service delivers its audit records to the stub below."""
+    config = json.loads((root/"application.json").read_text())
+    write("application.json", {**config, "organization":"org-first",
+        "audit":{"origin":"https://fp-client:8444", "issuer":"documents", "key":encoded((root/"readiness.pk8").read_bytes())}})
+
+def audit():
+    """Platform Audit, which never takes the oldest record."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    never = []
+    class Stub(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *_): pass
+        def do_POST(self):
+            event = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            never[:] = never or [event["id"]]
+            answer = b"{}"
+            self.send_response(409 if event["id"] in never else 201)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(answer)))
+            self.end_headers()
+            self.wfile.write(answer)
+    server = ThreadingHTTPServer(("", 8444), Stub)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(root/"tls.crt", root/"tls.key")
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    server.serve_forever()
+
 if __name__ == "__main__":
-    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"abandoned":abandoned,"star":star,"groups":groups,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()
+    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"abandoned":abandoned,"star":star,"groups":groups,"audited":audited,"audit":audit,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()

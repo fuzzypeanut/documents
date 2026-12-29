@@ -172,6 +172,9 @@ async fn list_or_open(app: &App, who: &Claims, query: Lookup) -> Result<Response
                 .bind(binding_scope.0).bind(binding_scope.1).bind(id).bind(&decision.matched_group_ids).bind(version)
                 .fetch_optional(db).await?.ok_or(MISSING)?;
             memory.keep(revision.1.len());
+            // Earlier versions can hold what was removed before the document was shared, so reading one is in the audit.
+            record(&mut *db.acquire().await?, who, id, Uuid::new_v4(), "read-version", &Sha256::digest(version.to_be_bytes()),
+                StatusCode::OK, &json!({"version":version})).await?;
             stored_result(json!({"revision":version,"title":revision.0,"createdAt":revision.2,"actorId":revision.3}), "content", revision.1, memory)
         }
         _ => Err(INVALID),
