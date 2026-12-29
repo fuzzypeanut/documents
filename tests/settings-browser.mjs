@@ -12,7 +12,9 @@ async function open() {
   const page = await context.newPage();
   await page.route('https://fixture.test/**', route => route.request().url().endsWith('main.js')
     ? route.fulfill({path:'/dist/main.js',contentType:'text/javascript'})
-    : route.fulfill({contentType:'text/html',body:'<main></main>'}));
+    // The Shell's policy, from components/gateway/src/browser.rs in the platform.
+    : route.fulfill({contentType:'text/html',body:'<main></main>',headers:{'content-security-policy':
+      "default-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"}}));
   await page.exposeFunction('settings', (path, body) => {
     if (path === '/settings/effective') {
       return {values:Object.fromEntries(Object.entries(snapshot.values).map(([k,value]) => [k,{value,source:'personal'}]))};
@@ -368,6 +370,88 @@ async function duplicate() {
   assert.ok(one && one === two);
   console.log('PASS duplicating again after no answer repeats the same request');
 }
+// The Shell's policy refuses style elements and attributes. Paragraph styles and the paper size must work all the same,
+// only inside the editor, and be gone with it.
+async function styles() {
+  const page = await open();
+  const start = () => page.evaluate(async () => {
+    const {mount} = await import('/main.js');
+    window.refused ??= [];
+    document.addEventListener('securitypolicyviolation', event => window.refused.push(event.violatedDirective + ' ' + event.sample + ' ' + event.lineNumber));
+    const paragraph = (text, attrs) => ({type:'paragraph', attrs, content:[{type:'text', text}]});
+    window.editors = [];
+    for (const [index, size] of ['a4', 'a5'].entries()) {
+      const target = document.querySelector('main').appendChild(document.createElement('section'));
+      const id = '00000000-0000-4000-8000-00000000000' + index;
+      window.editors.push(await mount(target, {
+        organization:'example', location:'/document/' + id, user:{actorId:'one'}, navigate:()=>true,
+        async request(path) {
+          if (path === '/settings/effective') return {values:{}};
+          if (path === '/settings/personal') return {revision:0, values:{}};
+          if (path.startsWith('/documents?')) return {id, revision:1, title:'Styles', role:'owner',
+            createdAt:'2026-01-01T00:00:00Z', updatedAt:'2026-01-01T00:00:00Z', content:{type:'doc',
+              attrs:{page:{size, orientation:'landscape', margins:{top:90, right:72, bottom:72, left:54}, color:'#ffffff'}},
+              content:[paragraph('Title', {style:'title'}), paragraph('Heading', {style:'h1'}), paragraph('Body', {align:'right'})]}};
+          if (path.startsWith('/draft-key/')) return {key:'A'.repeat(43)};
+          return {items:[], entries:[]};
+        },
+      }));
+    }
+    // What another application or the Shell shows.
+    const outside = document.body.appendChild(document.createElement('div'));
+    outside.className = 'fp-editor';
+    outside.append(document.createElement('h1'));
+  });
+  await start();
+  await page.locator('section .fp-editor h1').nth(1).waitFor();
+  const look = selector => page.locator(selector).evaluateAll(nodes => nodes.map(node => {
+    const style = getComputedStyle(node);
+    return [style.fontSize, style.paddingTop, style.paddingBottom, style.fontWeight].join(' ');
+  }));
+  const pt = (...values) => values.map(value => +(value * 4 / 3).toFixed(4) + 'px').join(' ');
+  const heading = pt(20, 20, 6) + ' 400', title = pt(26, 0, 3) + ' 400', plain = '32px 0px 0px 700';
+  assert.deepEqual(await look('section .fp-editor h1'), [heading, heading]);
+  assert.deepEqual(await look('section .fp-editor p.fp-title'), [title, title]);
+  assert.deepEqual(await look('body > .fp-editor h1'), [plain]);
+  assert.equal(await page.locator('section .fp-editor p').last().evaluate(node => getComputedStyle(node).textAlign), 'right');
+  const sheets = () => page.evaluate(() => document.adoptedStyleSheets.length + document.querySelectorAll('style').length);
+  assert.equal(await sheets(), 2);
+
+  // Closing one of two editors leaves the other one its styles.
+  await page.evaluate(() => window.editors.pop().unmount());
+  assert.deepEqual(await look('section .fp-editor h1'), [heading]);
+  assert.equal(await sheets(), 1);
+
+  // The printed page has the paper size of the document, and its text starts at the document's margins.
+  await page.emulateMedia({media:'print'});
+  await page.evaluate(() => {
+    window.print = () => {
+      const box = selector => document.querySelector('section ' + selector).getBoundingClientRect();
+      window.printed = [box('.fp-page').x, box('.fp-page').y, box('.fp-page').width, box('.fp-page').height, box('.fp-editor p').x, box('.fp-editor p').y].map(Math.round);
+    };
+  });
+  await page.locator('section .fp-editor').click();
+  await page.keyboard.press('Control+p');
+  assert.deepEqual(await page.evaluate(() => window.printed), [0, 0, 1123, 794, 72, 120]);
+  await page.waitForFunction(() => document.adoptedStyleSheets.length === 1);
+  await page.emulateMedia({media:null});
+  const pdf = (await page.pdf({preferCSSPageSize:true})).toString('latin1');
+  const boxes = [...pdf.matchAll(/\/MediaBox\s*\[([^\]]+)\]/g)].map(match => match[1].trim().split(/\s+/).map(Number));
+  assert.equal(boxes.length, 1, 'one sheet of paper');
+  assert.ok(Math.abs(boxes[0][2] - 841.89) < 1 && Math.abs(boxes[0][3] - 595.28) < 1, 'paper size ' + boxes[0]);
+  assert.equal(await sheets(), 1);
+
+  // An editor that is closed while it prints leaves nothing behind.
+  await page.evaluate(() => { window.print = () => { window.during = document.adoptedStyleSheets.length; window.closing = window.editors.pop().unmount(); }; });
+  await page.locator('section .fp-editor').click();
+  await page.keyboard.press('Control+p');
+  await page.evaluate(() => window.closing);
+  assert.equal(await page.evaluate(() => window.during), 2);
+  assert.equal(await sheets(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.className), '');
+  assert.deepEqual(await page.evaluate(() => window.refused), []);
+  console.log('PASS paragraph styles and the paper size under the policy of the Shell, for several editors and only while they are open');
+}
 const read = page => page.locator("button[aria-label=\"Grid view\"]").getAttribute("aria-pressed", {timeout:5000});
 try {
   const first = await open();
@@ -394,5 +478,6 @@ try {
   await unavailable();
   await discarded();
   await duplicate();
+  await styles();
   console.log('PASS migration once, cross-browser preferences, offline warning and cache isolation');
 } finally { await browser.close(); }
