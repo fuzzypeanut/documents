@@ -113,8 +113,8 @@ pub(super) async fn list(
     let size: i64 = sqlx::query_scalar("SELECT coalesce(sum(octet_length(data::text)+64),0)::bigint FROM document_comment
         WHERE organization=$1 AND document_id=$2").bind(&who.organization_id).bind(id).fetch_one(&app.db).await?;
     let mut memory = json::ANSWERS.reserve(Some(who.sub), reading(size as usize)).await?;
+    let decision=groups::decide(&app,&who,id).await?;
     let mut connection=app.db.acquire().await?;
-    let decision=groups::for_document(&app,&mut connection,&who,id).await?;
     let role=groups::role(&mut connection,&who,id,&decision).await?;
     if role.is_none() { return Err(MISSING); }
     let items: String = sqlx::query_scalar(
@@ -136,10 +136,11 @@ pub(super) async fn change(
     let expected = single(&headers,"if-match").and_then(|tag| tag.strip_prefix('"'))
         .and_then(|tag| tag.strip_suffix('"')).and_then(|tag| tag.parse::<i64>().ok()).ok_or(REVISION)?;
     let tenant = &who.organization_id;
+    let groups=groups::decide(&app,&who,id).await?;
     let mut tx = app.db.begin().await?;
     sqlx::query("SELECT id FROM document WHERE organization=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE")
         .bind(tenant).bind(id).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
-    let role=groups::access(&app,&mut tx,&who,id).await?;
+    let role=groups::role(&mut tx,&who,id,&groups).await?;
     let role = role.as_deref().ok_or(MISSING)?;
     if role == "viewer" { return Err(DENIED); }
     let existing: Option<(sqlx::types::Json<Thread>,i64)> = sqlx::query_as(

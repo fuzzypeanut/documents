@@ -64,6 +64,10 @@ pub(super) async fn office_listing(app: &App, who: &Claims, search: &str, after:
         }).collect())
 }
 
+/// Authorization is asked for 32 groups at a time. What is shared only with a group beyond these is not in the lists, but
+/// its link works. The lists of everybody must not fail because many groups are in use.
+const MAX_GROUPS: i64 = 1024;
+
 async fn list(app: &App, who: &Claims, query: Listing, count: i64) -> Result<Vec<Entry>,Fault> {
     let search = query.search.trim();
     let preview = query.view != View::Accessible;
@@ -85,9 +89,8 @@ async fn list(app: &App, who: &Claims, query: Listing, count: i64) -> Result<Vec
         let candidates: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT g.group_id FROM document_group_grant g
              JOIN document d ON (d.organization,d.id)=(g.organization,g.document_id)
-             WHERE g.organization=$1 AND d.deleted_at IS NULL AND d.actor<>$2 LIMIT 129")
-            .bind(&who.organization_id).bind(who.sub).fetch_all(&app.db).await?;
-        if candidates.len()>128 { return Err(UNAVAILABLE); }
+             WHERE g.organization=$1 AND d.deleted_at IS NULL AND d.actor<>$2 ORDER BY g.group_id LIMIT $3")
+            .bind(&who.organization_id).bind(who.sub).bind(MAX_GROUPS).fetch_all(&app.db).await?;
         groups::authorized_matches(app,who,&candidates).await?.matched_group_ids
     };
     let statement = format!(
@@ -113,11 +116,12 @@ pub(super) async fn star(
     State(app): State<Arc<App>>, RoutePath(id): RoutePath<Uuid>, method: Method, headers: HeaderMap,
 ) -> Result<Json<Value>, Fault> {
     let who = actor(&app, &headers).await?;
+    let groups=groups::decide(&app,&who,id).await?;
     let mut tx = app.db.begin().await?;
     let scope = (&who.organization_id, id, who.sub);
     sqlx::query("SELECT id FROM document WHERE organization=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE")
         .bind(scope.0).bind(scope.1).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
-    let role=groups::access(&app,&mut tx,&who,id).await?;
+    let role=groups::role(&mut tx,&who,id,&groups).await?;
     if role.is_none() { return Err(MISSING); }
     let statement = match method {
         Method::PUT => "INSERT INTO document_star (organization,document_id,actor) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",

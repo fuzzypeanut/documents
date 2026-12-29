@@ -147,8 +147,9 @@ async fn draft_key_for_document(
     State(app): State<Arc<App>>, axum::extract::Path(id): axum::extract::Path<Uuid>, headers: HeaderMap,
 ) -> Result<Json<Value>,Fault> {
     let who=actor(&app,&headers).await?;
+    let groups=groups::decide(&app,&who,id).await?;
     let mut db=app.db.acquire().await?;
-    match groups::access(&app,&mut db,&who,id).await?.as_deref() {
+    match groups::role(&mut db,&who,id,&groups).await?.as_deref() {
         Some("owner" | "editor") => {},
         Some(_) => return Err(DENIED),
         None => return Err(MISSING),

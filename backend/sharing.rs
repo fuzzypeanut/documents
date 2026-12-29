@@ -119,6 +119,15 @@ pub(super) async fn list(
     Ok(Json(json!({"entries":entries})))
 }
 
+/// Whether the document may be shared with this person or group.
+async fn eligible(app: &App, who: &Claims, id: Uuid, grant: &Grant) -> Result<(), Fault> {
+    let recipient = target(&json!({"recipient":grant.recipient,"groupId":grant.group_id}));
+    let result = directory(app,who,id,json!({"kind":"validate","recipient":recipient})).await?;
+    if result["eligible"] != true { return Err(DENIED); }
+    if let Some(group) = &grant.group_id { groups::matching(app,who,std::slice::from_ref(group)).await?; }
+    Ok(())
+}
+
 pub(super) async fn change(
     State(app): State<Arc<App>>, headers: HeaderMap, RoutePath(id): RoutePath<Uuid>,
     Json(grant): Json<Grant>,
@@ -131,7 +140,6 @@ pub(super) async fn change(
         return Err(INVALID);
     }
     let request = single(&headers, "idempotency-key").and_then(|value| Uuid::parse_str(value).ok()).ok_or(INVALID)?;
-    let mut tx = app.db.begin().await?;
     let tenant = &who.organization_id;
     let (operation, role) = match grant.role.as_str() {
         Some(role) => (if grant.group_id.is_some() {"share-group"} else {"share"}, Some(role)),
@@ -140,6 +148,12 @@ pub(super) async fn change(
     let mut hash = Sha256::new();
     hash.update(serde_json::to_vec(&(id, operation, grant.recipient, &grant.group_id, role)).map_err(|_| INVALID)?);
     let digest = hash.finalize();
+    // Asked before the transaction, so that no lock waits for the answer. It counts only for the owner, below.
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT actor FROM document WHERE organization=$1 AND id=$2 AND deleted_at IS NULL")
+        .bind(tenant).bind(id).fetch_optional(&app.db).await?;
+    if owner != Some(who.sub) { return Err(MISSING); }
+    let eligible = if role.is_some() { eligible(&app,&who,id,&grant).await } else { Ok(()) };
+    let mut tx = app.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("{tenant}/{}/{request}",who.sub)).execute(&mut *tx).await?;
     let owner: Option<Uuid> = sqlx::query_scalar(
@@ -153,14 +167,9 @@ pub(super) async fn change(
         if previous.as_slice() != digest.as_slice() { return Err(REPLAY); }
         return Ok(Json(json!({"saved":true})));
     }
-    if role.is_some() {
-        let recipient = target(&json!({"recipient":grant.recipient,"groupId":grant.group_id}));
-        let result = directory(&app,&who,id,json!({"kind":"validate","recipient":recipient})).await?;
-        if result["eligible"] != true { return Err(DENIED); }
-    }
+    eligible?;
     if let Some(group)=grant.group_id {
         if let Some(role)=role {
-            groups::matching(&app,&who,std::slice::from_ref(&group)).await?;
             let changed=sqlx::query(
                 "INSERT INTO document_group_grant (organization,document_id,group_id,role)
                  SELECT $1,$2,$3,$4 WHERE

@@ -76,7 +76,7 @@ def token(org, who, **extra):
     claims = encoded(json.dumps(dict(iss="fixture-issuer", aud="fp.authorization", sub=who, scope="authorization:check",
         iat=now, nbf=now, exp=now+5, jti=str(uuid4()), organization_id=org, action=action,
         resource_owner="org.fuzzypeanut.documents",resource_type="platform.route",resource_id="personal",
-        capability_version="1.0.0", **extra)).encode())
+        capability_version="1.0.0") | extra).encode())
     payload = f"{header}.{claims}"
     from tempfile import NamedTemporaryFile
     with NamedTemporaryFile(dir=root) as message:
@@ -85,10 +85,10 @@ def token(org, who, **extra):
         signed = run("openssl","pkeyutl","-sign","-rawin","-inkey","issuer.pem","-in",message.name)
     return payload + "." + encoded(signed)
 
-def request(method="GET", id=None, fields=None, revision=None, key=None, org="org-first", who=actor, expected=200, params=None, path="documents", admin=False, timeout=5):
+def request(method="GET", id=None, fields=None, revision=None, key=None, org="org-first", who=actor, expected=200, params=None, path="documents", admin=False, timeout=5, age=0):
     tls = ssl.create_default_context(cafile=root/"ca.crt")
     tls.load_cert_chain(root/"tls.crt",root/"tls.key")
-    headers = {"Authorization":"Bearer "+token(org, who, **({"delegated_by":"admin-gateway"} if admin else {})),"Content-Type":"application/json"}
+    headers = {"Authorization":"Bearer "+token(org, who, **({"delegated_by":"admin-gateway"} if admin else {}), **({"exp":int(time.time())-age} if age else {})),"Content-Type":"application/json"}
     if method != "GET":
         headers["Idempotency-Key"] = key or str(uuid4())
     if revision:
@@ -615,10 +615,20 @@ def waited(expected):
     if expected == 200:
         print("PASS the owner and a direct editor keep their access when their proof expired during a wait")
         return
-    assert answer["code"] == "DOCUMENTS_UNAVAILABLE"
-    # With a proof that is still valid, a group without access gives none.
-    request("PUT", path=star, who=other, expected=404)
-    print("PASS a proof that expired during a wait does not make a shared document look missing")
+    # Authorization was asked before the wait, so the answer is about the member and not about an old proof.
+    assert answer["code"] == "DOCUMENT_NOT_FOUND"
+    # A proof that ran out on the way says nothing about the member.
+    assert request(age=1, expected=503)["code"] == "DOCUMENTS_UNAVAILABLE"
+    print("PASS a group without access gives none, also after a wait")
+
+def star():
+    request("PUT", path="stars/" + (root/"persistent-id").read_text(), timeout=30)
+
+def groups():
+    """The caller shared a document with more groups than Authorization is asked for at once."""
+    for view in ("shared", "recent"):
+        request(path="library", params={"view":view}, who=other)
+    print("PASS many shared groups do not end the lists of other members")
 
 if __name__ == "__main__":
-    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"abandoned":abandoned,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()
+    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"abandoned":abandoned,"star":star,"groups":groups,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()

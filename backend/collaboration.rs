@@ -1,20 +1,16 @@
 use super::*;
 use axum::extract::Path as RoutePath;
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
 
 // Matches SCHEMA_VERSION in src/model/document.ts. The step authority test compares them.
 const SCHEMA_VERSION: i64 = 1;
 const MAX_STEPS: usize = 32;
 const RETAINED_STEPS: i64 = 2048;
 const MAX_STEP_BYTES: usize = 4_000_000;
-static APPLY_SLOTS: Semaphore = Semaphore::const_new(2);
-const SLOT_WAIT: Duration = Duration::from_secs(2);
-
-// Several members typing at once queue here briefly. Refusing at once made their editors show Offline and back off.
-async fn apply_slot(slots: &Semaphore, wait: Duration) -> Result<tokio::sync::SemaphorePermit<'_>, Fault> {
-    tokio::time::timeout(wait, slots.acquire()).await.ok().and_then(|slot| slot.ok()).ok_or(UNAVAILABLE)
-}
+/// Two pushes are applied at once, and one member has at most one of these places. Several members typing at once queue here
+/// briefly. Refusing at once made their editors show Offline and back off.
+static APPLYING: json::Budget = json::Budget::new(2 * PLACE);
+const PLACE: usize = 1024;
 
 const RESYNC: Fault = Fault(StatusCode::CONFLICT, "COLLABORATION_RESET",
     "The shared document changed beyond retained editing history.");
@@ -106,12 +102,12 @@ pub(super) async fn pull(
 ) -> Result<Response, Fault> {
     let who = actor(&app, &headers).await?;
     if cursor.version < 0 { return Err(INVALID); }
+    let decision=groups::decide(&app,&who,id).await?;
     let mut tx = app.db.begin().await?;
     // Keep the permission and version observations consistent with the returned steps.
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx).await?;
     let tenant = &who.organization_id;
-    let decision=groups::for_document(&app,&mut tx,&who,id).await?;
     let (version, floor, revision, title, role): (i64, i64, i64, String, Option<String>) =
         sqlx::query_as("SELECT collaboration_version,collaboration_floor,revision,title,document_role($1,$2,$3,$4)
                         FROM document WHERE organization=$1 AND id=$2 AND deleted_at IS NULL")
@@ -168,7 +164,8 @@ pub(super) async fn push(
     let tenant = &who.organization_id;
     let size = stored_size(&app.db, tenant, id, None).await?;
     let mut memory = json::WORK.reserve(Some(who.sub), apply_memory(size + body.len())).await?;
-    let permit = apply_slot(&APPLY_SLOTS, SLOT_WAIT).await?;
+    let groups=groups::decide(&app,&who,id).await?;
+    let permit = APPLYING.reserve(Some(who.sub), PLACE).await?;
     let mut tx = app.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("{tenant}/{}/{request}",who.sub)).execute(&mut *tx).await?;
@@ -176,7 +173,7 @@ pub(super) async fn push(
         "SELECT revision,collaboration_version,collaboration_floor FROM document
          WHERE organization=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE")
         .bind(tenant).bind(id).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
-    let role=groups::access(&app,&mut tx,&who,id).await?;
+    let role=groups::role(&mut tx,&who,id,&groups).await?;
     match role.as_deref() {
         Some("owner" | "editor") => {},
         Some(_) => return Err(DENIED),
@@ -262,11 +259,11 @@ pub(super) async fn presence(
         return Err(INVALID);
     }
     let tenant = &who.organization_id;
+    let decision=groups::decide(&app,&who,id).await?;
     let mut tx = app.db.begin().await?;
     let version: i64 = sqlx::query_scalar(
         "SELECT collaboration_version FROM document WHERE organization=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE")
         .bind(tenant).bind(id).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
-    let decision=groups::for_document(&app,&mut tx,&who,id).await?;
     let role=groups::role(&mut tx,&who,id,&decision).await?;
     match role.as_deref() {
         Some("owner" | "editor") => {},
@@ -295,15 +292,19 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_push_waits_for_a_slot_and_gives_up_after_the_limit() {
-        let slots = Semaphore::const_new(1);
-        let busy = apply_slot(&slots, SLOT_WAIT).await.ok().unwrap();
-        assert!(apply_slot(&slots, Duration::from_millis(20)).await.is_err());
-        let (waited, ()) = tokio::join!(apply_slot(&slots, SLOT_WAIT), async {
+    async fn one_member_leaves_a_place_for_the_pushes_of_others() {
+        let (one, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let place = |member| APPLYING.reserve(Some(member), PLACE);
+        let first = place(one).await.unwrap();
+        assert!(APPLYING.reserve_now(Some(one), PLACE).await.is_err());
+        let second = APPLYING.reserve_now(Some(other), PLACE).await.unwrap();
+        // The next push of the same member waits until the first one is done.
+        let (waited, ()) = tokio::join!(place(one), async {
             tokio::time::sleep(Duration::from_millis(20)).await;
-            drop(busy);
+            drop(first);
         });
         assert!(waited.is_ok());
+        drop(second);
     }
 
     #[test]

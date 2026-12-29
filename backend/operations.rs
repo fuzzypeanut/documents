@@ -105,10 +105,7 @@ const PREVIOUS_TREE: usize = 64 * 1024 * 1024;
 async fn list_or_open(app: &App, who: &Claims, query: Lookup) -> Result<Response, Fault> {
     if query.operation.is_some() { return Err(INVALID); }
     let db=&app.db;
-    let decision=if let Some(id)=query.id {
-        let mut connection=db.acquire().await?;
-        groups::for_document(app,&mut connection,who,id).await?
-    } else { groups::Decision::default() };
+    let decision=if let Some(id)=query.id { groups::decide(app,who,id).await? } else { groups::Decision::default() };
     let binding_scope = (&who.organization_id, who.sub);
     if query.history == Some(true) || query.revision.is_some() {
         let id = query.id.ok_or(INVALID)?;
@@ -283,6 +280,7 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
     hash.update(serde_json::to_vec(&(action, query.id, expected)).map_err(|_| INVALID)?);
     hash.update(&body);
     let digest = hash.finalize();
+    let groups = if expected.is_some() { groups::decide(app,who,source).await? } else { groups::Decision::default() };
     let mut tx = app.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("{}/{}/{request}", scope.0, scope.1)).execute(&mut *tx).await?;
@@ -293,7 +291,7 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
             "SELECT actor,revision,deleted_at IS NOT NULL FROM document WHERE organization=$1 AND id=$2 FOR UPDATE")
             .bind(scope.0).bind(source).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
         // Re-evaluate after obtaining the row lock shared by grants and writes.
-        let role = groups::access(app,&mut tx,who,source).await?;
+        let role = groups::role(&mut tx,who,source,&groups).await?;
         let role = if deleted && action == "delete" && source_owner == who.sub {
             "owner"
         } else {

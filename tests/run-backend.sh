@@ -60,7 +60,6 @@ sleep 2
 docker stats --no-stream --format '{{.MemUsage}}' "$project-documents" | awk '{ used=$1; sub(/MiB$/,"",used); exit !($1 ~ /MiB$/ && used+0 < 64) }' ||
     { docker stats --no-stream "$project-documents"; exit 1; }
 echo "PASS the service gives the memory of large requests back"
-# A group that Authorization has not admitted, and a lock that outlives the proof of a request.
 psql_documents() {
     compose exec -T postgres sh -ec 'export PGUSER=postgres PGPASSWORD="$(cat /run/fp/admin-password)"
         psql -X -v ON_ERROR_STOP=1 -d fp_documents -qAt'
@@ -110,6 +109,33 @@ sleep 2
 [[ $(abandoned 0) == "waiting 8" ]]
 echo "PASS all database connections work again after requests that nobody waited for"
 shared="SELECT id FROM document WHERE organization='org-first' AND title='Second draft'"
+# While the service finds out about groups, it holds no lock on the document.
+grouped() {
+    psql_documents <<SQL &
+BEGIN;
+LOCK TABLE document_group_grant;
+DO \$\$ BEGIN
+    FOR half_second IN 1..60 LOOP
+        PERFORM pg_stat_clear_snapshot();
+        EXIT WHEN EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock');
+        PERFORM pg_sleep(0.5);
+    END LOOP;
+END \$\$;
+SELECT 'waiting ' || count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock';
+SELECT 'free ' || count(*) FROM ($shared FOR UPDATE SKIP LOCKED) free;
+COMMIT;
+SQL
+    local lock=$!
+    sleep 2
+    fixture star
+    wait "$lock"
+}
+[[ $(grouped) == $'waiting 1\nfree 1' ]]
+echo "PASS no lock on a document waits for the groups of a member"
+psql_documents <<<"INSERT INTO document_group_grant SELECT 'org-first', id, 'group-' || n, 'viewer' FROM ($shared) shared, generate_series(1,200) n"
+fixture groups
+psql_documents <<<"DELETE FROM document_group_grant WHERE group_id LIKE 'group-%'"
+# A group that Authorization has not admitted, and a lock that outlives the proof of a request.
 psql_documents <<<"INSERT INTO document_group_grant SELECT 'org-first', id, 'group-waiting', 'viewer' FROM ($shared) shared"
 wait_for_lock() {
     # Both requests wait before the time counts, however long their container takes to start.
@@ -131,7 +157,7 @@ SQL
     fixture waited "$1"
     wait "$lock"
 }
-wait_for_lock 503
+wait_for_lock 404
 psql_documents <<<"INSERT INTO document_grant (organization,document_id,recipient,role)
     SELECT 'org-first', id, '46de3c9a-04d8-41ce-a54e-dde67e4dcbac', 'editor' FROM ($shared) shared"
 wait_for_lock 200
