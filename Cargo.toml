@@ -17,9 +17,10 @@ anyhow = "=1.0.102"
 axum = { version = "=0.8.8", features = ["json", "query"] }
 axum-server = { version = "=0.8.0", features = ["tls-rustls-no-provider"] }
 chrono = { version = "=0.4.44", default-features = false, features = ["clock", "serde"] }
+http-body = "=1.1.0"
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.149"
+serde_json = { version = "=1.0.149", features = ["raw_value"] }
 sha2 = "=0.10.9"
 fuzzypeanut-sdk = { git = "https://github.com/fuzzypeanut/fuzzypeanut", rev = "3856585237667eb51fcf155b4a47f934b28a7d50" }
 fp-office-provider = { git = "https://github.com/fuzzypeanut/fuzzypeanut", rev = "3856585237667eb51fcf155b4a47f934b28a7d50" }
