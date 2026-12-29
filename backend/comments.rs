@@ -46,7 +46,7 @@ pub(super) struct ImportedComment {
     quote: String,
     anchor: Anchor,
     body: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "json::at_most::<_, _, 40>")]
     replies: Vec<ImportedReply>,
     #[serde(default)]
     resolved: bool,
@@ -61,12 +61,12 @@ struct ImportedReply {
 
 // ProseMirror counts UTF-16 code units in text, one position for leaf nodes,
 // and two boundary positions for non-root containers.
-fn node_size(node: &Value) -> usize {
-    if let Some(text) = node.get("text").and_then(Value::as_str) {
+fn node_size(node: &json::Tree) -> usize {
+    if let Some(text) = node["text"].as_str() {
         return text.encode_utf16().count();
     }
-    let kind = node.get("type").and_then(Value::as_str);
-    let children = node.get("content").and_then(Value::as_array);
+    let kind = node["type"].as_str();
+    let children = node["content"].as_array();
     match kind {
         Some("doc") => children.map_or(0, |nodes| nodes.iter().map(node_size).sum()),
         Some("image" | "hard_break" | "page_break" | "horizontal_rule") => 1,
@@ -76,7 +76,7 @@ fn node_size(node: &Value) -> usize {
 
 pub(super) async fn insert_imported(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, who: &Claims, document: Uuid,
-    content: &Value, comments: Vec<ImportedComment>,
+    content: &json::Tree<'_>, comments: Vec<ImportedComment>,
 ) -> Result<(), Fault> {
     if comments.is_empty() { return Ok(()); }
     let length = node_size(content);
@@ -108,19 +108,23 @@ pub(super) async fn insert_imported(
 
 pub(super) async fn list(
     State(app): State<Arc<App>>, headers: HeaderMap, RoutePath(id): RoutePath<Uuid>,
-) -> Result<Json<Value>, Fault> {
+) -> Result<Response, Fault> {
     let who = actor(&app, &headers).await?;
+    let size: i64 = sqlx::query_scalar("SELECT coalesce(sum(octet_length(data::text)+64),0)::bigint FROM document_comment
+        WHERE organization=$1 AND document_id=$2").bind(&who.organization_id).bind(id).fetch_one(&app.db).await?;
+    let mut memory = json::ANSWERS.reserve(Some(who.sub), reading(size as usize)).await?;
     let mut connection=app.db.acquire().await?;
     let decision=groups::for_document(&app,&mut connection,&who,id).await?;
     let role=groups::role(&mut connection,&who,id,&decision).await?;
     if role.is_none() { return Err(MISSING); }
-    let items: Vec<(Value,i64)> = sqlx::query_as(
-        "SELECT data,version FROM document_comment
+    let items: String = sqlx::query_scalar(
+        "SELECT coalesce(json_agg(json_build_object('thread',data,'version',version) ORDER BY position),'[]')::text FROM (
+         SELECT data,version,position FROM document_comment
          WHERE organization=$1 AND document_id=$2 AND document_role($1,$2,$3,$4) IS NOT NULL
-         ORDER BY position LIMIT 100",
-    ).bind(&who.organization_id).bind(id).bind(who.sub).bind(&decision.matched_group_ids).fetch_all(&mut *connection).await?;
-    Ok(Json(json!({"items":items.into_iter().map(|(thread,version)|
-        json!({"thread":thread,"version":version})).collect::<Vec<_>>()})))
+         ORDER BY position LIMIT 100) comments",
+    ).bind(&who.organization_id).bind(id).bind(who.sub).bind(&decision.matched_group_ids).fetch_one(&mut *connection).await?;
+    memory.keep(items.len());
+    stored_result(json!({}), "items", items, memory)
 }
 
 pub(super) async fn change(

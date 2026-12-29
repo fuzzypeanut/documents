@@ -18,10 +18,11 @@ struct Rename { title: String }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DocumentInput {
+struct DocumentInput<'a> {
     title: String,
-    content: Value,
-    #[serde(default)]
+    #[serde(borrow)]
+    content: &'a RawValue,
+    #[serde(default, deserialize_with = "json::at_most::<_, _, 100>")]
     imported_comments: Vec<comments::ImportedComment>,
     #[serde(default)]
     use_default_page: bool,
@@ -43,7 +44,8 @@ struct Document {
     #[sqlx(flatten)]
     #[serde(flatten)]
     summary: Summary,
-    content: Value,
+    #[serde(skip)]
+    content: String,
     role: String,
     collaboration_version: i64,
 }
@@ -63,6 +65,41 @@ fn json_result(status: StatusCode, value: Value) -> Response {
     }
     response
 }
+
+/// An answer with a large part that is already JSON text. HEAD is an object with the other fields.
+fn stored_result(head: Value, name: &str, content: String, permit: json::Permit) -> Result<Response, Fault> {
+    let revision = head["revision"].as_i64();
+    let mut head = serde_json::to_string(&head).map_err(|_| UNAVAILABLE)?;
+    head.pop();
+    if head.len() > 1 { head.push(','); }
+    head.push_str(&format!("\"{name}\":"));
+    let content = String::from_utf8(json::compact(content.into_bytes())).map_err(|_| UNAVAILABLE)?;
+    let mut response = Response::new(json::answer([head, content, "}".into()], permit));
+    response.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static("application/json"));
+    if let Some(revision) = revision {
+        response.headers_mut().insert(header::ETAG,
+            format!("\"{revision}\"").parse().expect("numeric revision header"));
+    }
+    Ok(response)
+}
+
+/// The bytes of a stored content as text, 0 for none. Read before the memory is reserved, and that before the content.
+async fn stored_size(db: &PgPool, organization: &str, id: Uuid, version: Option<i64>) -> Result<usize, Fault> {
+    let size: Option<i32> = if let Some(version) = version {
+        sqlx::query_scalar("SELECT octet_length(content::text) FROM document_revision
+            WHERE organization=$1 AND document_id=$2 AND version=$3").bind(organization).bind(id).bind(version)
+    } else {
+        sqlx::query_scalar("SELECT octet_length(content::text) FROM document WHERE organization=$1 AND id=$2")
+            .bind(organization).bind(id)
+    }.fetch_optional(db).await?;
+    Ok(size.unwrap_or(0) as usize)
+}
+
+/// The memory to read a stored text: the row and the text.
+const fn reading(size: usize) -> usize { size * 2 + 64 * 1024 }
+
+/// The memory for the compact tree of a stored text whose exact count is not known yet. The loaded text is counted again.
+fn tree_of(size: usize) -> usize { (size * 12).min(64 * 1024 * 1024) }
 
 async fn list_or_open(app: &App, who: &Claims, query: Lookup) -> Result<Response, Fault> {
     if query.operation.is_some() { return Err(INVALID); }
@@ -111,34 +148,46 @@ async fn list_or_open(app: &App, who: &Claims, query: Lookup) -> Result<Response
             Ok(Json(json!({"items":rows,"nextCursor":next})).into_response())
         }
         (Some(id), None, None) => {
-            let doc: Document = sqlx::query_as(
-                "SELECT id,title,revision,created_at,updated_at,content,collaboration_version,document_role($1,$3,$2,$4) AS role FROM document
+            let mut memory = json::ANSWERS.reserve(Some(who.sub), reading(stored_size(db, binding_scope.0, id, None).await?)).await?;
+            let mut doc: Document = sqlx::query_as(
+                "SELECT id,title,revision,created_at,updated_at,content::text AS content,collaboration_version,document_role($1,$3,$2,$4) AS role FROM document
                  WHERE organization=$1 AND id=$3 AND document_role($1,$3,$2,$4) IS NOT NULL")
                 .bind(binding_scope.0).bind(binding_scope.1).bind(id).bind(&decision.matched_group_ids).fetch_optional(db).await?.ok_or(MISSING)?;
-            Ok(json_result(StatusCode::OK, json!(doc)))
+            let content = std::mem::take(&mut doc.content);
+            memory.keep(content.len());
+            stored_result(json!(doc), "content", content, memory)
         }
         (Some(id), None, Some(version)) if version > 0 => {
-            let revision: (String, Value, chrono::DateTime<chrono::Utc>, Uuid) = sqlx::query_as(
-                "SELECT r.title,r.content,r.occurred_at,r.changed_by FROM document_revision r
+            let size = stored_size(db, binding_scope.0, id, Some(version)).await?;
+            let mut memory = json::ANSWERS.reserve(Some(who.sub), reading(size)).await?;
+            let revision: (String, String, chrono::DateTime<chrono::Utc>, Uuid) = sqlx::query_as(
+                "SELECT r.title,r.content::text,r.occurred_at,r.changed_by FROM document_revision r
                  JOIN document d ON (r.organization,r.actor,r.document_id)=(d.organization,d.actor,d.id)
                  WHERE d.organization=$1 AND d.id=$3 AND document_role($1,$3,$2,$4) IN ('owner','editor') AND r.version=$5")
                 .bind(binding_scope.0).bind(binding_scope.1).bind(id).bind(&decision.matched_group_ids).bind(version)
                 .fetch_optional(db).await?.ok_or(MISSING)?;
-            Ok(json_result(StatusCode::OK, json!({"revision":version,"title":revision.0,"content":revision.1,"createdAt":revision.2,"actorId":revision.3})))
+            memory.keep(revision.1.len());
+            stored_result(json!({"revision":version,"title":revision.0,"createdAt":revision.2,"actorId":revision.3}), "content", revision.1, memory)
         }
         _ => Err(INVALID),
     }
 }
 
 async fn retained_review_version(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, organization: &str, id: Uuid, content: &Value,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, organization: &str, id: Uuid, content: &str,
 ) -> Result<bool, Fault> {
     // The ordinary version-history window bounds exceptional attribution checks.
     sqlx::query_scalar("SELECT EXISTS (SELECT FROM (
         SELECT content FROM document_revision WHERE organization=$1 AND document_id=$2
         ORDER BY version DESC LIMIT 100
-    ) revisions WHERE content=$3)")
+    ) revisions WHERE content=$3::text::jsonb)")
         .bind(organization).bind(id).bind(content).fetch_one(&mut **tx).await.map_err(Into::into)
+}
+
+/// Compares with a stored content within ALLOWED bytes for its tree.
+fn review_transition(previous: &str, allowed: usize, next: &json::Tree, actor: Uuid) -> Result<bool, Fault> {
+    if json::scan(previous.as_bytes(), &LIMITS)?.bytes > allowed { return Err(TOO_LARGE); }
+    Ok(validation::review_transition(Some(&json::Tree::parse(previous.as_bytes())?), next, actor))
 }
 
 fn valid_title(title: String) -> Result<String, Fault> {
@@ -173,6 +222,8 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
         _ => return Err(INVALID),
     };
     let mut rename = None;
+    let source = query.id.unwrap_or_else(Uuid::new_v4);
+    let mut _memory = None;
     let input = if matches!(action, "delete" | "duplicate") {
         if !body.is_empty() { return Err(INVALID); }
         None
@@ -187,8 +238,17 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
         } else {
         let mut input: DocumentInput = serde_json::from_slice(&body).map_err(|_| INVALID)?;
         input.title = valid_title(input.title)?;
-        if (input.use_default_page && (action != "create" || !input.imported_comments.is_empty())) || !validation::document(&input.content) || (action != "create" && !input.imported_comments.is_empty()) { return Err(INVALID); }
-        Some(input)
+        let content = input.content.get();
+        let size = json::scan(content.as_bytes(), &LIMITS)?;
+        let previous = if action == "edit" && validation::mentions_review(content) {
+            let size = stored_size(&app.db, &who.organization_id, source, None).await?;
+            reading(size) + tree_of(size)
+        } else { 0 };
+        // An image is decoded once. The content is written twice on its way to the database.
+        _memory = Some(json::WORK.reserve(Some(who.sub), size.bytes + content.len() * 3 + previous).await?);
+        let tree = json::Tree::parse(content.as_bytes())?;
+        if (input.use_default_page && (action != "create" || !input.imported_comments.is_empty())) || !validation::document(&tree) || (action != "create" && !input.imported_comments.is_empty()) { return Err(INVALID); }
+        Some((input, tree))
         }
     };
     let scope = (&who.organization_id, who.sub);
@@ -199,7 +259,6 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
     let mut tx = app.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("{}/{}/{request}", scope.0, scope.1)).execute(&mut *tx).await?;
-    let source = query.id.unwrap_or_else(Uuid::new_v4);
     let mut owner = who.sub;
     let mut current = None;
     if expected.is_some() {
@@ -240,34 +299,34 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
     };
     match action {
         "create" => {
-            let mut input = input.ok_or(INVALID)?;
-            if input.use_default_page {
-                settings::apply_default(&mut tx, who, &mut input.content).await?;
-                if !validation::document(&input.content) { return Err(INVALID); }
-            }
-            insert_document(&mut tx,who,id,&input.title,&input.content,input.imported_comments).await?;
+            let (input, tree) = input.ok_or(INVALID)?;
+            insert_document(&mut tx,who,id,&input.title,input.content.get(),&tree,input.use_default_page,input.imported_comments).await?;
         }
         "duplicate" => {
-            let (title, content): (String, Value) = sqlx::query_as("SELECT title,content FROM document WHERE organization=$1 AND id=$2")
+            let title: String = sqlx::query_scalar("SELECT title FROM document WHERE organization=$1 AND id=$2")
                 .bind(scope.0).bind(source).fetch_one(&mut *tx).await?;
             let mut title = format!("Copy of {title}");
             let end = title.floor_char_boundary(title.len().min(256));
             title.truncate(end);
-            sqlx::query("INSERT INTO document (organization,actor,id,title,content) VALUES ($1,$2,$3,$4,$5)")
-                .bind(scope.0).bind(owner).bind(id).bind(title).bind(content).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO document (organization,actor,id,title,content)
+                         SELECT $1,$2,$3,$4,content FROM document WHERE organization=$1 AND id=$5")
+                .bind(scope.0).bind(owner).bind(id).bind(title).bind(source).execute(&mut *tx).await?;
         }
         "edit" => {
-            let input = input.ok_or(INVALID)?;
-            let previous: Value = sqlx::query_scalar("SELECT content FROM document WHERE organization=$1 AND id=$2")
-                .bind(scope.0).bind(id).fetch_one(&mut *tx).await?;
-            if !validation::review_transition(Some(&previous), &input.content, who.sub) {
-                // Authorized restoration may recover old review metadata exactly as recorded.
-                if !retained_review_version(&mut tx, scope.0, id, &input.content).await? { return Err(INVALID); }
-            }
-            sqlx::query("UPDATE document SET title=$3,content=$4,revision=$5,updated_at=clock_timestamp(),
+            let (input, tree) = input.ok_or(INVALID)?;
+            let content = input.content.get();
+            if validation::mentions_review(content) {
+                let previous: String = sqlx::query_scalar("SELECT content::text FROM document WHERE organization=$1 AND id=$2")
+                    .bind(scope.0).bind(id).fetch_one(&mut *tx).await?;
+                if !review_transition(&previous, tree_of(previous.len()), &tree, who.sub)? &&
+                    // Authorized restoration may recover old review metadata exactly as recorded.
+                    !retained_review_version(&mut tx, scope.0, id, content).await? { return Err(INVALID); }
+            } else if !validation::review_transition(Some(&json::Tree::Null), &tree, who.sub) { return Err(INVALID); }
+            drop(tree);
+            sqlx::query("UPDATE document SET title=$3,content=$4::text::jsonb,revision=$5,updated_at=clock_timestamp(),
                          collaboration_version=collaboration_version+1,collaboration_floor=collaboration_version+1
                          WHERE organization=$1 AND id=$2")
-                .bind(scope.0).bind(id).bind(input.title).bind(input.content).bind(new_revision)
+                .bind(scope.0).bind(id).bind(input.title).bind(content).bind(new_revision)
                 .execute(&mut *tx).await?;
             sqlx::query("DELETE FROM document_step WHERE organization=$1 AND document_id=$2")
                 .bind(scope.0).bind(id).execute(&mut *tx).await?;
@@ -293,12 +352,20 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
 }
 
 async fn insert_document(tx: &mut sqlx::Transaction<'_,sqlx::Postgres>, who: &Claims,
-    id: Uuid, title: &str, content: &Value, imported_comments: Vec<comments::ImportedComment>) -> Result<(),Fault>
+    id: Uuid, title: &str, content: &str, tree: &json::Tree<'_>, default_page: bool, imported_comments: Vec<comments::ImportedComment>)
+    -> Result<(),Fault>
 {
-    if !validation::review_transition(None,content,who.sub) { return Err(INVALID); }
-    sqlx::query("INSERT INTO document (organization,actor,id,title,content) VALUES ($1,$2,$3,$4,$5)")
-        .bind(&who.organization_id).bind(who.sub).bind(id).bind(title).bind(content).execute(&mut **tx).await?;
-    comments::insert_imported(tx,who,id,content,imported_comments).await?;
+    if !validation::review_transition(None,tree,who.sub) { return Err(INVALID); }
+    let page = if default_page { settings::default_page(tx, who).await? } else { None };
+    if let Some(page) = &page {
+        let page = page.to_string();
+        if !validation::page(&json::Tree::parse(page.as_bytes())?) { return Err(INVALID); }
+    }
+    sqlx::query("INSERT INTO document (organization,actor,id,title,content) VALUES ($1,$2,$3,$4,
+                 CASE WHEN $6::jsonb IS NULL THEN $5::text::jsonb ELSE $5::text::jsonb ||
+                     jsonb_build_object('attrs',coalesce($5::text::jsonb->'attrs','{}') || jsonb_build_object('page',$6::jsonb)) END)")
+        .bind(&who.organization_id).bind(who.sub).bind(id).bind(title).bind(content).bind(page).execute(&mut **tx).await?;
+    comments::insert_imported(tx,who,id,tree,imported_comments).await?;
     Ok(())
 }
 

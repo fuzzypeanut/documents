@@ -9,6 +9,8 @@ postgres=postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf71370
 python=python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 authorization=${FP_TEST_AUTHORIZATION_IMAGE:-fuzzypeanut-authorization:controlled-0004}
 documents=${FP_TEST_DOCUMENTS_IMAGE:-fuzzypeanut-documents:implementation}
+# The service runs with the memory that its package declares.
+memory=$(sed -n 's/.*"memoryMiB":\([0-9]*\).*/\1m/p' "$tests/../package.py")
 compose() { docker compose -p "$project" -f components/deploy/compose.yaml -f components/deploy/tests/compose.test.yaml "$@"; }
 cleanup() {
     docker rm -f "$project-documents" "$project-authorization" "$project-identity" >/dev/null 2>&1 || true
@@ -48,7 +50,7 @@ docker run -d --name "$project-authorization" --network "${project}_postgres" --
 docker run --rm --network "${project}_postgres" -v "$root/client:/fixture:ro" \
     -e FP_DATABASE_URL_FILE=/fixture/documents-migration "$documents" migrate
 docker run -d --name "$project-documents" --network "${project}_postgres" --network-alias client \
-    --read-only --cap-drop ALL --security-opt no-new-privileges -v "$root/client:/run/fp/workload:ro" -v "$root/client:/fixture:ro" "$documents" >/dev/null
+    --memory "$memory" --memory-swap "$memory" --read-only --cap-drop ALL --security-opt no-new-privileges -v "$root/client:/run/fp/workload:ro" -v "$root/client:/fixture:ro" "$documents" >/dev/null
 fixture crud || { docker logs "$project-documents"; docker logs "$project-authorization"; exit 1; }
 docker restart "$project-documents" >/dev/null
 fixture persisted
@@ -89,6 +91,7 @@ SELECT has_table_privilege(runtime, 'editor_setting_audit', 'UPDATE, DELETE, TRU
 FROM (SELECT rolname AS runtime FROM pg_roles WHERE rolname IN ('fp_documents_r', 'fp_documents_runtime')) roles;
 SQL
 echo "PASS the application cannot change its settings receipts or audit rows"
+fixture bounds || { docker inspect "$project-documents" --format '{{json .State}}'; exit 1; }
 
 # Validate only the synthetic settings transcript. Keep service keys out of this container.
 docker run --rm -i -v "$tests/manifest-requirements.lock:/requirements.lock:ro" \

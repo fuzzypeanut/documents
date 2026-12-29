@@ -446,15 +446,12 @@ async fn setup(
     Ok(resolve_override(&layers))
 }
 
-pub(super) async fn apply_default(
+pub(super) async fn default_page(
     db: &mut sqlx::PgConnection,
     who: &Claims,
-    content: &mut Value,
-) -> Result<(), Fault> {
-    if let Some(result) = setup(db, &who.organization_id, Some(who.sub)).await? {
-        content["attrs"]["page"] = page(&result.value)?;
-    }
-    Ok(())
+) -> Result<Option<Value>, Fault> {
+    let result = setup(db, &who.organization_id, Some(who.sub)).await?;
+    result.map(|result| page(&result.value)).transpose()
 }
 
 #[cfg(test)]

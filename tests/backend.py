@@ -1,6 +1,7 @@
 """Use a disposable real Authorization service and PostgreSQL with synthetic actor proofs."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -369,6 +370,73 @@ def persisted():
     assert request(path=f"draft-key/{doc_id}")["key"] == (root/"persistent-draft-key").read_text()
     print("PASS Documents, imported reviews, revision history and the draft protection key survive runtime restart")
 
+def send(method, path, data, kind="application/json", timeout=60, **params):
+    """The status and the text of an answer. The connection must not end without one."""
+    tls = ssl.create_default_context(cafile=root/"ca.crt")
+    tls.load_cert_chain(root/"tls.crt",root/"tls.key")
+    target = url.rsplit("/",1)[0] + "/" + path + ("?"+urlencode(params) if params else "")
+    headers = {"Authorization":"Bearer "+token("org-first", actor),"Content-Type":kind,"Idempotency-Key":str(uuid4())}
+    try:
+        answer = urlopen(Request(target, method=method, headers=headers, data=data), context=tls, timeout=timeout)
+    except HTTPError as error:
+        answer = error
+    with answer:
+        return answer.status, answer.read()
+
+def imported(data):
+    status, answer = send("POST", "imports", json.dumps(dict(name="large.fpdoc", contentType="application/json", size=len(data))).encode())
+    assert status == 201, answer
+    transfer = json.loads(answer)
+    for offset in range(0, len(data), transfer["chunkSize"]):
+        part = data[offset:offset + transfer["chunkSize"]]
+        status, answer = send("PUT", "import", part, "application/octet-stream", id=transfer["id"], offset=offset, sha256=hashlib.sha256(part).hexdigest())
+        assert status == 200, answer
+    return send("POST", "import/complete", b"", id=transfer["id"])
+
+def bounds():
+    """Requests at the size limits. The harness gives the service the memory of its package."""
+    wait_for_documents()
+    def together(count, *args):
+        with ThreadPoolExecutor() as pool:
+            return [answer.result() for answer in [pool.submit(send, *args) for _ in range(count)]]
+    text = lambda words: {"type":"paragraph","content":[{"type":"text","text":words}]}
+    def fill(head, item, tail, size):
+        return (head + item * ((size - len(head) - len(tail)) // len(item)) + tail).encode()
+    small = request("POST", fields={"title":"Small","content":{"type":"doc","content":[text("One")]}}, expected=201)["id"]
+    step = '{"version":0,"clientId":"%s","schemaVersion":1,"steps":[{"stepType":"replace","from":1,"to":1,"slice":{"content":[' % uuid4()
+    for item in ['{"a":1},', '[],', '{"type":"text","text":"a"},']:
+        answers = together(3, "POST", "collaboration/" + small, fill(step, item, '1]}}]}', 3_999_000))
+        assert {status for status, _ in answers} <= {400, 413, 503}, answers
+        answers = together(2, "POST", "documents", fill('{"title":"Many","content":{"type":"doc","content":[', item, '1]}}', 12_000_000))
+        assert {status for status, _ in answers} <= {400, 413, 503}, answers
+        status, answer = imported(fill('{"format":"fuzzypeanut-document","formatVersion":1,"title":"Many","content":{"type":"doc","content":[', item, '1]}}', 8_388_608))
+        assert status in (413, 422, 503), answer
+    print("PASS requests with very many values are refused, and the service goes on")
+
+    content = {"type":"doc","content":[text(f"Paragraph {n}") for n in range(40_000)]}
+    data = json.dumps({"title":"Large","content":content}).encode()
+    answers = together(3, "POST", "documents", data)
+    assert {status for status, _ in answers} <= {201, 503} and any(status == 201 for status, _ in answers), answers
+    large = next(json.loads(answer)["id"] for status, answer in answers if status == 201)
+    answers = together(8, "GET", "documents?id=" + large, None)
+    assert {status for status, _ in answers} <= {200, 503} and any(status == 200 for status, _ in answers), [status for status, _ in answers]
+    opened = next(json.loads(answer) for status, answer in answers if status == 200)
+    assert opened["content"] == content and opened["title"] == "Large" and opened["role"] == "owner"
+    assert request(id=large, params={"revision":1}, timeout=20)["content"] == content
+    bundle = json.dumps(dict(format="fuzzypeanut-document", formatVersion=1, title="Large", content=content), separators=(",",":")).encode()
+    status, answer = imported(bundle)
+    assert status == 201, answer
+    copy = json.loads(answer)["reference"]["id"]
+    assert request(id=copy, timeout=20)["content"] == content
+    status, answer = send("POST", "exports", json.dumps(dict(id=copy, contentType="application/vnd.fuzzypeanut.document+json")).encode())
+    assert status == 201, answer
+    export = json.loads(answer)
+    answers = together(12, "GET", f"export/chunk?id={export['id']}&seq=0", None)
+    assert {status for status, _ in answers} <= {200, 503}, [status for status, _ in answers]
+    part = base64.b64decode(json.loads(next(answer for status, answer in answers if status == 200))["data"])
+    assert export["chunks"] == 1 and json.loads(part) == {**json.loads(bundle), "title":json.loads(part)["title"], "comments":[]}
+    print("PASS large documents are saved, opened, imported and exported within the memory of the service")
+
 def waited(expected):
     """The caller holds a lock on the document for longer than a proof lives, and shares it with a group."""
     star = "stars/" + (root/"persistent-id").read_text()
@@ -388,4 +456,4 @@ def waited(expected):
     print("PASS a proof that expired during a wait does not make a shared document look missing")
 
 if __name__ == "__main__":
-    {"prepare":prepare,"crud":test,"persisted":persisted,"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()
+    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()

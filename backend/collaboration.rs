@@ -27,7 +27,12 @@ pub(super) struct Cursor { version: i64 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct Push { version: i64, client_id: Uuid, steps: Vec<Value>, schema_version: Option<i64> }
+pub(super) struct Push<'a> {
+    version: i64, client_id: Uuid,
+    #[serde(borrow, deserialize_with = "json::at_most::<_, _, MAX_STEPS>")]
+    steps: Vec<&'a RawValue>,
+    schema_version: Option<i64>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -37,34 +42,51 @@ pub(super) struct Presence {
 
 #[derive(sqlx::FromRow)]
 struct StateRow {
-    actor: Uuid, title: String, revision: i64, collaboration_version: i64, collaboration_floor: i64,
+    actor: Uuid, revision: i64, collaboration_version: i64, collaboration_floor: i64,
 }
 
-fn apply(content: Value, steps: Vec<Value>, actor: Uuid) -> Result<(Value, bool), Fault> {
+const MIB: usize = 1024 * 1024;
+
+/// The memory that the editor's own step code gets for BYTES of document and steps.
+fn engine_memory(bytes: usize) -> usize { (16 * MIB + bytes * 64).min(96 * MIB) }
+
+/// The engine beside the stored text, the steps and the result, and afterwards the compact trees instead of the engine.
+fn apply_memory(bytes: usize) -> usize { (engine_memory(bytes) + bytes * 3).min(json::WORK.total()) }
+
+fn apply(content: &str, steps: &str, actor: Uuid) -> Result<(String, bool), Fault> {
+    let result = run_steps(content, steps)?;
+    if result.len() > MAX_CONTENT { return Err(INVALID); }
+    let bytes = content.len() + steps.len();
+    let free = apply_memory(bytes).checked_sub(bytes + result.len()).ok_or(TOO_LARGE)?;
+    let taken = json::scan(result.as_bytes(), &LIMITS)?.bytes;
+    if taken > free { return Err(TOO_LARGE); }
+    let value = json::Tree::parse(result.as_bytes())?;
+    if !validation::document(&value) { return Err(INVALID); }
+    let review_valid = if validation::mentions_review(&result) {
+        review_transition(content, free - taken, &value, actor)?
+    } else { validation::review_transition(Some(&json::Tree::Null), &value, actor) };
+    drop(value);
+    Ok((result, review_valid))
+}
+
+fn run_steps(content: &str, steps: &str) -> Result<String, Fault> {
     let deadline = Instant::now() + Duration::from_millis(700);
     let runtime = rquickjs::Runtime::new().map_err(|_| UNAVAILABLE)?;
-    runtime.set_memory_limit(96 * 1024 * 1024);
+    runtime.set_memory_limit(engine_memory(content.len() + steps.len()));
     runtime.set_max_stack_size(512 * 1024);
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
     let context = rquickjs::Context::full(&runtime).map_err(|_| UNAVAILABLE)?;
-    let source = serde_json::to_string(&content).map_err(|_| INVALID)?;
-    let steps = serde_json::to_string(&steps).map_err(|_| INVALID)?;
-    let result = context.with(|ctx| -> rquickjs::Result<String> {
+    context.with(|ctx| -> rquickjs::Result<String> {
         ctx.eval::<(), _>(include_str!("authority.js"))?;
         let apply: rquickjs::Function = ctx.globals().get("applyDocumentSteps")?;
-        apply.call((source, steps))
-    }).map_err(|_| INVALID)?;
-    if result.len() > MAX_CONTENT { return Err(INVALID); }
-    let value = serde_json::from_str(&result).map_err(|_| INVALID)?;
-    if !validation::document(&value) { return Err(INVALID); }
-    let review_valid = validation::review_transition(Some(&content), &value, actor);
-    Ok((value, review_valid))
+        apply.call((content, steps))
+    }).map_err(|_| INVALID)
 }
 
 pub(super) async fn pull(
     State(app): State<Arc<App>>, RoutePath(id): RoutePath<Uuid>, headers: HeaderMap,
     Query(cursor): Query<Cursor>,
-) -> Result<Json<Value>, Fault> {
+) -> Result<Response, Fault> {
     let who = actor(&app, &headers).await?;
     if cursor.version < 0 { return Err(INVALID); }
     let mut tx = app.db.begin().await?;
@@ -79,8 +101,15 @@ pub(super) async fn pull(
             .bind(tenant).bind(id).bind(who.sub).bind(&decision.matched_group_ids).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
     let role = role.ok_or(MISSING)?;
     if cursor.version < floor || cursor.version > version { return Err(RESYNC); }
-    let rows: Vec<(Value, Uuid)> = sqlx::query_as(
-        "SELECT step,client_id FROM (
+    let size: i64 = if cursor.version == version { 0 } else {
+        sqlx::query_scalar("SELECT coalesce(sum(octet_length(step::text)),0)::bigint FROM (SELECT step FROM document_step
+            WHERE organization=$1 AND document_id=$2 AND version>$3 ORDER BY version LIMIT 32) candidates")
+            .bind(tenant).bind(id).bind(cursor.version).fetch_one(&mut *tx).await?
+    };
+    // The rows, their texts and the joined text.
+    let memory = json::ANSWERS.reserve_now(Some(who.sub), size.min(5_000_000) as usize * 3).await?;
+    let rows: Vec<(String, Uuid)> = sqlx::query_as(
+        "SELECT step::text,client_id FROM (
            SELECT step,client_id,version,sum(octet_length(step::text)) OVER (ORDER BY version) AS bytes FROM (
              SELECT step,client_id,version FROM document_step WHERE organization=$1 AND document_id=$2 AND version>$3
              ORDER BY version LIMIT 32
@@ -100,8 +129,10 @@ pub(super) async fn pull(
     tx.commit().await?;
     let presence: Vec<_> = presence.into_iter().map(|(client,actor,anchor,head)|
         json!({"clientId":client,"user":{"id":actor,"name":"Collaborator"},"anchor":anchor,"head":head})).collect();
-    Ok(Json(json!({"steps":steps,"clientIDs":client_ids,"version":version,"revision":revision,"title":title,
-                   "role":role,"presence":presence,"schemaVersion":SCHEMA_VERSION})))
+    let mut answer = stored_result(json!({"clientIDs":client_ids,"version":version,"revision":revision,"title":title,
+        "role":role,"presence":presence,"schemaVersion":SCHEMA_VERSION}), "steps", format!("[{}]", steps.join(",")), memory)?;
+    answer.headers_mut().remove(header::ETAG);
+    Ok(answer)
 }
 
 pub(super) async fn push(
@@ -109,20 +140,23 @@ pub(super) async fn push(
 ) -> Result<Json<Value>, Fault> {
     let who = actor(&app, &headers).await?;
     if body.len() > MAX_STEP_BYTES { return Err(INVALID); }
+    json::scan(&body, &LIMITS)?;
     let push: Push = serde_json::from_slice(&body).map_err(|_| INVALID)?;
-    if push.version < 0 || push.client_id.is_nil() || !(1..=MAX_STEPS).contains(&push.steps.len()) {
+    if push.version < 0 || push.client_id.is_nil() || push.steps.is_empty() {
         return Err(INVALID);
     }
     // An editor from another release drops the attributes it does not know, and pending decisions with them.
     if push.schema_version != Some(SCHEMA_VERSION) { return Err(OUTDATED); }
     let request = single(&headers,"idempotency-key").and_then(|v| Uuid::parse_str(v).ok()).ok_or(INVALID)?;
     let tenant = &who.organization_id;
+    let size = stored_size(&app.db, tenant, id, None).await?;
+    let mut memory = json::WORK.reserve(Some(who.sub), apply_memory(size + body.len())).await?;
     let permit = apply_slot(&APPLY_SLOTS, SLOT_WAIT).await?;
     let mut tx = app.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("{tenant}/{}/{request}",who.sub)).execute(&mut *tx).await?;
     let row: StateRow = sqlx::query_as(
-        "SELECT actor,title,revision,collaboration_version,collaboration_floor FROM document
+        "SELECT actor,revision,collaboration_version,collaboration_floor FROM document
          WHERE organization=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE")
         .bind(tenant).bind(id).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
     let role=groups::access(&app,&mut tx,&who,id).await?;
@@ -152,22 +186,27 @@ pub(super) async fn push(
          WHERE document_collaborator.actor=excluded.actor RETURNING actor",
     ).bind(tenant).bind(id).bind(push.client_id).bind(who.sub).fetch_optional(&mut *tx).await?;
     if client_actor.is_none() { return Err(DENIED); }
-    let content: Value = sqlx::query_scalar("SELECT content FROM document WHERE organization=$1 AND id=$2")
+    let content: String = sqlx::query_scalar("SELECT content::text FROM document WHERE organization=$1 AND id=$2")
         .bind(tenant).bind(id).fetch_one(&mut *tx).await?;
-    let steps = push.steps.clone();
-    let author = who.sub;
-    let (content, review_valid) = tokio::task::spawn_blocking(move || apply(content, steps, author)).await.map_err(|_| UNAVAILABLE)??;
+    // It grew since its memory was reserved. The editor sends the same request again.
+    if content.len() > size { return Err(UNAVAILABLE); }
+    let (count, author) = (push.steps.len() as i64, who.sub);
+    let steps = format!("[{}]", push.steps.iter().map(|step| step.get()).collect::<Vec<_>>().join(","));
+    let ((content, review_valid), steps) = tokio::task::spawn_blocking(move ||
+        apply(&content, &steps, author).map(|result| (result, steps))).await.map_err(|_| UNAVAILABLE)??;
+    // Each text is written twice on its way to the database.
+    memory.keep((content.len() + steps.len()) * 3);
     if !review_valid && !retained_review_version(&mut tx, tenant, id, &content).await? { return Err(INVALID); }
     drop(permit);
-    let version = row.collaboration_version.checked_add(push.steps.len() as i64).ok_or(UNAVAILABLE)?;
+    let version = row.collaboration_version.checked_add(count).ok_or(UNAVAILABLE)?;
     let revision = row.revision.checked_add(1).ok_or(UNAVAILABLE)?;
     let floor = row.collaboration_floor.max(version.saturating_sub(RETAINED_STEPS));
-    sqlx::query("UPDATE document SET content=$3,revision=$4,collaboration_version=$5,collaboration_floor=$6,
+    sqlx::query("UPDATE document SET content=$3::text::jsonb,revision=$4,collaboration_version=$5,collaboration_floor=$6,
                  updated_at=clock_timestamp() WHERE organization=$1 AND id=$2")
         .bind(tenant).bind(id).bind(&content).bind(revision).bind(version).bind(floor).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO document_step (organization,document_id,version,client_id,step)
-                 SELECT $1,$2,$3+ordinality,$4,step FROM jsonb_array_elements($5::jsonb) WITH ORDINALITY AS rows(step,ordinality)")
-        .bind(tenant).bind(id).bind(push.version).bind(push.client_id).bind(json!(push.steps)).execute(&mut *tx).await?;
+                 SELECT $1,$2,$3+ordinality,$4,step FROM jsonb_array_elements($5::text::jsonb) WITH ORDINALITY AS rows(step,ordinality)")
+        .bind(tenant).bind(id).bind(push.version).bind(push.client_id).bind(&steps).execute(&mut *tx).await?;
     let size_floor: i64 = sqlx::query_scalar(
         "SELECT coalesce(max(version) FILTER (WHERE used>16777216),0) FROM (
            SELECT version,sum(pg_column_size(step)) OVER (ORDER BY version DESC) AS used
@@ -181,10 +220,7 @@ pub(super) async fn push(
     }
     sqlx::query("DELETE FROM document_step WHERE organization=$1 AND document_id=$2 AND version <= $3")
         .bind(tenant).bind(id).bind(floor).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO document_revision (organization,actor,document_id,version,title,content,changed_by)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7)")
-        .bind(tenant).bind(row.actor).bind(id).bind(revision).bind(row.title).bind(content).bind(who.sub)
-        .execute(&mut *tx).await?;
+    record_revision(&mut tx,&who,id,row.actor).await?;
     sqlx::query("DELETE FROM document_collaborator c WHERE organization=$1 AND document_id=$2
                  AND last_seen<now()-interval '1 day' AND NOT EXISTS(
                    SELECT FROM document_step s WHERE (s.organization,s.document_id,s.client_id)=(c.organization,c.document_id,c.client_id))")
@@ -250,6 +286,18 @@ mod tests {
             drop(busy);
         });
         assert!(waited.is_ok());
+    }
+
+    #[test]
+    fn a_step_applies_to_dense_documents_within_the_memory_for_their_size() {
+        let step = r#"[{"stepType":"replace","from":1,"to":1,"slice":{"content":[{"type":"text","text":"x"}]}}]"#;
+        let marked = r#"{"type":"paragraph","content":[{"type":"text","text":"w","marks":[{"type":"bold"},{"type":"italic"}]}]}"#;
+        for (node, count) in [(r#"{"type":"paragraph"}"#, 1), (r#"{"type":"paragraph"}"#, 500), (r#"{"type":"paragraph"}"#, 6000), (marked, 100), (marked, 1500)] {
+            let content = format!(r#"{{"type":"doc","content":[{}]}}"#, vec![node; count].join(","));
+            let (result, reviewed) = apply(&content, step, Uuid::from_u128(1)).ok().unwrap_or_else(|| panic!("{count} of {node}"));
+            assert!(reviewed && result.contains("\"x"));
+        }
+        assert!(apply(r#"{"type":"doc","content":[{"type":"paragraph"}]}"#, "[{}]", Uuid::from_u128(1)).is_err());
     }
 
     #[test]
