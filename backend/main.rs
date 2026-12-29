@@ -80,6 +80,11 @@ impl From<sqlx::Error> for Fault {
     fn from(_: sqlx::Error) -> Self { UNAVAILABLE }
 }
 
+impl Claims {
+    /// A request can wait for longer than its proof lives. Authorization then refuses the proof like a missing right.
+    fn expired(&self) -> bool { self.exp <= chrono::Utc::now().timestamp() }
+}
+
 async fn actor(app: &App, headers: &HeaderMap) -> Result<Claims, Fault> {
     let who = checked_actor(app,headers).await?;
     if who.device_protocol.is_some() || who.device_books.is_some() {return Err(UNAUTHORIZED)}

@@ -59,11 +59,19 @@ psql_documents() {
 }
 shared="SELECT id FROM document WHERE organization='org-first' AND title='Second draft'"
 psql_documents <<<"INSERT INTO document_group_grant SELECT 'org-first', id, 'group-waiting', 'viewer' FROM ($shared) shared"
-psql_documents <<<"BEGIN; $shared FOR UPDATE; SELECT pg_sleep(10); COMMIT" >/dev/null &
-lock=$!
-for _ in $(seq 20); do [[ -n $(psql_documents <<<"$shared FOR UPDATE SKIP LOCKED") ]] || break; done
-fixture waited
-wait "$lock"
+wait_for_lock() {
+    psql_documents <<<"BEGIN; $shared FOR UPDATE; SELECT pg_sleep(10); COMMIT" >/dev/null &
+    local lock=$!
+    for _ in $(seq 20); do [[ -n $(psql_documents <<<"$shared FOR UPDATE SKIP LOCKED") ]] || break; done
+    fixture waited "$1"
+    wait "$lock"
+}
+wait_for_lock 503
+psql_documents <<<"INSERT INTO document_grant (organization,document_id,recipient,role)
+    SELECT 'org-first', id, '46de3c9a-04d8-41ce-a54e-dde67e4dcbac', 'editor' FROM ($shared) shared"
+wait_for_lock 200
+psql_documents <<<"DELETE FROM document_grant WHERE recipient='46de3c9a-04d8-41ce-a54e-dde67e4dcbac'
+    AND document_id IN ($shared)"
 psql_documents <<<"DELETE FROM document_group_grant WHERE group_id='group-waiting'"
 # A successful diagnosis writes one content-free receipt. Denials add none.
 compose exec -T postgres sh -ec 'export PGUSER=postgres PGPASSWORD="$(cat /run/fp/admin-password)"

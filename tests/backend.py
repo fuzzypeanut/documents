@@ -1,5 +1,6 @@
 """Use a disposable real Authorization service and PostgreSQL with synthetic actor proofs."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -368,16 +369,23 @@ def persisted():
     assert request(path=f"draft-key/{doc_id}")["key"] == (root/"persistent-draft-key").read_text()
     print("PASS Documents, imported reviews, revision history and the draft protection key survive runtime restart")
 
-def waited():
-    """The caller holds a lock on the document for longer than a proof lives."""
+def waited(expected):
+    """The caller holds a lock on the document for longer than a proof lives, and shares it with a group."""
     star = "stars/" + (root/"persistent-id").read_text()
     started = time.monotonic()
-    refused = request("PUT", path=star, who=other, expected=503, timeout=20)
+    with ThreadPoolExecutor() as pool:
+        owned = pool.submit(request, "PUT", path=star, timeout=20)
+        shared = pool.submit(request, "PUT", path=star, who=other, expected=expected, timeout=20)
+        assert owned.result() == {"starred":True}
+        answer = shared.result()
     assert time.monotonic() - started > 4, "the document was not locked"
-    assert refused["code"] == "DOCUMENTS_UNAVAILABLE"
+    if expected == 200:
+        print("PASS the owner and a direct editor keep their access when their proof expired during a wait")
+        return
+    assert answer["code"] == "DOCUMENTS_UNAVAILABLE"
     # With a proof that is still valid, a group without access gives none.
     request("PUT", path=star, who=other, expected=404)
     print("PASS a proof that expired during a wait does not make a shared document look missing")
 
 if __name__ == "__main__":
-    {"prepare":prepare,"crud":test,"persisted":persisted,"waited":waited}[sys.argv[1]]()
+    {"prepare":prepare,"crud":test,"persisted":persisted,"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()

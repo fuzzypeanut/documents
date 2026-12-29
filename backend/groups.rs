@@ -21,9 +21,7 @@ pub(super) async fn matching(app: &App, who: &Claims, candidates: &[String]) -> 
         let decision: Decision = app.authorization.request(
             Method::POST, "/api/v1/authorization/group-membership/check", &who.delegation, Some(&body), None
         ).await.map_err(|error| match error {
-            // The proof lives for seconds, and a request can wait longer for a document that is in use. Authorization
-            // refuses an expired proof like a missing right, so this would look as if the group had no access.
-            fuzzypeanut_sdk::Error::Api { status:401 | 403, .. } if who.exp > chrono::Utc::now().timestamp() => DENIED,
+            fuzzypeanut_sdk::Error::Api { status:401 | 403, .. } if !who.expired() => DENIED,
             _ => UNAVAILABLE,
         })?;
         if decision.policy_revision <= 0 ||
@@ -40,8 +38,21 @@ pub(super) async fn matching(app: &App, who: &Claims, candidates: &[String]) -> 
 pub(super) async fn for_document(app:&App, db:&mut PgConnection, who:&Claims, id:Uuid) -> Result<Decision,Fault> {
     let groups: Vec<String> = sqlx::query_scalar(
         "SELECT group_id FROM document_group_grant WHERE organization=$1 AND document_id=$2 ORDER BY group_id LIMIT 32")
-        .bind(&who.organization_id).bind(id).fetch_all(db).await?;
-    authorized_matches(app,who,&groups).await
+        .bind(&who.organization_id).bind(id).fetch_all(&mut *db).await?;
+    let decision=authorized_matches(app,who,&groups).await;
+    // Without groups the member may still have the same role, such as the owner always has.
+    if decision.is_err() && who.expired() && !groups_can_add(db,who,id).await? { return Ok(Decision::default()); }
+    decision
+}
+
+/// Whether any group has a stronger role on the document than the member has without groups.
+async fn groups_can_add(db:&mut PgConnection, who:&Claims, id:Uuid) -> Result<bool,Fault> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM document_group_grant g JOIN document d ON (d.organization,d.id)=(g.organization,g.document_id)
+           WHERE g.organization=$1 AND g.document_id=$2 AND d.deleted_at IS NULL
+             AND array_position(roles,g.role) < coalesce(array_position(roles,document_role($1,$2,$3)),5))
+         FROM (SELECT ARRAY['owner','editor','commenter','viewer'] AS roles) ranked")
+        .bind(&who.organization_id).bind(id).bind(who.sub).fetch_one(db).await?)
 }
 
 pub(super) async fn authorized_matches(app:&App, who:&Claims, candidates:&[String]) -> Result<Decision,Fault> {
