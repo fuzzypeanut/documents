@@ -42,7 +42,7 @@ pub(super) struct Presence {
 
 #[derive(sqlx::FromRow)]
 struct StateRow {
-    actor: Uuid, revision: i64, collaboration_version: i64, collaboration_floor: i64,
+    revision: i64, collaboration_version: i64, collaboration_floor: i64,
 }
 
 const MIB: usize = 1024 * 1024;
@@ -53,7 +53,17 @@ fn engine_memory(bytes: usize) -> usize { (16 * MIB + bytes * 64).min(96 * MIB) 
 /// The engine beside the stored text, the steps and the result, and afterwards the compact trees instead of the engine.
 fn apply_memory(bytes: usize) -> usize { (engine_memory(bytes) + bytes * 3).min(json::WORK.total()) }
 
-fn apply(content: &str, steps: &str, actor: Uuid) -> Result<(String, bool), Fault> {
+/// Whether a step replaces a large part, or the start of the document as restoring a version does. The history then keeps
+/// what was there.
+fn replaces_much(steps: &[&RawValue]) -> bool {
+    #[derive(Deserialize)]
+    struct Range { #[serde(default)] from: i64, #[serde(default)] to: i64 }
+    steps.iter().any(|step| serde_json::from_str::<Range>(step.get())
+        .is_ok_and(|range| range.to > 0 && (range.from == 0 || range.to.saturating_sub(range.from) >= 1000)))
+}
+
+/// The new content, and what `review_transitions` says about it.
+fn apply(content: &str, steps: &str, actor: Uuid) -> Result<(String, (bool, bool)), Fault> {
     let result = run_steps(content, steps)?;
     if result.len() > MAX_CONTENT { return Err(INVALID); }
     let bytes = content.len() + steps.len();
@@ -62,11 +72,15 @@ fn apply(content: &str, steps: &str, actor: Uuid) -> Result<(String, bool), Faul
     if taken > free { return Err(TOO_LARGE); }
     let value = json::Tree::parse(result.as_bytes())?;
     if !validation::document(&value) { return Err(INVALID); }
-    let review_valid = if validation::mentions_review(&result) {
-        review_transition(content, free - taken, &value, actor)?
-    } else { validation::review_transition(Some(&json::Tree::Null), &value, actor) };
-    drop(value);
-    Ok((result, review_valid))
+    let review = if validation::mentions_review(&result) {
+        review_transitions(content, free - taken, &value, actor)?
+    } else {
+        let valid = validation::review_transition(Some(&json::Tree::Null), &value, actor);
+        drop(value);
+        (valid, !validation::mentions_review(content) ||
+            review_transitions(content, free, &json::Tree::Null, actor).is_ok_and(|(_, undo)| undo))
+    };
+    Ok((result, review))
 }
 
 fn run_steps(content: &str, steps: &str) -> Result<String, Fault> {
@@ -156,7 +170,7 @@ pub(super) async fn push(
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("{tenant}/{}/{request}",who.sub)).execute(&mut *tx).await?;
     let row: StateRow = sqlx::query_as(
-        "SELECT actor,revision,collaboration_version,collaboration_floor FROM document
+        "SELECT revision,collaboration_version,collaboration_floor FROM document
          WHERE organization=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE")
         .bind(tenant).bind(id).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
     let role=groups::access(&app,&mut tx,&who,id).await?;
@@ -190,9 +204,9 @@ pub(super) async fn push(
         .bind(tenant).bind(id).fetch_one(&mut *tx).await?;
     // It grew since its memory was reserved. The editor sends the same request again.
     if content.len() > size { return Err(UNAVAILABLE); }
-    let (count, author) = (push.steps.len() as i64, who.sub);
+    let (count, author, replaced) = (push.steps.len() as i64, who.sub, replaces_much(&push.steps));
     let steps = format!("[{}]", push.steps.iter().map(|step| step.get()).collect::<Vec<_>>().join(","));
-    let ((content, review_valid), steps) = tokio::task::spawn_blocking(move ||
+    let ((content, (review_valid, review_undo)), steps) = tokio::task::spawn_blocking(move ||
         apply(&content, &steps, author).map(|result| (result, steps))).await.map_err(|_| UNAVAILABLE)??;
     // Each text is written twice on its way to the database.
     memory.keep((content.len() + steps.len()) * 3);
@@ -201,9 +215,11 @@ pub(super) async fn push(
     let version = row.collaboration_version.checked_add(count).ok_or(UNAVAILABLE)?;
     let revision = row.revision.checked_add(1).ok_or(UNAVAILABLE)?;
     let floor = row.collaboration_floor.max(version.saturating_sub(RETAINED_STEPS));
+    // Taking a decision back is only possible to a state that the history has.
+    keep_copy(&mut tx, &who, id, replaced || !review_undo).await?;
     sqlx::query("UPDATE document SET content=$3::text::jsonb,revision=$4,collaboration_version=$5,collaboration_floor=$6,
-                 updated_at=clock_timestamp() WHERE organization=$1 AND id=$2")
-        .bind(tenant).bind(id).bind(&content).bind(revision).bind(version).bind(floor).execute(&mut *tx).await?;
+                 updated_at=clock_timestamp(),changed_by=$7 WHERE organization=$1 AND id=$2")
+        .bind(tenant).bind(id).bind(&content).bind(revision).bind(version).bind(floor).bind(who.sub).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO document_step (organization,document_id,version,client_id,step)
                  SELECT $1,$2,$3+ordinality,$4,step FROM jsonb_array_elements($5::text::jsonb) WITH ORDINALITY AS rows(step,ordinality)")
         .bind(tenant).bind(id).bind(push.version).bind(push.client_id).bind(&steps).execute(&mut *tx).await?;
@@ -220,7 +236,6 @@ pub(super) async fn push(
     }
     sqlx::query("DELETE FROM document_step WHERE organization=$1 AND document_id=$2 AND version <= $3")
         .bind(tenant).bind(id).bind(floor).execute(&mut *tx).await?;
-    record_revision(&mut tx,&who,id,row.actor).await?;
     sqlx::query("DELETE FROM document_collaborator c WHERE organization=$1 AND document_id=$2
                  AND last_seen<now()-interval '1 day' AND NOT EXISTS(
                    SELECT FROM document_step s WHERE (s.organization,s.document_id,s.client_id)=(c.organization,c.document_id,c.client_id))")
@@ -295,7 +310,7 @@ mod tests {
         for (node, count) in [(r#"{"type":"paragraph"}"#, 1), (r#"{"type":"paragraph"}"#, 500), (r#"{"type":"paragraph"}"#, 6000), (marked, 100), (marked, 1500)] {
             let content = format!(r#"{{"type":"doc","content":[{}]}}"#, vec![node; count].join(","));
             let (result, reviewed) = apply(&content, step, Uuid::from_u128(1)).ok().unwrap_or_else(|| panic!("{count} of {node}"));
-            assert!(reviewed && result.contains("\"x"));
+            assert!(reviewed.0 && result.contains("\"x"));
         }
         assert!(apply(r#"{"type":"doc","content":[{"type":"paragraph"}]}"#, "[{}]", Uuid::from_u128(1)).is_err());
     }

@@ -65,6 +65,13 @@ psql_documents() {
     compose exec -T postgres sh -ec 'export PGUSER=postgres PGPASSWORD="$(cat /run/fp/admin-password)"
         psql -X -v ON_ERROR_STOP=1 -d fp_documents -qAt'
 }
+[[ $(psql_documents <<<"SELECT count(*) FROM document d WHERE history_bytes <> (SELECT coalesce(sum(pg_column_size(content)),0)
+    FROM document_revision r WHERE (r.organization,r.actor,r.document_id)=(d.organization,d.actor,d.id))") == 0 ]]
+psql_documents <<<"UPDATE document_revision SET occurred_at=occurred_at-interval '6 minutes'"
+fixture aged
+psql_documents <<<"UPDATE document SET history_bytes=21474836480 WHERE title='History'"
+fixture full
+psql_documents <<<"UPDATE document SET history_bytes=0 WHERE history_bytes=21474836480"
 shared="SELECT id FROM document WHERE organization='org-first' AND title='Second draft'"
 psql_documents <<<"INSERT INTO document_group_grant SELECT 'org-first', id, 'group-waiting', 'viewer' FROM ($shared) shared"
 wait_for_lock() {

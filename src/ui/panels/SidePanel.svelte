@@ -39,7 +39,8 @@
 
   async function openPreview(info: RevisionInfo) {
     const rev = await app.services.revisions.get(info.id);
-    if (!rev) return;
+    // The newest state changed since the list was loaded.
+    if (!rev) return loadRevisions();
     const doc = docFromJSON(rev.content);
     const div = document.createElement('div');
     div.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(doc.content));

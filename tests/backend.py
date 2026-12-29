@@ -216,10 +216,88 @@ def test():
     request("DELETE", doomed, revision=1)
     request(id=doomed, expected=404)
     request(id=doomed, params={"revision":1}, expected=404)
+    history()
     settings()
     write("persistent-id", doc_id)
     write("persistent-draft-key", draft)
     print("PASS Documents CRUD, revision history, stale edits, exact replay and actor and tenant isolation")
+
+def versions(id):
+    return [item["version"] for item in request(id=id, params={"history":"true"})["items"]]
+
+def push(id, *steps, who=actor, expected=200, client={}):
+    path = "collaboration/" + id
+    position = request(id=id, who=who)["collaborationVersion"]
+    fields = dict(schemaVersion=1, version=position, clientId=client.setdefault(who, str(uuid4())), steps=steps)
+    return request("POST", path=path, fields=fields, who=who, expected=expected)
+
+def typed(words, *marks):
+    return {"stepType":"replace","from":1,"to":1,"slice":{"content":[{"type":"text","text":words,**({"marks":marks} if marks else {})}]}}
+
+def history():
+    paragraph = lambda words: {"type":"paragraph","content":[{"type":"text","text":words}]}
+    page = lambda words: {"type":"doc","content":[paragraph(words)]}
+    text = lambda **version: request(id=id, params=version)["content"]["content"][0]["content"][0]["text"]
+    id = request("POST", fields={"title":"History","content":page("First")}, expected=201)["id"]
+    assert versions(id) == [1]
+    for _ in range(20): push(id, typed("a"))
+    # Every edit is stored, and the history has a copy of only some states.
+    assert text() == "a" * 20 + "First"
+    assert versions(id) == [21, 1]
+    assert text(revision=1) == "First"
+    assert text(revision=21) == "a" * 20 + "First"
+    request(id=id, params={"revision":5}, expected=404)
+    # Restoring a version replaces the whole document. What it replaces stays.
+    push(id, {"stepType":"replace","from":0,"to":27,"slice":{"content":[paragraph("First")]}})
+    assert versions(id) == [22, 21, 1]
+    assert (text(), text(revision=21)) == ("First", "a" * 20 + "First")
+    # A decision on the change of another member can be taken back.
+    request("PUT", path="sharing/" + id, fields={"recipient":other,"role":"editor"})
+    mark = {"type":"reviewChange","attrs":{"id":"s0123456789abcdef","actor":actor,"time":1,"kind":"insertion","source":None,"before":None}}
+    push(id, typed("Suggested ", mark))
+    suggested = request(id=id)["content"]
+    decision = {"stepType":"removeMark","from":1,"to":11,"mark":mark}
+    push(id, decision, who=other)
+    push(id, {**decision,"stepType":"addMark"}, who=other)
+    assert request(id=id)["content"] == suggested
+    push(id, {"stepType":"replace","from":1,"to":11}, who=other)
+    push(id, typed("Suggested ", mark), who=other)
+    assert request(id=id)["content"] == suggested
+    items = request(id=id, params={"history":"true"})["items"]
+    assert [(item["version"], item["actorId"]) for item in items] == [(27, other), (23, actor), (21, actor), (1, actor)]
+    write("history-id", id)
+    print("PASS the history keeps what a change replaces, without a copy for every edit")
+
+def aged():
+    """The caller made the copies older than the shortest interval."""
+    id = (root/"history-id").read_text()
+    before = versions(id)
+    push(id, typed("b"))
+    push(id, typed("b"))
+    # The first edit replaced a state that equals an earlier copy.
+    assert versions(id) == [before[0] + 2, before[0] + 1, *before[1:]]
+    print("PASS the history gets another copy after some time")
+
+def full():
+    """The caller made the history of the member as large as the limit."""
+    id = (root/"history-id").read_text()
+    before = versions(id)
+    fields = {"title":"More","content":{"type":"doc","content":[{"type":"paragraph"}]}}
+    revision = request(id=id)["revision"]
+    assert request("POST", fields=fields, expected=413)["code"] == "STORAGE_LIMIT"
+    assert request("POST", id, revision=revision, params={"operation":"duplicate"}, expected=413)["code"] == "STORAGE_LIMIT"
+    data = json.dumps({"format":"fuzzypeanut-document","formatVersion":1,**fields}).encode()
+    assert imported(data)[0] >= 400
+    spare = request("POST", fields=fields, who=other, expected=201)["id"]
+    request("DELETE", spare, revision=1, who=other)
+    push(id, typed("c"))
+    push(id, {"stepType":"replace","from":0,"to":3,"slice":{"content":[{"type":"paragraph"},{"type":"paragraph"}]}}, expected=400)
+    request("PUT", id, fields, revision + 1)
+    assert versions(id) == [revision + 2, *before[1:]]
+    assert request(id=id)["title"] == "More" and request(id=id, params={"revision":1})["title"] == "History"
+    request("DELETE", id, revision=revision + 2)
+    request(id=id, expected=404)
+    print("PASS a member at the storage limit can still read, edit and delete, but adds no copies and no documents")
 
 def settings():
     page = "org.fuzzypeanut.documents.page-setup"
@@ -367,6 +445,9 @@ def persisted():
     assert request(id=doc_id, params={"revision":1})["title"] == "First draft"
     assert request(id=doc_id)["content"]["content"][0]["content"][0]["marks"][0]["type"] == "reviewChange"
     assert request(path=f"comments/{doc_id}")["items"][0]["thread"]["body"] == "Imported review"
+    id = (root/"history-id").read_text()
+    assert versions(id) == [27, 23, 21, 1]
+    assert "Suggested" in json.dumps(request(id=id)["content"])
     assert request(path=f"draft-key/{doc_id}")["key"] == (root/"persistent-draft-key").read_text()
     print("PASS Documents, imported reviews, revision history and the draft protection key survive runtime restart")
 
@@ -480,4 +561,4 @@ def waited(expected):
     print("PASS a proof that expired during a wait does not make a shared document look missing")
 
 if __name__ == "__main__":
-    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()
+    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()

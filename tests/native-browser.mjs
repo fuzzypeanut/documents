@@ -199,7 +199,7 @@ try {
   await second.locator('.fp-editor').getByText(winner,{exact:false}).waitFor();
   const history=await request(page,api+'?id='+id+'&history=true',options);
   assert.equal(history.status,200);
-  assert.ok(history.data.items.length>=3);
+  assert.ok(history.data.items.length>=2);
   assert.equal((await request(page,api+'?id='+id,{headers:{'X-FP-Organization':'owner-development'}})).status,403);
   const anonymous = await browser.newContext({ ignoreHTTPSErrors: true });
   const anonymousPage = await anonymous.newPage();

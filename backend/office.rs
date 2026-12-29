@@ -100,7 +100,6 @@ impl office::Provider for App {
         insert_document(tx,who,id,title,content,&tree,source.is_none(),Vec::new()).await.map_err(|error| {
             if source.is_some() && error.0==StatusCode::BAD_REQUEST { office::FAILED } else { error.into() }
         })?;
-        record_revision(tx,who,id,who.sub).await?;
         record(tx,who,id,Uuid::new_v4(),action,&Sha256::digest(source.unwrap_or(title.as_bytes())),
             StatusCode::CREATED,&json!({"id":id,"revision":1})).await?;
         self.resource(tx,who,id).await

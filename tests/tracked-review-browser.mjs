@@ -243,7 +243,7 @@ try {
     await opening(owner,id);
     const pdf=await download(owner,'PDF document (.pdf)');
     assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
-    assert.ok((await call(owner,at(id)+'&history=true')).data.items.length>=3);
+    assert.ok((await call(owner,at(id)+'&history=true')).data.items.length>=2);
     console.log('PASS native DOCX and ODT editable round trips, source recovery, comments, history and PDF');
   }
 } finally {await browser.close();}

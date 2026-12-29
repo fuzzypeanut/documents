@@ -768,6 +768,7 @@ export class AppState {
   async restoreRevision(revisionId: string) {
     if (this.readOnly || !await this.flushSave()) return;
     const rev = await this.services.revisions.get(revisionId);
+    if (!rev) this.toast('This version has changed meanwhile. Open the version history again.', 'error');
     if (!rev || !this.editor) return;
     // Keep a snapshot of the current state first so restoring is reversible from history too.
     await this.services.revisions.create?.(this.docId, {

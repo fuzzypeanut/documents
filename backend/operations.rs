@@ -87,7 +87,7 @@ fn stored_result(head: Value, name: &str, content: String, permit: json::Permit)
 /// The bytes of a stored content as text, 0 for none. Read before the memory is reserved, and that before the content.
 async fn stored_size(db: &PgPool, organization: &str, id: Uuid, version: Option<i64>) -> Result<usize, Fault> {
     let size: Option<i32> = if let Some(version) = version {
-        sqlx::query_scalar("SELECT octet_length(content::text) FROM document_revision
+        sqlx::query_scalar("SELECT octet_length(content::text) FROM document_history
             WHERE organization=$1 AND document_id=$2 AND version=$3").bind(organization).bind(id).bind(version)
     } else {
         sqlx::query_scalar("SELECT octet_length(content::text) FROM document WHERE organization=$1 AND id=$2")
@@ -128,7 +128,7 @@ async fn list_or_open(app: &App, who: &Claims, query: Lookup) -> Result<Response
             .bind(binding_scope.0).bind(binding_scope.1).bind(id).bind(&decision.matched_group_ids).fetch_one(db).await?;
         if !known { return Err(MISSING); }
         let rows: Vec<(i64, chrono::DateTime<chrono::Utc>, Uuid)> = sqlx::query_as(
-            "SELECT r.version,r.occurred_at,r.changed_by FROM document_revision r
+            "SELECT r.version,r.occurred_at,r.changed_by FROM document_history r
              JOIN document d ON (r.organization,r.actor,r.document_id)=(d.organization,d.actor,d.id)
              WHERE d.organization=$1 AND d.id=$3 AND document_role($1,$3,$2,$4) IN ('owner','editor') AND r.version<$5
              ORDER BY r.version DESC LIMIT 101")
@@ -162,7 +162,7 @@ async fn list_or_open(app: &App, who: &Claims, query: Lookup) -> Result<Response
             let size = stored_size(db, binding_scope.0, id, Some(version)).await?;
             let mut memory = json::ANSWERS.reserve(Some(who.sub), reading(size)).await?;
             let revision: (String, String, chrono::DateTime<chrono::Utc>, Uuid) = sqlx::query_as(
-                "SELECT r.title,r.content::text,r.occurred_at,r.changed_by FROM document_revision r
+                "SELECT r.title,r.content::text,r.occurred_at,r.changed_by FROM document_history r
                  JOIN document d ON (r.organization,r.actor,r.document_id)=(d.organization,d.actor,d.id)
                  WHERE d.organization=$1 AND d.id=$3 AND document_role($1,$3,$2,$4) IN ('owner','editor') AND r.version=$5")
                 .bind(binding_scope.0).bind(binding_scope.1).bind(id).bind(&decision.matched_group_ids).bind(version)
@@ -185,10 +185,12 @@ async fn retained_review_version(
         .bind(organization).bind(id).bind(content).fetch_one(&mut **tx).await.map_err(Into::into)
 }
 
-/// Compares with a stored content within ALLOWED bytes for its tree.
-fn review_transition(previous: &str, allowed: usize, next: &json::Tree, actor: Uuid) -> Result<bool, Fault> {
+/// Compares with a stored content within ALLOWED bytes for its tree. The first answer is whether the member may make this
+/// change, the second whether the member may also take it back.
+fn review_transitions(previous: &str, allowed: usize, next: &json::Tree, actor: Uuid) -> Result<(bool, bool), Fault> {
     if json::scan(previous.as_bytes(), &LIMITS)?.bytes > allowed { return Err(TOO_LARGE); }
-    Ok(validation::review_transition(Some(&json::Tree::parse(previous.as_bytes())?), next, actor))
+    let previous = json::Tree::parse(previous.as_bytes())?;
+    Ok((validation::review_transition(Some(&previous), next, actor), validation::review_transition(Some(next), &previous, actor)))
 }
 
 #[derive(Deserialize)]
@@ -321,6 +323,7 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
             insert_document(&mut tx,who,id,&title,content,&tree,default_page,comments).await?;
         }
         "duplicate" => {
+            has_room(&mut tx, who).await?;
             let title: String = sqlx::query_scalar("SELECT title FROM document WHERE organization=$1 AND id=$2")
                 .bind(scope.0).bind(source).fetch_one(&mut *tx).await?;
             let mut title = format!("Copy of {title}");
@@ -335,22 +338,24 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
             if validation::mentions_review(content) {
                 let previous: String = sqlx::query_scalar("SELECT content::text FROM document WHERE organization=$1 AND id=$2")
                     .bind(scope.0).bind(id).fetch_one(&mut *tx).await?;
-                if !review_transition(&previous, left.saturating_sub(previous.len()), &tree, who.sub)? &&
+                if !review_transitions(&previous, left.saturating_sub(previous.len()), &tree, who.sub)?.0 &&
                     // Authorized restoration may recover old review metadata exactly as recorded.
                     !retained_review_version(&mut tx, scope.0, id, content).await? { return Err(INVALID); }
             } else if !validation::review_transition(Some(&json::Tree::Null), &tree, who.sub) { return Err(INVALID); }
             drop(tree);
-            sqlx::query("UPDATE document SET title=$3,content=$4::text::jsonb,revision=$5,updated_at=clock_timestamp(),
+            keep_copy(&mut tx, who, id, true).await?;
+            sqlx::query("UPDATE document SET title=$3,content=$4::text::jsonb,revision=$5,updated_at=clock_timestamp(),changed_by=$6,
                          collaboration_version=collaboration_version+1,collaboration_floor=collaboration_version+1
                          WHERE organization=$1 AND id=$2")
-                .bind(scope.0).bind(id).bind(title).bind(content).bind(new_revision)
+                .bind(scope.0).bind(id).bind(title).bind(content).bind(new_revision).bind(who.sub)
                 .execute(&mut *tx).await?;
             sqlx::query("DELETE FROM document_step WHERE organization=$1 AND document_id=$2")
                 .bind(scope.0).bind(id).execute(&mut *tx).await?;
         }
         "rename" => {
-            sqlx::query("UPDATE document SET title=$3,revision=$4,updated_at=clock_timestamp() WHERE organization=$1 AND id=$2")
-                .bind(scope.0).bind(id).bind(rename.ok_or(INVALID)?).bind(new_revision).execute(&mut *tx).await?;
+            keep_copy(&mut tx, who, id, false).await?;
+            sqlx::query("UPDATE document SET title=$3,revision=$4,updated_at=clock_timestamp(),changed_by=$5 WHERE organization=$1 AND id=$2")
+                .bind(scope.0).bind(id).bind(rename.ok_or(INVALID)?).bind(new_revision).bind(who.sub).execute(&mut *tx).await?;
         }
         "delete" => {
             sqlx::query("UPDATE document SET deleted_at=clock_timestamp() WHERE organization=$1 AND id=$2")
@@ -359,7 +364,6 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
         _ => return Err(INVALID),
     }
     let (status, response) = if action == "delete" { (StatusCode::OK, json!({"deleted":true})) } else {
-        record_revision(&mut tx,who,id,owner).await?;
         let status = if matches!(action, "create" | "duplicate") { StatusCode::CREATED } else { StatusCode::OK };
         (status, json!({"id":id,"revision":new_revision}))
     };
@@ -373,6 +377,7 @@ async fn insert_document(tx: &mut sqlx::Transaction<'_,sqlx::Postgres>, who: &Cl
     -> Result<(),Fault>
 {
     if !validation::review_transition(None,tree,who.sub) { return Err(INVALID); }
+    has_room(tx, who).await?;
     let page = if default_page { settings::default_page(tx, who).await? } else { None };
     if let Some(page) = &page {
         let page = page.to_string();
@@ -386,11 +391,55 @@ async fn insert_document(tx: &mut sqlx::Transaction<'_,sqlx::Postgres>, who: &Cl
     Ok(())
 }
 
-async fn record_revision(db: &mut sqlx::PgConnection, who: &Claims, id: Uuid, owner: Uuid) -> Result<(),Fault> {
-    sqlx::query("INSERT INTO document_revision (organization,actor,document_id,version,title,content,changed_by)
-                 SELECT organization,actor,id,revision,title,content,$4 FROM document
-                 WHERE organization=$1 AND actor=$2 AND id=$3")
-        .bind(&who.organization_id).bind(owner).bind(id).bind(who.sub).execute(db).await?;
+const GIB: i64 = 1 << 30;
+/// Stored bytes, as PostgreSQL compresses them. Deleted documents count, because their content stays.
+const DOCUMENT_STORAGE: i64 = 2 * GIB;
+const MEMBER_STORAGE: i64 = 20 * GIB;
+
+/// The seconds between two copies in the history. They grow with it, so that the limit is years away.
+const fn copy_interval(history: i64) -> f64 {
+    match history {
+        ..0x400_0000 => 300.0,
+        ..0x1000_0000 => 3600.0,
+        ..GIB => 86_400.0,
+        _ => 604_800.0,
+    }
+}
+
+async fn stored_by(db: &mut sqlx::PgConnection, organization: &str, owner: Uuid) -> Result<i64, Fault> {
+    Ok(sqlx::query_scalar("SELECT coalesce(sum(history_bytes+pg_column_size(content)),0)::bigint FROM document WHERE organization=$1 AND actor=$2")
+        .bind(organization).bind(owner).fetch_one(db).await?)
+}
+
+/// Whether the member may store another document. Existing ones stay open for reading, editing and deletion.
+async fn has_room(db: &mut sqlx::PgConnection, who: &Claims) -> Result<(), Fault> {
+    if stored_by(db, &who.organization_id, who.sub).await? < MEMBER_STORAGE { Ok(()) } else { Err(FULL) }
+}
+
+/// Keeps the state that the next statement replaces in the history, when it is time for a copy or ALWAYS. The caller holds
+/// the row lock. Beyond the storage limits the history gets no more copies, and edits go on.
+async fn keep_copy(db: &mut sqlx::PgConnection, who: &Claims, id: Uuid, always: bool) -> Result<(), Fault> {
+    let (owner, author, size, history, age): (Uuid, Uuid, i64, i64, Option<f64>) = sqlx::query_as(
+        "SELECT actor,coalesce(changed_by,actor),pg_column_size(content)::bigint,history_bytes,
+             (SELECT extract(epoch FROM clock_timestamp()-occurred_at)::float8 FROM document_revision r
+              WHERE (r.organization,r.actor,r.document_id)=(d.organization,d.actor,d.id) ORDER BY version DESC LIMIT 1)
+         FROM document d WHERE organization=$1 AND id=$2")
+        .bind(&who.organization_id).bind(id).fetch_one(&mut *db).await?;
+    // The work of different members stays apart sooner.
+    let interval = copy_interval(history) / if author == who.sub { 1.0 } else { 5.0 };
+    if !always && age.is_some_and(|age| age < interval) { return Ok(()); }
+    if history + size > DOCUMENT_STORAGE || stored_by(db, &who.organization_id, owner).await? + size > MEMBER_STORAGE { return Ok(()); }
+    // Changing back and forth adds no copies. Equal contents have equal sizes, which are known without reading them.
+    sqlx::query("WITH copy AS (
+            INSERT INTO document_revision (organization,actor,document_id,version,title,content,occurred_at,changed_by)
+            SELECT organization,actor,id,revision,title,content,updated_at,coalesce(changed_by,actor) FROM document d
+            WHERE organization=$1 AND id=$2 AND NOT EXISTS (SELECT FROM (
+                SELECT title,content FROM document_revision r WHERE (r.organization,r.actor,r.document_id)=(d.organization,d.actor,d.id)
+                ORDER BY version DESC LIMIT 100
+            ) kept WHERE pg_column_size(kept.content)=pg_column_size(d.content) AND kept.title=d.title AND kept.content=d.content)
+            ON CONFLICT DO NOTHING RETURNING pg_column_size(content) AS bytes
+        ) UPDATE document SET history_bytes=history_bytes+copy.bytes FROM copy WHERE organization=$1 AND id=$2")
+        .bind(&who.organization_id).bind(id).execute(db).await?;
     Ok(())
 }
 
