@@ -152,7 +152,7 @@ manifest = {
                     "requests": [{"id":action,"optional":False}]},
     "services": [{"id":"api","image":{"repository":repository,"digest":digest},"port":8080,
                   "health":{"liveness":health,"readiness":health},"resources":{"cpuMillis":500,"memoryMiB":384},
-                  "storage":{"database":True},"audit":True,"migration":{"targetRevision":"0009","mode":"expand"}}],
+                  "storage":{"database":True},"audit":True,"migration":{"targetRevision":"0010","mode":"expand"}}],
     "registrations": {"navigation":{"version":"1.0.0","parent":"org.fuzzypeanut.files"},
                       "contributions":[{"id":"open-editor","point":"org.fuzzypeanut.files.office-editors",
                                         "version":"1.0.0","handler":"open-editor","label":"Open in Documents",

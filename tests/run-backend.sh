@@ -183,6 +183,16 @@ SELECT has_table_privilege(runtime, 'editor_setting_audit', 'UPDATE, DELETE, TRU
 FROM (SELECT rolname AS runtime FROM pg_roles WHERE rolname IN ('fp_documents_r', 'fp_documents_runtime')) roles;
 SQL
 echo "PASS the application cannot change its settings receipts or audit rows"
+[[ $(psql_documents <<'SQL'
+SELECT coalesce(string_agg(allowed, ', '), 'nothing') FROM (SELECT rolname AS runtime FROM pg_roles WHERE rolname IN ('fp_documents_r', 'fp_documents_runtime')) roles,
+    LATERAL (VALUES ('_sqlx_migrations','SELECT, INSERT, UPDATE, DELETE, TRUNCATE'), ('document','DELETE, TRUNCATE'), ('document_revision','UPDATE, DELETE, TRUNCATE'),
+        ('document_mutation','UPDATE, DELETE, TRUNCATE'), ('document_step','UPDATE, TRUNCATE'), ('document_grant','UPDATE, TRUNCATE'),
+        ('document_group_grant','UPDATE, TRUNCATE'), ('document_comment','UPDATE, TRUNCATE')) rights(name,forbidden),
+    LATERAL (SELECT name || ' ' || forbidden AS allowed WHERE has_table_privilege(runtime, name, forbidden)
+        UNION ALL SELECT 'document ' || c FROM unnest(ARRAY['organization','actor','id','history_bytes']) c WHERE name='document' AND has_column_privilege(runtime, 'document', c, 'UPDATE')) found
+SQL
+) == nothing ]]
+echo "PASS the application has no more rights on its tables than it needs"
 # One record that Audit never takes does not hold back the later ones.
 fixture audited
 docker run -d --name "$project-audit" --network "container:$project-authorization" --user 999:999 -v "$root/client:/fixture:ro" \
