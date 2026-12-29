@@ -57,7 +57,7 @@ fixture persisted
 fixture bounds || { docker inspect "$project-documents" --format '{{json .State}}'; exit 1; }
 # Connections and buffers give the memory back.
 sleep 2
-docker stats --no-stream --format '{{.MemUsage}}' "$project-documents" | awk '{ used=$1; sub(/MiB$/,"",used); exit !($1 ~ /MiB$/ && used < 64) }' ||
+docker stats --no-stream --format '{{.MemUsage}}' "$project-documents" | awk '{ used=$1; sub(/MiB$/,"",used); exit !($1 ~ /MiB$/ && used+0 < 64) }' ||
     { docker stats --no-stream "$project-documents"; exit 1; }
 echo "PASS the service gives the memory of large requests back"
 # A group that Authorization has not admitted, and a lock that outlives the proof of a request.
