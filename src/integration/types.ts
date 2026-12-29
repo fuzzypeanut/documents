@@ -50,6 +50,8 @@ export interface Revision extends RevisionInfo {
 }
 
 export interface RevisionService {
+  /** Whether the document listed last has no space for a version from before a large change. */
+  paused?: boolean;
   list(docId: string): Promise<RevisionInfo[]>;
   get(revisionId: string): Promise<Revision | null>;
   create?(docId: string, input: { title: string; content: DocContentJSON; name?: string; auto: boolean; author: UserRef }): Promise<RevisionInfo>;

@@ -7,6 +7,7 @@ mod collaboration;
 mod comments;
 mod sharing;
 mod validation;
+mod json;
 
 use std::{fs, net::SocketAddr, path::Path, sync::Arc};
 use anyhow::{Result, ensure};
@@ -19,7 +20,7 @@ use ring::signature::Ed25519KeyPair;
 use rustls::{RootCertStore, ServerConfig, pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     server::WebPkiClientVerifier};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, postgres::{PgPoolOptions, PgConnectOptions, PgSslMode}};
 use uuid::Uuid;
@@ -29,6 +30,8 @@ const ACTION: &str = "org.fuzzypeanut.documents.personal";
 const PATH: &str = "/api/v1/plugins/org.fuzzypeanut.documents/documents";
 const BUNDLE: &str = "/run/fp/workload";
 const MAX_CONTENT: usize = 24 * 1024 * 1024;
+/// 48 levels of nodes, each an object in a list, with their attributes. The largest valid document has 100,000 nodes.
+const LIMITS: json::Limits = json::Limits { depth: 120, values: 3_000_000, keys: 40 };
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -69,11 +72,21 @@ const MISSING: Fault = Fault(StatusCode::NOT_FOUND, "DOCUMENT_NOT_FOUND", "This 
 const UNAVAILABLE: Fault = Fault(StatusCode::SERVICE_UNAVAILABLE, "DOCUMENTS_UNAVAILABLE", "Documents is temporarily unavailable.");
 const STALE: Fault = Fault(StatusCode::PRECONDITION_FAILED, "STALE_DOCUMENT", "Reload this document before making changes.");
 const REVISION: Fault = Fault(StatusCode::PRECONDITION_REQUIRED, "REVISION_REQUIRED", "The document revision is required.");
+const TOO_LARGE: Fault = Fault(StatusCode::PAYLOAD_TOO_LARGE, "DOCUMENT_TOO_LARGE", "This document is too large or too complex.");
+const FULL: Fault = Fault(StatusCode::PAYLOAD_TOO_LARGE, "STORAGE_LIMIT", "The space for your documents is full.");
 const REPLAY: Fault = Fault(StatusCode::CONFLICT, "REQUEST_CONFLICT", "This request identifier was already used.");
 
 impl IntoResponse for Fault {
     fn into_response(self) -> Response {
         (self.0, Json(json!({"code":self.1,"message":self.2,"requestId":Uuid::new_v4()}))).into_response()
+    }
+}
+impl From<json::Refused> for Fault {
+    fn from(_: json::Refused) -> Self { INVALID }
+}
+impl From<json::Unavailable> for Fault {
+    fn from(reason: json::Unavailable) -> Self {
+        match reason { json::Unavailable::Busy => UNAVAILABLE, json::Unavailable::TooLarge => TOO_LARGE }
     }
 }
 impl From<sqlx::Error> for Fault {
@@ -123,7 +136,10 @@ async fn checked_actor(app: &App, headers: &HeaderMap) -> Result<Claims, Fault> 
     // The Authorization authority validates the signature and exact claims of this same proof.
     match app.authorization.authorization(ACTION, &resource, token).await {
         Ok(true) => Ok(claims),
-        Ok(false) | Err(fuzzypeanut_sdk::Error::Api { status: 401 | 403, .. }) => Err(DENIED),
+        // Not an answer about the member. The proof was too old when Authorization read it.
+        _ if claims.expired() => Err(UNAVAILABLE),
+        // 401 is about the proof as well, such as a key or a clock that Authorization does not follow yet.
+        Ok(false) | Err(fuzzypeanut_sdk::Error::Api { status: 403, .. }) => Err(DENIED),
         Err(_) => Err(UNAVAILABLE),
     }
 }
@@ -132,8 +148,9 @@ async fn draft_key_for_document(
     State(app): State<Arc<App>>, axum::extract::Path(id): axum::extract::Path<Uuid>, headers: HeaderMap,
 ) -> Result<Json<Value>,Fault> {
     let who=actor(&app,&headers).await?;
+    let groups=groups::decide(&app,&who,id).await?;
     let mut db=app.db.acquire().await?;
-    match groups::access(&app,&mut db,&who,id).await?.as_deref() {
+    match groups::role(&mut db,&who,id,&groups).await?.as_deref() {
         Some("owner" | "editor") => {},
         Some(_) => return Err(DENIED),
         None => return Err(MISSING),
@@ -178,6 +195,40 @@ async fn draft_key(db: &PgPool, provisioned: Option<String>) -> Result<ring::hma
     Ok(ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &secret))
 }
 
+/// Prepares a connection for its next user when it comes back to the pool, also from a request that gave up at a time
+/// limit or because its client went away. It covers two faults of sqlx 0.8.6, which 0.9.1 repairs, and a habit:
+/// - A statement that fails after its request gave up leaves its error on the connection. sqlx then closes the
+///   connection, which over TLS waits for PostgreSQL to say more and may never end, and the pool counts it as taken for
+///   good. When every connection is lost, nothing is answered until a restart (issue 4449). So the error is read here.
+/// - A `begin` that is given up leaves its transaction open. The next statement without a transaction of its own runs in
+///   it, is answered as done and is never committed (issue 4393). So any open transaction is ended here. The pair does
+///   nothing on a sound connection; `ROLLBACK` alone would put a warning into PostgreSQL's log each time. In a failed
+///   transaction `BEGIN` is refused, and then only `ROLLBACK` helps.
+/// - A connection keeps its buffers at the size of the largest content it has carried. So they shrink here; the last one
+///   goes with the ping that the pool sends next.
+async fn tidy(connection: &mut sqlx::PgConnection) -> std::result::Result<bool, sqlx::Error> {
+    use sqlx::{Connection, Executor};
+    let mut result = connection.execute("BEGIN; ROLLBACK").await;
+    for _ in 0..3 {
+        if !matches!(result, Err(sqlx::Error::Database(_))) { break; }
+        result = connection.execute("ROLLBACK").await;
+    }
+    result?;
+    connection.shrink_buffers();
+    Ok(true)
+}
+
+/// Every request ends, also when the database or its connection never answers. It is longer than the wait for a lock and the
+/// arrival of a large body on a slow line. Repeating a change is safe, because its request ID is applied once.
+const REQUEST: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn limited(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    tokio::time::timeout(REQUEST, next.run(request)).await.unwrap_or_else(|_| {
+        eprintln!("Documents: a request was ended after {} seconds", REQUEST.as_secs());
+        UNAVAILABLE.into_response()
+    })
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     rustls::crypto::ring::default_provider().install_default().map_err(|_| anyhow::anyhow!("TLS provider unavailable"))?;
@@ -191,8 +242,12 @@ async fn main() -> Result<()> {
     let bundle = Path::new(BUNDLE);
     let config: Config = serde_json::from_slice(&fs::read(bundle.join("application.json"))?)?;
     let ca_path = bundle.join("gateway-ca.crt");
-    let options = config.database_url.parse::<PgConnectOptions>()?.ssl_mode(PgSslMode::VerifyFull).ssl_root_cert(&ca_path);
-    let db = PgPoolOptions::new().max_connections(8).connect_with(options).await?;
+    let options = config.database_url.parse::<PgConnectOptions>()?.ssl_mode(PgSslMode::VerifyFull).ssl_root_cert(&ca_path)
+        // The largest contents take a few seconds. A request that waits longer for a lock is refused for now.
+        .options([("statement_timeout", "60000"), ("lock_timeout", "10000")]);
+    let db = PgPoolOptions::new().max_connections(8)
+        .after_release(|connection, _| Box::pin(tidy(connection)))
+        .connect_with(options).await?;
     let authorization = Client::new(&config.authorization_origin, &fs::read(&ca_path)?)
         .map_err(|_| anyhow::anyhow!("invalid Authorization configuration"))?;
     ensure!(config.workload_identity.starts_with("fp.workload."), "invalid workload identity");
@@ -213,7 +268,7 @@ async fn main() -> Result<()> {
     let draft_key = draft_key(&db, config.draft_key).await?;
     tokio::spawn(fp_office_provider::expire_transfers(db.clone()));
     let app = Router::new()
-        .merge(fp_office_provider::router::<App>())
+        .merge(fp_office_provider::router::<App>().layer(axum::middleware::from_fn(office::transfers)))
         .route("/api/v1/plugins/org.fuzzypeanut.documents/draft-key/{id}", axum::routing::get(draft_key_for_document))
         .route(PATH, any(documents))
         .route("/api/v1/plugins/org.fuzzypeanut.documents/collaboration/{id}", axum::routing::get(collaboration::pull).post(collaboration::push).put(collaboration::presence))
@@ -229,6 +284,9 @@ async fn main() -> Result<()> {
         .route("/health", axum::routing::get(health))
         .route("/.well-known/fp/readiness", axum::routing::post(readiness))
         .layer(DefaultBodyLimit::max(MAX_CONTENT + 4096))
+        .layer(axum::middleware::from_fn(|request, next| json::admit(MAX_CONTENT + 4096, request, next,
+            |reason| Fault::from(reason).into_response())))
+        .layer(axum::middleware::from_fn(limited))
         .with_state(Arc::new(App { db, authorization, principal: config.workload_identity, readiness: readiness_key, organization: config.organization, draft_key }));
     axum_server::bind_rustls(SocketAddr::from(([0,0,0,0],8080)), RustlsConfig::from_config(Arc::new(tls)))
         .serve(app.into_make_service()).await?;

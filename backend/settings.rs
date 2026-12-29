@@ -18,6 +18,7 @@ fn valid(key: &str, value: &Value) -> bool {
         "show-outline" => value.is_boolean(),
         "show-word-count" => value.is_boolean(),
         "spellcheck" => value.is_boolean(),
+        "member-storage" => value.as_i64().is_some_and(|size| (1..=10_000).contains(&size)),
         _ => false,
     }
 }
@@ -79,7 +80,7 @@ async fn authorize(
         Ok(result) if result.decision == Decision::Allow => Ok(who),
         Ok(_)
         | Err(fuzzypeanut_sdk::Error::Api {
-            status: 400..=499, ..
+            status: 400 | 402..=499, ..
         }) => Err(DENIED),
         Err(_) => Err(UNAVAILABLE),
     }
@@ -150,6 +151,9 @@ async fn resolve(db: &mut sqlx::PgConnection, org: &str, subject: Uuid) -> Resul
             .map_or(Value::Null, |value| json!({"source":"personal","value":value}));
     }
     result[PAGE] = json!(setup(db, org, Some(subject)).await?);
+    let (_, server) = read(db, "", "").await?;
+    result[MEMBER_STORAGE] = server.get(MEMBER_STORAGE)
+        .map_or(Value::Null, |value| json!({"source":"server","value":value}));
     Ok(result)
 }
 
@@ -339,7 +343,8 @@ pub async fn put(
             }
             continue;
         }
-        if level != "personal" || !known(name) {
+        let storage = key == MEMBER_STORAGE;
+        if level != if storage { "server" } else { "personal" } || !(storage || known(name)) {
             return Err(INVALID);
         }
         if value.is_null() {
@@ -370,6 +375,13 @@ pub async fn put(
 
 use fuzzypeanut_sdk::settings::{Layers, OverrideLayer, OverrideResult, resolve_override};
 const PAGE: &str = "org.fuzzypeanut.documents.page-setup";
+const MEMBER_STORAGE: &str = "org.fuzzypeanut.documents.member-storage";
+
+/// What the documents of one member may take as PostgreSQL stores them, in bytes. The setting counts GiB.
+pub(super) async fn member_storage(db: &mut sqlx::PgConnection) -> Result<i64, Fault> {
+    let (_, server) = read(db, "", "").await?;
+    Ok(server.get(MEMBER_STORAGE).and_then(Value::as_i64).unwrap_or(10) << 30)
+}
 
 fn page(raw: &Value) -> Result<Value, Fault> {
     let parts: Vec<_> = raw.as_str().ok_or(INVALID)?.split_ascii_whitespace().collect();
@@ -446,15 +458,12 @@ async fn setup(
     Ok(resolve_override(&layers))
 }
 
-pub(super) async fn apply_default(
+pub(super) async fn default_page(
     db: &mut sqlx::PgConnection,
     who: &Claims,
-    content: &mut Value,
-) -> Result<(), Fault> {
-    if let Some(result) = setup(db, &who.organization_id, Some(who.sub)).await? {
-        content["attrs"]["page"] = page(&result.value)?;
-    }
-    Ok(())
+) -> Result<Option<Value>, Fault> {
+    let result = setup(db, &who.organization_id, Some(who.sub)).await?;
+    result.map(|result| page(&result.value)).transpose()
 }
 
 #[cfg(test)]

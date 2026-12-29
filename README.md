@@ -177,9 +177,23 @@ Use the signed browser fixture `node tests/library-browser.mjs {login|run|persis
 
 ### Native collaboration
 
-The existing ProseMirror collaboration connector uses a versioned Documents endpoint over the Workspace Gateway. Editing clients submit ordered steps with retry keys. The Rust service applies steps with the same schema through a bounded embedded engine and commits the new snapshot, step log, revision and Audit receipt together. Current document roles are checked under the document lock for writes. An 800 ms client poll pulls confirmed steps and short-lived cursor ranges without a separate service.
+The existing ProseMirror collaboration connector uses a versioned Documents endpoint over the Workspace Gateway. Editing clients submit ordered steps with retry keys. The Rust service applies steps with the same schema through a bounded embedded engine and commits the new snapshot, step log, revision and Audit receipt together. Current document roles are checked under the document lock for writes. Authorization is asked for the member's groups just before, so no lock waits for that answer. An 800 ms client poll pulls confirmed steps and short-lived cursor ranges without a separate service.
 
 Operation replay retains up to 2,048 steps and 16 MiB of stored steps per document. Older editors can submit a revision-checked snapshot through the existing API, which resets the operation stream. Editing steps carry the document schema version of the editor. After an upgrade that changes it, a tab that was open must reload before it can write. An open editor rebases pending operations while retained history covers the gap. When it cannot rebase, the editor preserves the open draft for download and offers to reopen the saved version. Unsubmitted steps can rebase while the tab remains open. The tab also journals the draft content in IndexedDB using AES-GCM. An authorized editor can reopen a retained draft as a private copy or download it. The browser record contains ciphertext, a scope fingerprint and timing metadata. Recovery requires current edit access and a fresh key from Documents. Browsers can only recover edits whose local storage transaction committed. Committed steps and revision history survive a service restart.
+
+A member who loses all access while the document is open does not keep it on the page. After three refusals in a row from the service itself, the page removes the content and says what happened. It offers no download. Unsent changes stay in the encrypted draft in that browser and are offered again if access returns. A member who may still read keeps the page and can download unsent changes. An unavailable service or an answer from a proxy does not count as a refusal.
+
+Every accepted edit is stored at once, as steps and as the newest state of the document. The version history does not get a copy for each of them. A copy names the member who edited last before it and can contain edits of others. The history keeps the state before an edit
+
+- after an interval of five minutes, an hour from 64 MiB of such copies and a day from 256 MiB,
+- when the state has new work of another member: after a minute, or at once when 1000 or more positions were replaced since the last copy,
+- always before a large change: a restore, a large replacement, a whole save, or a decision about a suggestion that its member could not take back without the copy.
+
+Each of the three kinds has its own share for each document: 1 GiB, or a quarter of what all copies of the owner's documents have left of 20 GiB, and always at least 64 MiB. When a share is full, the oldest copy gives way to the new one. Copies from before large changes stay for 30 days. If they fill their share earlier, the history panel says so. The work of another member is kept all the same, and copies at intervals go on. Sizes are those that PostgreSQL stores, after compression.
+
+A member can store documents of 10 GiB, not counting copies. A server administrator changes this in the setting "Document space of each member". At the limit, documents can still be read, edited and deleted, but no new ones stored. Deleted documents count, because their content stays in the database: deleting does not free space.
+
+The Audit receipt of a sharing change is content-free on the platform. The database also keeps who received or lost access and which role. Reading an earlier version is recorded. Refused requests are not recorded, and changes to settings stay in the application's own audit table. If platform Audit refuses a record, the service logs its ID, delivers the later ones and tries that one again each hour.
 
 Run `node tests/collaboration-browser.mjs {login|run|persisted}` in an isolated signed deployment with the synthetic account fixture. The test uses separate BrowserContexts for the owner and editor and exercises real sessions, PostgreSQL, Authorization and Gateway routing.
 
@@ -203,3 +217,7 @@ Pull requests use the platform revision in `compat/suite.json`. Weekly and manua
 ## Settings
 
 The hosted editor keeps each member's editor preferences, library layout and default page setup on the server ([PRD 0071](prds/Done/0071-documents-settings.md)). Server and organization administrators can set, and lock, the default page setup. It applies to blank documents created in Documents or from Files. Imports, copies and existing documents keep their own pages. Without a theme choice, the editor follows the workspace theme. After building the images, `tests/run-backend.sh` checks the settings service against PostgreSQL and Authorization, and `tests/settings-browser.mjs` checks migration and offline use in Chromium. The commands are in `.github/workflows/ci.yml`.
+
+## Deleting an organization's data
+
+An uninstall keeps the data. [maintenance/README.md](maintenance/README.md) describes the operation that deletes one organization's data, for the platform's purge. `bash tests/purge.sh` checks it against every migration, and fails when a migration adds a table that the operation does not know.

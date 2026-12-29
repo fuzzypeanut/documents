@@ -36,9 +36,9 @@ assert any(route["id"] == "personal" and route["permission"] == contribution["pe
            for route in registrations["routes"])
 print("PASS Documents requires Files and contributes its editor under the personal route permission")
 fields = {field["id"]: field for field in manifest["settings"]}
-assert set(fields) == set(['org.fuzzypeanut.documents.page-setup', 'org.fuzzypeanut.documents.library-layout', 'org.fuzzypeanut.documents.theme', 'org.fuzzypeanut.documents.zoom', 'org.fuzzypeanut.documents.show-ruler', 'org.fuzzypeanut.documents.show-outline', 'org.fuzzypeanut.documents.show-word-count', 'org.fuzzypeanut.documents.spellcheck'])
+assert set(fields) == set(['org.fuzzypeanut.documents.page-setup', 'org.fuzzypeanut.documents.library-layout', 'org.fuzzypeanut.documents.theme', 'org.fuzzypeanut.documents.zoom', 'org.fuzzypeanut.documents.show-ruler', 'org.fuzzypeanut.documents.show-outline', 'org.fuzzypeanut.documents.show-word-count', 'org.fuzzypeanut.documents.spellcheck', 'org.fuzzypeanut.documents.member-storage'])
 for key, row in fields.items():
-    expected = ["server", "organization", "personal"] if key.endswith(".page-setup") else ["personal"]
+    expected = {"page-setup": ["server", "organization", "personal"], "member-storage": ["server"]}.get(key.split(".")[-1], ["personal"])
     assert row["levels"] == expected
     if len(expected) > 1: assert row["rule"] == "override"
 signature = manifest["integrity"].pop("signature")
