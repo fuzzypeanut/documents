@@ -278,26 +278,79 @@ def aged():
     assert versions(id) == [before[0] + 2, before[0] + 1, *before[1:]]
     print("PASS the history gets another copy after some time")
 
-def full():
-    """The caller made the history of the member as large as the limit."""
+def limits(case):
+    """The caller changed the stored sizes and times of the copies, as many large ones would."""
     id = (root/"history-id").read_text()
+    page = lambda words: {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":words}]}]}
+    everything = lambda words: {"stepType":"replace","from":0,"to":sum(len(part["text"]) for part in request(id=id)["content"]["content"][0]["content"]) + 2,
+                                "slice":{"content":page(words)["content"]}}
+    kept = lambda: "\n".join(json.dumps(request(id=id, params={"revision":version})["content"]) for version in versions(id)[1:])
+    paused = lambda: request(id=id, params={"history":"true"})["paused"]
     before = versions(id)
+    if case == "large":
+        # No space for copies from before large changes, all from the last days.
+        assert paused()
+        push(id, everything("Own text"), who=other)
+        push(id, everything("Own text again"), who=other)
+        # Only the edits of the owner that had no copy got one.
+        assert versions(id)[1:] == before
+        push(id, typed("Words of the owner "))
+        push(id, everything("Nothing left"), who=other)
+        assert "Words of the owner" in kept()
+        assert versions(id)[2:] == before
+        print("PASS a member cannot push out the history, and the work of another one is always kept")
+    elif case == "old":
+        push(id, everything("Later"))
+        after = versions(id)
+        assert after[1] == before[0] and 1 in after and not {21, 23} <= set(after), after
+        print("PASS copies from before large changes give way after 30 days")
+    elif case == "interval":
+        push(id, typed("b"))
+        after = versions(id)
+        assert after[1] == before[0] and 1 not in after, after
+        print("PASS the history goes on when it is full, and its oldest copy gives way")
+    elif case == "handover":
+        push(id, typed("Paragraph of the owner " * 60))
+        assert versions(id)[1:] == before[1:]
+    elif case == "removed":
+        # In parts that are not large, by another member, after a minute.
+        for _ in range(2): push(id, {"stepType":"replace","from":1,"to":600}, who=other)
+        assert "Paragraph of the owner Paragraph" in kept()
+        assert versions(id)[2:] == before[1:]
+        print("PASS the work of another member is kept before small changes too")
+
+def full():
+    """The caller set the space of each member to nothing."""
+    id = (root/"history-id").read_text()
     fields = {"title":"More","content":{"type":"doc","content":[{"type":"paragraph"}]}}
     revision = request(id=id)["revision"]
     assert request("POST", fields=fields, expected=413)["code"] == "STORAGE_LIMIT"
     assert request("POST", id, revision=revision, params={"operation":"duplicate"}, expected=413)["code"] == "STORAGE_LIMIT"
-    data = json.dumps({"format":"fuzzypeanut-document","formatVersion":1,**fields}).encode()
-    assert imported(data)[0] >= 400
-    spare = request("POST", fields=fields, who=other, expected=201)["id"]
-    request("DELETE", spare, revision=1, who=other)
+    assert imported(json.dumps({"format":"fuzzypeanut-document","formatVersion":1,**fields}).encode())[0] >= 400
     push(id, typed("c"))
-    push(id, {"stepType":"replace","from":0,"to":3,"slice":{"content":[{"type":"paragraph"},{"type":"paragraph"}]}}, expected=400)
     request("PUT", id, fields, revision + 1)
-    assert versions(id) == [revision + 2, *before[1:]]
-    assert request(id=id)["title"] == "More" and request(id=id, params={"revision":1})["title"] == "History"
+    assert versions(id)[:2] == [revision + 2, revision + 1]
     request("DELETE", id, revision=revision + 2)
     request(id=id, expected=404)
-    print("PASS a member at the storage limit can still read, edit and delete, but adds no copies and no documents")
+    print("PASS a member at the storage limit can still read, edit and delete, and gets no new documents")
+
+def room():
+    """The caller made the copies of every document of the member as large as they can be."""
+    fields = {"title":"More","content":{"type":"doc","content":[{"type":"paragraph"}]}}
+    id = request("POST", fields=fields, expected=201)["id"]
+    request("POST", id, revision=1, params={"operation":"duplicate"}, expected=201)
+    assert imported(json.dumps({"format":"fuzzypeanut-document","formatVersion":1,**fields}).encode())[0] < 300
+    request("PUT", id, {**fields,"title":"Changed"}, 1)
+    assert versions(id) == [2, 1]
+    storage = "org.fuzzypeanut.documents.member-storage"
+    revision = request(path="settings/server", admin=True)["revision"]
+    change = lambda value: dict(requestId=str(uuid4()),revision=revision,values={storage:value})
+    for value in (0, 10_001, "20", 1.5): request("PUT", path="settings/server", fields=change(value), admin=True, expected=400)
+    request("PUT", path="settings/organization", fields={**change(20),"revision":request(path="settings/organization", admin=True)["revision"]}, admin=True, expected=400)
+    request("PUT", path="settings/server", fields=change(20), expected=403)
+    request("PUT", path="settings/server", fields=change(20), admin=True)
+    assert request(path="settings/effective")["values"][storage] == dict(value=20,source="server")
+    print("PASS copies never use up the space for documents, and only a server administrator sets it")
 
 def settings():
     page = "org.fuzzypeanut.documents.page-setup"
@@ -561,4 +614,4 @@ def waited(expected):
     print("PASS a proof that expired during a wait does not make a shared document look missing")
 
 if __name__ == "__main__":
-    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()
+    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()

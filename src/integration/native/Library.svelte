@@ -3,7 +3,7 @@
   import { downloadOriginal } from '../office/common';
   import { attributeImportedReview } from '../office/review';
   import { documentWrite } from './documents';
-  import { IMPORT_TIMEOUT, isTimeout } from './request';
+  import { explained, IMPORT_TIMEOUT, isTimeout } from './request';
   import { docxFormat } from '../office/docx';
   import { odtFormat } from '../office/odt';
   import { emptyDoc, docToJSON } from '../../model/document';
@@ -204,8 +204,8 @@
       });
       actionKey = undefined;
       navigate(editorPath(receipt.id));
-    } catch {
-      error = 'The document could not be created. Try again.';
+    } catch (reason) {
+      error = explained(reason, 'The document could not be created. Try again.');
     } finally {
       working = false;
     }
@@ -238,7 +238,7 @@
       original = undefined;
       navigate(editorPath(receipt.id));
     } catch (reason) {
-      error = isTimeout(reason) ? IMPORT_TIMEOUT : reason instanceof Error ? reason.message : 'The document could not be imported.';
+      error = isTimeout(reason) ? IMPORT_TIMEOUT : explained(reason, reason instanceof Error ? reason.message : 'The document could not be imported.');
     } finally {
       working = false;
     }
@@ -275,8 +275,8 @@
         notice = 'Document renamed.';
       }
       await load();
-    } catch {
-      error = 'The change could not be saved. The document may have changed. Refresh and try again.';
+    } catch (reason) {
+      error = explained(reason, 'The change could not be saved. The document may have changed. Refresh and try again.');
     } finally {
       working = false;
     }

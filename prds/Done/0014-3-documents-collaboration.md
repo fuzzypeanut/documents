@@ -22,3 +22,7 @@ The signed Helm qualification and remaining release obligations are recorded in 
 ### Collaboration performance follow-up
 
 Keep the controlled K3s benchmark as a regression baseline. It measured 1.30 s p95 and 2.32 s p99 edit-to-peer visibility with three authenticated browsers and a populated document. Identify time spent in polling, Gateway and Authorization checks, rebase and commit before tuning. Record p50, p95, p99, correctness, CPU, memory and storage growth under longer mixed editing and reconnect runs with more editors and larger and image-heavy documents. Preserve current withdrawal, authorization and retry checks during tuning. These measurements and latency improvements remain release qualification and do not gate the approved private deployment.
+
+## Notes for 1.0.0
+
+**Content of deleted documents: open, for the owner to decide.** Deleting a document hides it. Its content and history stay in the database and count towards the space of its owner. A possible next step is to erase them for good 30 days after the deletion, with a function of the database that the service may call and that records what it erased. Nothing erases them today.

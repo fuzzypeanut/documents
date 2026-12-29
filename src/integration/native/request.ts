@@ -14,6 +14,12 @@ export const IMPORT_TIMEOUT = 'The server did not answer in time. The import may
 
 export const isTimeout = (error: unknown) => !!error && typeof error === 'object' && 'name' in error && error.name === 'TimeoutError';
 
+/** The text for a refusal that trying again cannot change, or OTHERWISE. */
+export const explained = (error: unknown, otherwise: string) =>
+  !!error && typeof error === 'object' && 'code' in error && error.code === 'STORAGE_LIMIT'
+    ? 'The space for your documents is full, so no new one can be stored. Deleting documents does not free space. An administrator can raise the limit.'
+    : otherwise;
+
 const unanswered = new WeakSet<object>();
 
 /**

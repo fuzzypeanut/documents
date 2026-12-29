@@ -73,7 +73,7 @@ const UNAVAILABLE: Fault = Fault(StatusCode::SERVICE_UNAVAILABLE, "DOCUMENTS_UNA
 const STALE: Fault = Fault(StatusCode::PRECONDITION_FAILED, "STALE_DOCUMENT", "Reload this document before making changes.");
 const REVISION: Fault = Fault(StatusCode::PRECONDITION_REQUIRED, "REVISION_REQUIRED", "The document revision is required.");
 const TOO_LARGE: Fault = Fault(StatusCode::PAYLOAD_TOO_LARGE, "DOCUMENT_TOO_LARGE", "This document is too large or too complex.");
-const FULL: Fault = Fault(StatusCode::PAYLOAD_TOO_LARGE, "STORAGE_LIMIT", "Your documents and their history use all the storage for one member.");
+const FULL: Fault = Fault(StatusCode::PAYLOAD_TOO_LARGE, "STORAGE_LIMIT", "The space for your documents is full.");
 const REPLAY: Fault = Fault(StatusCode::CONFLICT, "REQUEST_CONFLICT", "This request identifier was already used.");
 
 impl IntoResponse for Fault {

@@ -53,13 +53,16 @@ fn engine_memory(bytes: usize) -> usize { (16 * MIB + bytes * 64).min(96 * MIB) 
 /// The engine beside the stored text, the steps and the result, and afterwards the compact trees instead of the engine.
 fn apply_memory(bytes: usize) -> usize { (engine_memory(bytes) + bytes * 3).min(json::WORK.total()) }
 
-/// Whether a step replaces a large part, or the start of the document as restoring a version does. The history then keeps
-/// what was there.
+/// Whether the steps replace a large part together, or the start of the document as restoring a version does. The history
+/// then keeps what was there.
 fn replaces_much(steps: &[&RawValue]) -> bool {
     #[derive(Deserialize)]
     struct Range { #[serde(default)] from: i64, #[serde(default)] to: i64 }
-    steps.iter().any(|step| serde_json::from_str::<Range>(step.get())
-        .is_ok_and(|range| range.to > 0 && (range.from == 0 || range.to.saturating_sub(range.from) >= 1000)))
+    let mut replaced = 0_i64;
+    steps.iter().filter_map(|step| serde_json::from_str::<Range>(step.get()).ok()).any(|range| {
+        replaced = replaced.saturating_add(range.to.saturating_sub(range.from).max(0));
+        replaced >= 1000 || (range.from == 0 && range.to > 0)
+    })
 }
 
 /// The new content, and what `review_transitions` says about it.
@@ -218,7 +221,7 @@ pub(super) async fn push(
     // Taking a decision back is only possible to a state that the history has.
     keep_copy(&mut tx, &who, id, replaced || !review_undo).await?;
     sqlx::query("UPDATE document SET content=$3::text::jsonb,revision=$4,collaboration_version=$5,collaboration_floor=$6,
-                 updated_at=clock_timestamp(),changed_by=$7 WHERE organization=$1 AND id=$2")
+                 updated_at=clock_timestamp(),changed_by=$7,unkept=array_append(array_remove(unkept,$7),$7) WHERE organization=$1 AND id=$2")
         .bind(tenant).bind(id).bind(&content).bind(revision).bind(version).bind(floor).bind(who.sub).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO document_step (organization,document_id,version,client_id,step)
                  SELECT $1,$2,$3+ordinality,$4,step FROM jsonb_array_elements($5::text::jsonb) WITH ORDINALITY AS rows(step,ordinality)")

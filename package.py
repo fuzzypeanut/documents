@@ -67,6 +67,15 @@ manifest = {
             "rule": "override"
         },
         {
+            "id": "org.fuzzypeanut.documents.member-storage",
+            "title": "Document space of each member",
+            "description": "In GiB, from 1 to 10000. Without a value it is 10. At the limit a member cannot store new documents. Deleted documents count, versions in the history do not.",
+            "levels": [
+                "server"
+            ],
+            "type": "number"
+        },
+        {
             "id": "org.fuzzypeanut.documents.library-layout",
             "title": "Library layout",
             "description": "Show the document library as a grid or a list.",

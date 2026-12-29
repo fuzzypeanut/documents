@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createStoredDocument, SCHEMA_VERSION } from '../../src/model/document';
 import { schema } from '../../src/model/schema';
 import { isOutdated, NativeCollaboration } from '../../src/integration/native/collaboration';
-import { isTimeout, timedRequest } from '../../src/integration/native/request';
-import { DocumentConflict, NativeDocumentRepository } from '../../src/integration/native/documents';
+import { explained, isTimeout, timedRequest } from '../../src/integration/native/request';
+import { DocumentConflict, NativeDocumentRepository, NativeRevisionService } from '../../src/integration/native/documents';
 
 describe('native Documents persistence adapter', () => {
   it('reuses the write key after an ambiguous response and uses the authoritative revision', async () => {
@@ -36,6 +36,24 @@ describe('native Documents persistence adapter', () => {
     await expect(store.save(doc)).rejects.toBeInstanceOf(DocumentConflict);
     await expect(store.save(doc)).rejects.toBeInstanceOf(DocumentConflict);
     expect(attempts).toEqual(['"4"', '"4"']);
+  });
+});
+
+describe('the limits of the stored documents', () => {
+  it('names the reason and the remedy when no document can be stored, and nothing else', () => {
+    const refused = Object.assign(new Error('Full'), { status: 413, code: 'STORAGE_LIMIT' });
+    expect(explained(refused, 'Try again.')).toMatch(/space for your documents is full.*Deleting documents does not free space.*administrator/);
+    expect(explained(Object.assign(new Error('Large'), { status: 413, code: 'DOCUMENT_TOO_LARGE' }), 'Try again.')).toBe('Try again.');
+    expect(explained(undefined, 'Try again.')).toBe('Try again.');
+  });
+
+  it('knows whether the history has space for the version before a large change', async () => {
+    const answers = [{ items: [], nextVersion: null, paused: true }, { items: [], nextVersion: null }];
+    const history = new NativeRevisionService(async <T>() => answers.shift() as T, { id: 'ana', name: 'You' } as never);
+    await history.list('one');
+    expect(history.paused).toBe(true);
+    await history.list('two');
+    expect(history.paused).toBe(false);
   });
 });
 

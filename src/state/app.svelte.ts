@@ -6,7 +6,7 @@ import { untilAvailable } from '../integration/native/availability';
 import type { LocalDraftJournal, RecoveredDraft } from '../integration/native/drafts';
 import { createCollabConnector } from '../engine/collab';
 import { isOutdated } from '../integration/native/collaboration';
-import { IMPORT_TIMEOUT, isTimeout } from '../integration/native/request';
+import { explained, IMPORT_TIMEOUT, isTimeout } from '../integration/native/request';
 import { bitmap } from '../model/raster';
 import { DocumentConflict } from '../integration/native/documents';
 import { imageSourceAllowed } from '../model/input';
@@ -484,8 +484,8 @@ export class AppState {
       await draft.discard();
       this.recoveredDraft=undefined;
       this.services.documentLocation?.(id);
-    } catch {
-      this.toast('The recovered copy could not be saved. The local draft is still available.','error');
+    } catch (error) {
+      this.toast(explained(error,'The recovered copy could not be saved. The local draft is still available.'),'error');
     }
   }
 
@@ -600,7 +600,12 @@ export class AppState {
       /* ignore */
     }
     const stored = createStoredDocument('Untitled document', page ? docToJSON(emptyDoc(page)) : undefined);
-    stored.id = await this.services.documents.save(stored, undefined, this.services.native) ?? stored.id;
+    try {
+      stored.id = await this.services.documents.save(stored, undefined, this.services.native) ?? stored.id;
+    } catch (error) {
+      if (!this.docId) throw error;
+      return this.toast(explained(error, 'The document could not be created. Try again.'), 'error');
+    }
     const created = this.services.native ? await this.services.documents.load(stored.id) : stored;
     if (!created) throw new Error('Could not load the new document.');
     await this.load(created, []);
@@ -620,7 +625,11 @@ export class AppState {
     if (!this.editor) return;
     if (!await this.flushSave()) return;
     const copy = createStoredDocument(`Copy of ${this.title}`, docToJSON(this.editor.state.doc));
-    copy.id = await this.services.documents.save(copy) ?? copy.id;
+    try {
+      copy.id = await this.services.documents.save(copy) ?? copy.id;
+    } catch (error) {
+      return this.toast(explained(error, 'The copy could not be created. Try again.'), 'error');
+    }
     if (!this.services.native) for (const c of this.comments) await this.services.comments?.saveThread(copy.id, c);
     await this.load(copy, this.services.native ? [] : this.comments.map((c) => ({ ...c })));
     this.toast('Copy created and opened.');
@@ -880,7 +889,7 @@ export class AppState {
       if (this.reviewChanges.length) this.rightPanel = 'review';
       this.toast(`Imported “${file.name}”.`, 'info', result.warnings?.length ? keepOriginal : undefined);
     } catch (e) {
-      this.toast(isTimeout(e) ? IMPORT_TIMEOUT : `Import failed: ${(e as Error).message}`, 'error', keepOriginal);
+      this.toast(isTimeout(e) ? IMPORT_TIMEOUT : `Import failed: ${explained(e, (e as Error).message)}`, 'error', keepOriginal);
     }
   }
 

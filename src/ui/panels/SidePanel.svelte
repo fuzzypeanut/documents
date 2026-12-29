@@ -21,6 +21,7 @@
   /* ---------------- versions */
   let revisions: RevisionInfo[] = $state([]);
   let loadingRevs = $state(false);
+  let paused = $state(false);
   let namedOnly = $state(false);
   let preview: { rev: RevisionInfo; html: string; title: string } | null = $state(null);
 
@@ -29,6 +30,7 @@
     try {
       await app.flushSave();
       revisions = await app.services.revisions.list(app.docId);
+      paused = app.services.revisions.paused ?? false;
     } finally {
       loadingRevs = false;
     }
@@ -123,6 +125,10 @@
       {#if app.services.revisions.create}<button type="button" class="fp-btn fp-btn-sm" onclick={() => execute(app, 'file.nameVersion')}>Name current version</button>{/if}
       {#if app.services.revisions.rename}<label class="fp-check"><input type="checkbox" bind:checked={namedOnly} /> Named only</label>{/if}
     </div>
+    {#if paused}
+      <p class="paused" role="status">Many large changes were made in the last 30 days. Until space is free again, the version before
+        a large change is not always kept. Versions at regular intervals are still kept.</p>
+    {/if}
     <div class="list">
       {#if loadingRevs && !revisions.length}
         <p class="empty">Loading…</p>
@@ -214,6 +220,12 @@
     display: grid;
     align-content: start;
     gap: 10px;
+  }
+  .paused {
+    margin: 0;
+    padding: 0 16px 12px;
+    font-size: var(--fp-text-sm);
+    line-height: 1.5;
   }
   .empty {
     color: var(--fp-text-muted);

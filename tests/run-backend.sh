@@ -65,13 +65,24 @@ psql_documents() {
     compose exec -T postgres sh -ec 'export PGUSER=postgres PGPASSWORD="$(cat /run/fp/admin-password)"
         psql -X -v ON_ERROR_STOP=1 -d fp_documents -qAt'
 }
-[[ $(psql_documents <<<"SELECT count(*) FROM document d WHERE history_bytes <> (SELECT coalesce(sum(pg_column_size(content)),0)
-    FROM document_revision r WHERE (r.organization,r.actor,r.document_id)=(d.organization,d.actor,d.id))") == 0 ]]
-psql_documents <<<"UPDATE document_revision SET occurred_at=occurred_at-interval '6 minutes'"
-fixture aged
-psql_documents <<<"UPDATE document SET history_bytes=21474836480 WHERE title='History'"
+[[ $(psql_documents <<<"SELECT count(*) FROM document d, generate_series(1,3) k WHERE history_bytes[k] <> (SELECT coalesce(sum(pg_column_size(content)),0)
+    FROM document_revision r WHERE (r.organization,r.actor,r.document_id,r.kind)=(d.organization,d.actor,d.id,k))") == 0 ]]
+aged() { psql_documents <<<"UPDATE document_revision SET occurred_at=occurred_at-interval '$1'"; }
+history() { psql_documents <<<"UPDATE document SET history_bytes='{$1}' WHERE title='History'"; }
+aged '6 minutes'; fixture aged
+history 0,0,1073741824; fixture limits large
+psql_documents <<<"UPDATE document_revision SET kept_at=kept_at-interval '31 days'"
+fixture limits old
+history 1073741824,0,0; aged '2 days'; fixture limits interval
+history 268435456,0,0; aged '10 minutes'; fixture limits handover; aged '1 minute'; fixture limits removed
+space="UPDATE editor_settings SET choices=choices"
+psql_documents <<<"$space || '{\"org.fuzzypeanut.documents.member-storage\":0}' WHERE organization='' AND member=''"
 fixture full
-psql_documents <<<"UPDATE document SET history_bytes=0 WHERE history_bytes=21474836480"
+psql_documents <<<"$space - 'org.fuzzypeanut.documents.member-storage' WHERE organization='' AND member=''"
+psql_documents <<<"CREATE TABLE sizes AS SELECT id, history_bytes FROM document;
+    UPDATE document SET history_bytes='{1073741824,1073741824,1073741824}'"
+fixture room
+psql_documents <<<"UPDATE document d SET history_bytes=s.history_bytes FROM sizes s WHERE s.id=d.id; DROP TABLE sizes"
 shared="SELECT id FROM document WHERE organization='org-first' AND title='Second draft'"
 psql_documents <<<"INSERT INTO document_group_grant SELECT 'org-first', id, 'group-waiting', 'viewer' FROM ($shared) shared"
 wait_for_lock() {

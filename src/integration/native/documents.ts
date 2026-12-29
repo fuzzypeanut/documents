@@ -163,6 +163,8 @@ export class NativeDocumentRepository implements DocumentRepository {
 }
 
 export class NativeRevisionService {
+  paused = false;
+
   constructor(private request: Request, private user: import('../types').UserRef) {}
 
   private author(id:string) {
@@ -173,12 +175,13 @@ export class NativeRevisionService {
     const results = [];
     let before: number | null = null;
     do {
-      const page: { items: { version: number; createdAt: string; actorId: string }[]; nextVersion: number | null } =
+      const page: { items: { version: number; createdAt: string; actorId: string }[]; nextVersion: number | null; paused?: boolean } =
         await this.request(at(docId) + '&history=true' + (before === null ? '' : '&revision=' + before));
       results.push(...page.items.map(item => ({
         id: docId + '/' + item.version, docId, auto: true, author: this.author(item.actorId), createdAt: Date.parse(item.createdAt),
       })));
       before = page.nextVersion;
+      this.paused = page.paused ?? false;
     } while (before !== null);
     return results;
   }
