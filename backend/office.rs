@@ -87,6 +87,7 @@ impl office::Provider for App {
             }
             let content = bundle.content.get();
             let size = json::scan(content.as_bytes(), &LIMITS).map_err(|_| office::FAILED)?;
+            if size.written > MAX_CONTENT { return Err(office::FAILED); }
             // At most two transfers run at once, so the others still get a database connection while this one waits.
             _memory = Some(json::WORK.reserve(Some(who.sub), size.bytes + content.len() * 3).await.map_err(Fault::from)?);
             (content,"import")

@@ -435,6 +435,19 @@ def bounds():
     assert {status for status, _ in answers} <= {200, 503}, [status for status, _ in answers]
     part = base64.b64decode(json.loads(next(answer for status, answer in answers if status == 200))["data"])
     assert export["chunks"] == 1 and json.loads(part) == {**json.loads(bundle), "title":json.loads(part)["title"], "comments":[]}
+    # Numbers that grow when PostgreSQL writes them out.
+    number = lambda text: ('{"title":"Number","content":{"type":"doc","content":[{"type":"paragraph","attrs":{"indent":%s}}]}}' % text).encode()
+    assert send("POST", "documents", number("0e-16000"))[0] == 400
+    status, answer = send("POST", "documents", number("1e-300"))
+    assert status == 201, answer
+    assert request(id=json.loads(answer)["id"])["content"]["content"][0]["attrs"]["indent"] == 1e-300
+    step = {"stepType":"replace","from":1,"to":1,"slice":{"content":[{"type":"text","text":"a"}]}}
+    push = json.dumps(dict(version=0, clientId=str(uuid4()), schemaVersion=1, steps=[{**step,"ignored":"number"}]))
+    assert send("POST", "collaboration/" + small, push.replace('"number"', "0e-16000").encode())[0] == 400
+    assert send("POST", "collaboration/" + small, push.replace('"number"', "1e-300").encode())[0] == 200
+    assert len(request(path="collaboration/" + small, params={"version":0})["steps"]) == 1
+    print("PASS stored numbers keep a bounded length")
+
     print("PASS large documents are saved, opened, imported and exported within the memory of the service")
 
 def waited(expected):

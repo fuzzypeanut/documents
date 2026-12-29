@@ -19,11 +19,12 @@ struct Rename { title: String }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DocumentInput<'a> {
-    title: String,
+    #[serde(borrow)]
+    title: &'a RawValue,
     #[serde(borrow)]
     content: &'a RawValue,
-    #[serde(default, deserialize_with = "json::at_most::<_, _, 100>")]
-    imported_comments: Vec<comments::ImportedComment>,
+    #[serde(borrow, default)]
+    imported_comments: Option<&'a RawValue>,
     #[serde(default)]
     use_default_page: bool,
 }
@@ -98,8 +99,8 @@ async fn stored_size(db: &PgPool, organization: &str, id: Uuid, version: Option<
 /// The memory to read a stored text: the row and the text.
 const fn reading(size: usize) -> usize { size * 2 + 64 * 1024 }
 
-/// The memory for the compact tree of a stored text whose exact count is not known yet. The loaded text is counted again.
-fn tree_of(size: usize) -> usize { (size * 12).min(64 * 1024 * 1024) }
+/// For the compact tree of a stored text that is not loaded yet.
+const PREVIOUS_TREE: usize = 64 * 1024 * 1024;
 
 async fn list_or_open(app: &App, who: &Claims, query: Lookup) -> Result<Response, Fault> {
     if query.operation.is_some() { return Err(INVALID); }
@@ -190,6 +191,13 @@ fn review_transition(previous: &str, allowed: usize, next: &json::Tree, actor: U
     Ok(validation::review_transition(Some(&json::Tree::parse(previous.as_bytes())?), next, actor))
 }
 
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct ImportedComments(#[serde(deserialize_with = "json::at_most::<_, _, 100>")] Vec<comments::ImportedComment>);
+
+/// A title of 256 bytes, each as an escape of six, in quotes.
+const MAX_TITLE_JSON: usize = 256 * 6 + 2;
+
 fn valid_title(title: String) -> Result<String, Fault> {
     let title = title.trim();
     if title.is_empty() || title.len() > 256 || title.chars().any(char::is_control) {
@@ -224,6 +232,7 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
     let mut rename = None;
     let source = query.id.unwrap_or_else(Uuid::new_v4);
     let mut _memory = None;
+    let mut left = 0;
     let input = if matches!(action, "delete" | "duplicate") {
         if !body.is_empty() { return Err(INVALID); }
         None
@@ -232,23 +241,32 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
             return Err(INVALID);
         }
         if action == "rename" {
+            if body.len() > 2 * MAX_TITLE_JSON { return Err(INVALID); }
             let input: Rename = serde_json::from_slice(&body).map_err(|_| INVALID)?;
             rename = Some(valid_title(input.title)?);
             None
         } else {
-        let mut input: DocumentInput = serde_json::from_slice(&body).map_err(|_| INVALID)?;
-        input.title = valid_title(input.title)?;
+        // Nothing is copied before its memory is reserved.
+        let size = json::scan(&body, &LIMITS)?;
+        if size.written > MAX_CONTENT + 4096 { return Err(TOO_LARGE); }
+        let input: DocumentInput = serde_json::from_slice(&body).map_err(|_| INVALID)?;
+        if input.title.get().len() > MAX_TITLE_JSON { return Err(INVALID); }
+        let title = valid_title(serde_json::from_str(input.title.get()).map_err(|_| INVALID)?)?;
         let content = input.content.get();
-        let size = json::scan(content.as_bytes(), &LIMITS)?;
+        // An image is decoded once. The content is written twice on its way to the database, comments are typed first.
+        let own = size.bytes + content.len() * 3 + input.imported_comments.map_or(0, |comments| comments.get().len() * 3);
         let previous = if action == "edit" && validation::mentions_review(content) {
-            let size = stored_size(&app.db, &who.organization_id, source, None).await?;
-            reading(size) + tree_of(size)
+            reading(stored_size(&app.db, &who.organization_id, source, None).await?) + PREVIOUS_TREE
         } else { 0 };
-        // An image is decoded once. The content is written twice on its way to the database.
-        _memory = Some(json::WORK.reserve(Some(who.sub), size.bytes + content.len() * 3 + previous).await?);
+        // The largest documents get all there is, and the loaded text is counted before its tree is built.
+        let reserved = if own <= json::WORK.total() { (own + previous).min(json::WORK.total()) } else { own };
+        _memory = Some(json::WORK.reserve(Some(who.sub), reserved).await?);
+        left = reserved - own;
+        let comments = input.imported_comments.map(|comments| serde_json::from_str::<ImportedComments>(comments.get()))
+            .transpose().map_err(|_| INVALID)?.map_or_else(Vec::new, |comments| comments.0);
         let tree = json::Tree::parse(content.as_bytes())?;
-        if (input.use_default_page && (action != "create" || !input.imported_comments.is_empty())) || !validation::document(&tree) || (action != "create" && !input.imported_comments.is_empty()) { return Err(INVALID); }
-        Some((input, tree))
+        if (input.use_default_page && (action != "create" || !comments.is_empty())) || !validation::document(&tree) || (action != "create" && !comments.is_empty()) { return Err(INVALID); }
+        Some((title, content, input.use_default_page, comments, tree))
         }
     };
     let scope = (&who.organization_id, who.sub);
@@ -299,8 +317,8 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
     };
     match action {
         "create" => {
-            let (input, tree) = input.ok_or(INVALID)?;
-            insert_document(&mut tx,who,id,&input.title,input.content.get(),&tree,input.use_default_page,input.imported_comments).await?;
+            let (title, content, default_page, comments, tree) = input.ok_or(INVALID)?;
+            insert_document(&mut tx,who,id,&title,content,&tree,default_page,comments).await?;
         }
         "duplicate" => {
             let title: String = sqlx::query_scalar("SELECT title FROM document WHERE organization=$1 AND id=$2")
@@ -313,12 +331,11 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
                 .bind(scope.0).bind(owner).bind(id).bind(title).bind(source).execute(&mut *tx).await?;
         }
         "edit" => {
-            let (input, tree) = input.ok_or(INVALID)?;
-            let content = input.content.get();
+            let (title, content, _, _, tree) = input.ok_or(INVALID)?;
             if validation::mentions_review(content) {
                 let previous: String = sqlx::query_scalar("SELECT content::text FROM document WHERE organization=$1 AND id=$2")
                     .bind(scope.0).bind(id).fetch_one(&mut *tx).await?;
-                if !review_transition(&previous, tree_of(previous.len()), &tree, who.sub)? &&
+                if !review_transition(&previous, left.saturating_sub(previous.len()), &tree, who.sub)? &&
                     // Authorized restoration may recover old review metadata exactly as recorded.
                     !retained_review_version(&mut tx, scope.0, id, content).await? { return Err(INVALID); }
             } else if !validation::review_transition(Some(&json::Tree::Null), &tree, who.sub) { return Err(INVALID); }
@@ -326,7 +343,7 @@ async fn mutate(app: &App, who: &Claims, method: Method, query: Lookup, headers:
             sqlx::query("UPDATE document SET title=$3,content=$4::text::jsonb,revision=$5,updated_at=clock_timestamp(),
                          collaboration_version=collaboration_version+1,collaboration_floor=collaboration_version+1
                          WHERE organization=$1 AND id=$2")
-                .bind(scope.0).bind(id).bind(input.title).bind(content).bind(new_revision)
+                .bind(scope.0).bind(id).bind(title).bind(content).bind(new_revision)
                 .execute(&mut *tx).await?;
             sqlx::query("DELETE FROM document_step WHERE organization=$1 AND document_id=$2")
                 .bind(scope.0).bind(id).execute(&mut *tx).await?;

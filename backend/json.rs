@@ -15,19 +15,22 @@ use uuid::Uuid;
 /// What an application accepts: levels, values and keys together, and keys of one object.
 pub struct Limits { pub depth: usize, pub values: usize, pub keys: usize }
 
-/// The number of values and keys of a text, and the memory that its `Tree` takes at most, without the text.
+/// The number of values and keys of a text, the memory that its `Tree` takes at most, without the text, and the length
+/// of the text when every number is written out. PostgreSQL does that, so the last one counts for a stored content.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub struct Size { pub values: usize, pub bytes: usize }
+pub struct Size { pub values: usize, pub bytes: usize, pub written: usize }
 
 #[derive(Debug)]
 pub struct Refused;
 
 /// Counts without building or copying anything, and refuses a text beyond the limits. It bounds what `Tree::parse` takes
 /// for the same text, also for a broken one. It does not replace parsing: it accepts some texts that are not JSON.
+/// It refuses keys longer than any real one, and numbers that an editor cannot read as a finite value or that have
+/// more places than such a value.
 pub fn scan(source: &[u8], limits: &Limits) -> Result<Size, Refused> {
     let mut open: Vec<Open> = Vec::with_capacity(limits.depth);
     let mut meter = Meter::default();
-    let (mut values, mut longest, mut at) = (1, 0, 0);
+    let (mut values, mut longest, mut at, mut written) = (1, 0, 0, source.len());
     while let Some(byte) = source.get(at) {
         at += 1;
         match byte {
@@ -54,6 +57,7 @@ pub fn scan(source: &[u8], limits: &Limits) -> Result<Size, Refused> {
                     }
                     b'"' => {
                         let start = at;
+                        let key = open.last().is_some_and(|inner| inner.object && !inner.pending);
                         let mut escaped = false;
                         loop {
                             match source.get(at).ok_or(Refused)? {
@@ -61,6 +65,7 @@ pub fn scan(source: &[u8], limits: &Limits) -> Result<Size, Refused> {
                                 b'\\' => { escaped = true; at += 2; }
                                 _ => at += 1,
                             }
+                            if key && at - start > MAX_KEY { return Err(Refused); }
                         }
                         // A text with escapes cannot be borrowed. The parser collects it once more.
                         if escaped {
@@ -69,6 +74,19 @@ pub fn scan(source: &[u8], limits: &Limits) -> Result<Size, Refused> {
                         }
                         at += 1;
                     }
+                    b'-' | b'0'..=b'9' => {
+                        let length = source[at..].iter().take_while(|byte| matches!(byte, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')).count();
+                        let number = &source[at - 1..at + length];
+                        if let Some(sign) = number.iter().position(|byte| matches!(byte, b'e' | b'E')) {
+                            let places = number[sign + 1..].iter().filter(|byte| byte.is_ascii_digit())
+                                .fold(0_usize, |sum, digit| sum.saturating_mul(10).saturating_add(usize::from(digit - b'0')));
+                            if places > MAX_EXPONENT { return Err(Refused); }
+                            written += places;
+                        }
+                        let value = str::from_utf8(number).ok().and_then(|number| number.parse::<f64>().ok());
+                        if !value.is_some_and(f64::is_finite) { return Err(Refused); }
+                        at += length;
+                    }
                     _ => {}
                 }
             }
@@ -76,8 +94,12 @@ pub fn scan(source: &[u8], limits: &Limits) -> Result<Size, Refused> {
         if values > limits.values { return Err(Refused); }
     }
     if !open.is_empty() { return Err(Refused); }
-    Ok(Size { values, bytes: meter.most + longest * 3 })
+    Ok(Size { values, bytes: meter.most + longest * 3, written })
 }
+
+const MAX_KEY: usize = 256;
+/// The smallest finite value has 324 places.
+const MAX_EXPONENT: usize = 340;
 
 /// An object or list that is not closed yet.
 struct Open { object: bool, pending: bool, length: usize, capacity: usize }
@@ -442,6 +464,10 @@ mod tests {
         assert!(scan(format!("[{}1]", "1,".repeat(98)).as_bytes(), &LIMITS).is_ok());
         assert!(scan(format!("[{}1]", "1,".repeat(99)).as_bytes(), &LIMITS).is_err());
         assert!(scan(br#"{"a":1,"b":1,"c":1,"d":1}"#, &LIMITS).is_err());
+        for number in ["1e309", "-1e309", "1E-16000", "0e-341", "-2.5e+0099999999999999999999999", "1-2"] { assert!(scan(format!("[{number}]").as_bytes(), &LIMITS).is_err(), "{number}"); }
+        assert_eq!(scan(br#"[1e300,-5E-324,true,false,"1e999"]"#, &LIMITS).unwrap().written, 34 + 624);
+        assert!(scan(format!(r#"{{"{}":1}}"#, "k".repeat(257)).as_bytes(), &LIMITS).is_err());
+        assert!(scan(format!(r#"{{"k":"{}"}}"#, "k".repeat(257)).as_bytes(), &LIMITS).is_ok());
         // Signs within a text do not count.
         assert_eq!(scan(br#"["[,:\"{", 1]"#, &LIMITS).unwrap().values, 3);
         for broken in ["[1", "[1}", "]", r#"["a"#, r#"["a\"#] { assert!(scan(broken.as_bytes(), &LIMITS).is_err(), "{broken}"); }

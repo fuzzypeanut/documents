@@ -140,7 +140,7 @@ pub(super) async fn push(
 ) -> Result<Json<Value>, Fault> {
     let who = actor(&app, &headers).await?;
     if body.len() > MAX_STEP_BYTES { return Err(INVALID); }
-    json::scan(&body, &LIMITS)?;
+    if json::scan(&body, &LIMITS)?.written > MAX_STEP_BYTES { return Err(INVALID); }
     let push: Push = serde_json::from_slice(&body).map_err(|_| INVALID)?;
     if push.version < 0 || push.client_id.is_nil() || push.steps.is_empty() {
         return Err(INVALID);
