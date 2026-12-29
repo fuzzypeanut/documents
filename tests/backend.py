@@ -523,12 +523,12 @@ def persisted():
     assert request(path=f"draft-key/{doc_id}")["key"] == (root/"persistent-draft-key").read_text()
     print("PASS Documents, imported reviews, revision history and the draft protection key survive runtime restart")
 
-def send(method, path, data, kind="application/json", timeout=60, **params):
+def send(method, path, data, kind="application/json", timeout=100, who=actor, **params):
     """The status and the text of an answer. The connection must not end without one."""
     tls = ssl.create_default_context(cafile=root/"ca.crt")
     tls.load_cert_chain(root/"tls.crt",root/"tls.key")
     target = url.rsplit("/",1)[0] + "/" + path + ("?"+urlencode(params) if params else "")
-    headers = {"Authorization":"Bearer "+token("org-first", actor),"Content-Type":kind,"Idempotency-Key":str(uuid4())}
+    headers = {"Authorization":"Bearer "+token("org-first", who),"Content-Type":kind,"Idempotency-Key":str(uuid4())}
     try:
         answer = urlopen(Request(target, method=method, headers=headers, data=data), context=tls, timeout=timeout)
     except HTTPError as error:
@@ -546,34 +546,50 @@ def imported(data):
         assert status == 200, answer
     return send("POST", "import/complete", b"", id=transfer["id"])
 
+def together(what, requests, allowed, needed):
+    """Many at once. The service may refuse some for now, but only after a short wait, and not all of them."""
+    def timed(args):
+        started = time.monotonic()
+        return *send(*args[:3], who=args[3] if len(args) > 3 else actor), time.monotonic() - started
+    with ThreadPoolExecutor(len(requests)) as pool: answers = list(pool.map(timed, requests))
+    print("MEASURE", what + ":", ", ".join(f"{status} in {took:.1f} s" for status, _, took in answers))
+    statuses = [status for status, _, _ in answers]
+    assert set(statuses) <= {*allowed, 503} and needed <= set(statuses), statuses
+    assert all(took < 30 for _, _, took in answers), "an answer took too long"
+    assert all(json.loads(answer)["code"] == "DOCUMENTS_UNAVAILABLE" for status, answer, _ in answers if status == 503)
+    return [(status, answer) for status, answer, _ in answers if status in (200, 201)]
+
+def heavy():
+    """Large saves of two members at once. Also after requests that were given up, and after the database had stopped."""
+    content = {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":f"Paragraph {n}"}]} for n in range(40_000)]}
+    data = json.dumps({"title":"Large","content":content}).encode()
+    together("large saves of two members", [("POST", "documents", data, who) for who in (actor, other)] * 3, {201}, {201})
+    assert send("POST", "documents", data)[0] == 201
+
 def bounds():
     """Requests at the size limits. The harness gives the service the memory of its package."""
     wait_for_documents()
-    def together(count, *args):
-        with ThreadPoolExecutor() as pool:
-            return [answer.result() for answer in [pool.submit(send, *args) for _ in range(count)]]
     text = lambda words: {"type":"paragraph","content":[{"type":"text","text":words}]}
     def fill(head, item, tail, size):
         return (head + item * ((size - len(head) - len(tail)) // len(item)) + tail).encode()
     small = request("POST", fields={"title":"Small","content":{"type":"doc","content":[text("One")]}}, expected=201)["id"]
     step = '{"version":0,"clientId":"%s","schemaVersion":1,"steps":[{"stepType":"replace","from":1,"to":1,"slice":{"content":[' % uuid4()
     for item in ['{"a":1},', '[],', '{"type":"text","text":"a"},']:
-        answers = together(3, "POST", "collaboration/" + small, fill(step, item, '1]}}]}', 3_999_000))
-        assert {status for status, _ in answers} <= {400, 413, 503}, answers
-        answers = together(2, "POST", "documents", fill('{"title":"Many","content":{"type":"doc","content":[', item, '1]}}', 12_000_000))
-        assert {status for status, _ in answers} <= {400, 413, 503}, answers
+        push = ("POST", "collaboration/" + small, fill(step, item, '1]}}]}', 3_999_000))
+        together("edits with many values", [push] * 3, {400, 413}, set())
+        assert send(*push)[0] in (400, 413)
+        save = ("POST", "documents", fill('{"title":"Many","content":{"type":"doc","content":[', item, '1]}}', 12_000_000))
+        together("saves with many values", [save] * 2, {400, 413}, set())
+        assert send(*save)[0] in (400, 413)
         status, answer = imported(fill('{"format":"fuzzypeanut-document","formatVersion":1,"title":"Many","content":{"type":"doc","content":[', item, '1]}}', 8_388_608))
-        assert status in (413, 422, 503), answer
+        assert status in (413, 422), answer
     print("PASS requests with very many values are refused, and the service goes on")
 
     content = {"type":"doc","content":[text(f"Paragraph {n}") for n in range(40_000)]}
     data = json.dumps({"title":"Large","content":content}).encode()
-    answers = together(3, "POST", "documents", data)
-    assert {status for status, _ in answers} <= {201, 503} and any(status == 201 for status, _ in answers), answers
-    large = next(json.loads(answer)["id"] for status, answer in answers if status == 201)
-    answers = together(8, "GET", "documents?id=" + large, None)
-    assert {status for status, _ in answers} <= {200, 503} and any(status == 200 for status, _ in answers), [status for status, _ in answers]
-    opened = next(json.loads(answer) for status, answer in answers if status == 200)
+    large = json.loads(together("large saves", [("POST", "documents", data)] * 3, {201}, {201})[0][1])["id"]
+    heavy()
+    opened = json.loads(together("large opens", [("GET", "documents?id=" + large, None)] * 8, {200}, {200})[0][1])
     assert opened["content"] == content and opened["title"] == "Large" and opened["role"] == "owner"
     assert request(id=large, params={"revision":1}, timeout=20)["content"] == content
     bundle = json.dumps(dict(format="fuzzypeanut-document", formatVersion=1, title="Large", content=content), separators=(",",":")).encode()
@@ -584,9 +600,8 @@ def bounds():
     status, answer = send("POST", "exports", json.dumps(dict(id=copy, contentType="application/vnd.fuzzypeanut.document+json")).encode())
     assert status == 201, answer
     export = json.loads(answer)
-    answers = together(12, "GET", f"export/chunk?id={export['id']}&seq=0", None)
-    assert {status for status, _ in answers} <= {200, 503}, [status for status, _ in answers]
-    part = base64.b64decode(json.loads(next(answer for status, answer in answers if status == 200))["data"])
+    answers = together("exports", [("GET", f"export/chunk?id={export['id']}&seq=0", None)] * 12, {200}, {200})
+    part = base64.b64decode(json.loads(answers[0][1])["data"])
     assert export["chunks"] == 1 and json.loads(part) == {**json.loads(bundle), "title":json.loads(part)["title"], "comments":[]}
     # Numbers that grow when PostgreSQL writes them out.
     number = lambda text: ('{"title":"Number","content":{"type":"doc","content":[{"type":"paragraph","attrs":{"indent":%s}}]}}' % text).encode()
@@ -608,10 +623,9 @@ def bounds():
     status, answer = send("POST", "documents", data)
     assert status == 201, answer
     large = json.loads(answer)["id"]
-    with ThreadPoolExecutor(16) as pool:
-        answers = [pool.submit(send, *args) for args in [("POST", "documents", data), ("GET", "documents?id=" + large, None)] * 8]
-        statuses = {answer.result()[0] for answer in answers}
-    assert statuses <= {200, 201, 503} and 200 in statuses, statuses
+    save, load = ("POST", "documents", data), ("GET", "documents?id=" + large, None)
+    together("images", [save, load] * 8, {200, 201}, {200})
+    assert send(*save)[0] == 201 and send(*load)[0] == 200
     print("PASS large documents are saved, opened, imported and exported within the memory of the service")
 
 def stalled():
@@ -713,4 +727,4 @@ def audit():
     server.serve_forever()
 
 if __name__ == "__main__":
-    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"losses":removed_at_once,"stalled":stalled,"abandoned":abandoned,"stopped":stopped,"star":star,"groups":groups,"audited":audited,"audit":audit,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()
+    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"heavy":heavy,"aged":aged,"full":full,"room":room,"losses":removed_at_once,"stalled":stalled,"abandoned":abandoned,"stopped":stopped,"star":star,"groups":groups,"audited":audited,"audit":audit,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()

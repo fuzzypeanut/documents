@@ -116,12 +116,27 @@ sleep 2
 [[ $(abandoned 0) == "waiting 8" ]]
 echo "PASS all database connections work again after requests that nobody waited for"
 # The database stops while a request waits in it, and goes on later.
-psql_documents <<<"BEGIN; LOCK TABLE document; SELECT pg_sleep(8); COMMIT" >/dev/null &
+# Authorization uses the same database, so the request must have passed it before.
+waiting="SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
+psql_documents <<SQL >/dev/null &
+BEGIN;
+LOCK TABLE document;
+DO \$\$ BEGIN
+    FOR half_second IN 1..60 LOOP
+        PERFORM pg_stat_clear_snapshot();
+        EXIT WHEN ($waiting) > 0;
+        PERFORM pg_sleep(0.5);
+    END LOOP;
+    PERFORM pg_sleep(8);
+END \$\$;
+COMMIT;
+SQL
 lock=$!
 sleep 1
 fixture stopped &
 stopped=$!
-sleep 4
+for _ in $(seq 100); do [[ $(psql_documents <<<"$waiting") == 0 ]] || break; sleep 0.2; done
+[[ $(psql_documents <<<"$waiting") == 1 ]]
 docker pause "$project-postgres-1" >/dev/null
 ended=0
 wait "$stopped" || ended=$?
@@ -130,6 +145,7 @@ wait "$lock"
 [[ $ended == 0 ]]
 sleep 2
 [[ $(abandoned 0) == "waiting 8" ]]
+fixture heavy
 echo "PASS a request ends when the database does not answer, and the service works again afterwards"
 shared="SELECT id FROM document WHERE organization='org-first' AND title='Second draft'"
 # While the service finds out about groups, it holds no lock on the document.
@@ -216,6 +232,9 @@ SELECT coalesce(string_agg(allowed, ', '), 'nothing') FROM (SELECT rolname AS ru
 SQL
 ) == nothing ]]
 echo "PASS the application has no more rights on its tables than it needs"
+# Only the request whose database was stopped ran into the time limit.
+[[ $(docker logs "$project-documents" 2>&1 | grep -c "a request was ended") == 1 ]]
+echo "PASS no other request ran into the time limit"
 # One record that Audit never takes does not hold back the later ones.
 fixture audited
 docker run -d --name "$project-audit" --network "container:$project-authorization" --user 999:999 -v "$root/client:/fixture:ro" \
