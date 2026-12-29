@@ -54,6 +54,7 @@ docker run -d --name "$project-documents" --network "${project}_postgres" --netw
 fixture crud || { docker logs "$project-documents"; docker logs "$project-authorization"; exit 1; }
 docker restart "$project-documents" >/dev/null
 fixture persisted
+fixture bounds || { docker inspect "$project-documents" --format '{{json .State}}'; exit 1; }
 # A group that Authorization has not admitted, and a lock that outlives the proof of a request.
 psql_documents() {
     compose exec -T postgres sh -ec 'export PGUSER=postgres PGPASSWORD="$(cat /run/fp/admin-password)"
@@ -62,7 +63,20 @@ psql_documents() {
 shared="SELECT id FROM document WHERE organization='org-first' AND title='Second draft'"
 psql_documents <<<"INSERT INTO document_group_grant SELECT 'org-first', id, 'group-waiting', 'viewer' FROM ($shared) shared"
 wait_for_lock() {
-    psql_documents <<<"BEGIN; $shared FOR UPDATE; SELECT pg_sleep(10); COMMIT" >/dev/null &
+    # Both requests wait before the time counts, however long their container takes to start.
+    psql_documents >/dev/null <<SQL &
+BEGIN;
+$shared FOR UPDATE;
+DO \$\$ BEGIN
+    FOR second IN 1..60 LOOP
+        PERFORM pg_stat_clear_snapshot();
+        EXIT WHEN (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock') >= 2;
+        PERFORM pg_sleep(1);
+    END LOOP;
+    PERFORM pg_sleep(6);
+END \$\$;
+COMMIT;
+SQL
     local lock=$!
     for _ in $(seq 20); do [[ -n $(psql_documents <<<"$shared FOR UPDATE SKIP LOCKED") ]] || break; done
     fixture waited "$1"
@@ -91,7 +105,6 @@ SELECT has_table_privilege(runtime, 'editor_setting_audit', 'UPDATE, DELETE, TRU
 FROM (SELECT rolname AS runtime FROM pg_roles WHERE rolname IN ('fp_documents_r', 'fp_documents_runtime')) roles;
 SQL
 echo "PASS the application cannot change its settings receipts or audit rows"
-fixture bounds || { docker inspect "$project-documents" --format '{{json .State}}'; exit 1; }
 
 # Validate only the synthetic settings transcript. Keep service keys out of this container.
 docker run --rm -i -v "$tests/manifest-requirements.lock:/requirements.lock:ro" \
