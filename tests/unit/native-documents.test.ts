@@ -57,6 +57,16 @@ describe('the native request limit', () => {
     expect(isTimeout(await timedRequest(slow, 10)('/documents', { method: 'POST' }).catch(error => error))).toBe(true);
   });
 
+  it('gives a large write the time that the Gateway allows, and a small one no more than before', async () => {
+    const limit = vi.spyOn(AbortSignal, 'timeout');
+    const request = timedRequest(async <T>() => undefined as T);
+    for (const body of ['x'.repeat(4 * 1024 * 1024), 'ä'.repeat(1024 * 1024), 'x'.repeat(14_000), undefined, 'x'.repeat(24 * 1024 * 1024)]) {
+      await request('/documents', { method: 'POST', body });
+    }
+    expect(limit.mock.calls).toEqual([[359_594], [209_797], [61_000], [60_000], [360_000]]);
+    limit.mockRestore();
+  });
+
   it('gives a collaboration pull less time than a document', async () => {
     const limit = vi.spyOn(AbortSignal, 'timeout');
     const request = timedRequest(async <T>() => ({ steps: [], clientIDs: [] }) as T);

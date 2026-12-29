@@ -13,7 +13,7 @@ for (const [location, entry] of Object.entries(lock.packages)) {
     const license = readme.split('## License\n')[1];
     if (!license) throw new Error('isarray README has no license section');
     notices.push('README.md license section\n' + license.trim());
-  } else if (!files.length) notices.push('License text absent from the installed package. Review upstream notices before distribution.');
+  } else if (files.every(name => /^notice/i.test(name))) notices.push('License text absent from the installed package. Review upstream notices before distribution.');
   for (const file of files) notices.push(`${file}\n${readFileSync(`${location}/${file}`, 'utf8').trimEnd()}`);
 }
 process.stdout.write('Documents frontend dependency notices\n\n' + notices.join('\n\n') + '\n');

@@ -1,6 +1,6 @@
 # PRD 0071 — Documents settings
 
-Status: **Done** in this repository. Implements the [shared Office requirements](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/prds/Todo/0071-office-settings-levels.md) in the standalone editor. The shared PRD stays open until the other editors are done and the platform has taken up these versions.
+Status: **Done** in this repository. Implements the [shared Office requirements](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/prds/Done/0071-office-settings-levels.md) in the standalone editor. The shared PRD stays open until the other editors are done and the platform has taken up these versions.
 
 | Requirement | Behavior | Verification |
 | --- | --- | --- |
