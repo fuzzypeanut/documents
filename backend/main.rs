@@ -136,6 +136,8 @@ async fn checked_actor(app: &App, headers: &HeaderMap) -> Result<Claims, Fault> 
     // The Authorization authority validates the signature and exact claims of this same proof.
     match app.authorization.authorization(ACTION, &resource, token).await {
         Ok(true) => Ok(claims),
+        // Not an answer about the member. The proof was too old when Authorization read it.
+        _ if claims.expired() => Err(UNAVAILABLE),
         Ok(false) | Err(fuzzypeanut_sdk::Error::Api { status: 401 | 403, .. }) => Err(DENIED),
         Err(_) => Err(UNAVAILABLE),
     }

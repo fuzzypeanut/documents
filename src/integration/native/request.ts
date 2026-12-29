@@ -20,6 +20,15 @@ export const explained = (error: unknown, otherwise: string) =>
     ? 'The space for your documents is full, so no new one can be stored. Deleting documents does not free space. An administrator can raise the limit.'
     : otherwise;
 
+/**
+ * The service itself says that the member may not have the document, or that it does not exist. A proxy on the way can
+ * answer with the same status, but not with these codes.
+ */
+export const isRefused = (error: unknown) => {
+  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
+  return (status === 403 && code === 'ACCESS_DENIED') || (status === 404 && code === 'DOCUMENT_NOT_FOUND');
+};
+
 const unanswered = new WeakSet<object>();
 
 /**

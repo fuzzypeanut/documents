@@ -26,3 +26,5 @@ Keep the controlled K3s benchmark as a regression baseline. It measured 1.30 s p
 ## Notes for 1.0.0
 
 **Content of deleted documents: open, for the owner to decide.** Deleting a document hides it. Its content and history stay in the database and count towards the space of its owner. A possible next step is to erase them for good 30 days after the deletion, with a function of the database that the service may call and that records what it erased. Nothing erases them today.
+
+**A member who loses all access while the document is open: provisional, for the owner to confirm.** After three refusals in a row from the service itself, the page removes the content and offers no download. It says what happened. Unsent changes stay in the encrypted draft in that browser and are offered again if access returns. A member who may still read keeps the page and the download. Lost sign-in, an unavailable service and answers from a proxy change nothing.

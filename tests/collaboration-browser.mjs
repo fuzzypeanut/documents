@@ -380,7 +380,8 @@ try {
       clientId:'10000000-0000-4000-8000-000000000023',version:current.data.collaborationVersion,anchor:1,head:1,
     })).status,403);
     await grant(owner,id,'revoked');
-    await peer.waitForURL(workspace,{timeout:15_000});
+    await peer.getByRole('heading',{name:'You no longer have access to this document'}).waitFor({timeout:20_000});
+    assert.ok(!(await peer.locator('.fp-app').textContent()).includes('middle'));
     assert.equal((await call(peer,stream(id)+'?version='+current.data.collaborationVersion)).status,404);
     console.log('PASS role downgrade and revocation block steps, presence and subsequent reads');
 

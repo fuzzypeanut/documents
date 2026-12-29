@@ -12,6 +12,7 @@
   import PageSetupDialog from './ui/dialogs/PageSetupDialog.svelte';
   import OpenDialog from './ui/dialogs/OpenDialog.svelte';
   import ShareDialog from './ui/dialogs/ShareDialog.svelte';
+  import Withdrawn from './integration/native/Withdrawn.svelte';
   import NativeShare from './integration/native/Share.svelte';
   import SimpleDialogs from './ui/dialogs/SimpleDialogs.svelte';
   import CommandDialogs from './ui/dialogs/CommandDialogs.svelte';
@@ -54,7 +55,7 @@
     if (services.native) workspaceTheme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     const keys = globalKeyHandler(app);
     const onKey = (e: KeyboardEvent) => {
-      if (services.native && !e.composedPath().includes(workspace)) return;
+      if (app.withdrawn || (services.native && !e.composedPath().includes(workspace))) return;
       if (e.key === 'Escape' && app.printPreview && !app.dialog) {
         app.printPreview = false;
         return;
@@ -102,7 +103,9 @@
 </svelte:head>
 
 <div class="fp-app" bind:this={workspace} data-theme={theme} class:is-preview={app.printPreview}>
-  {#if app.printPreview}
+  {#if app.withdrawn}
+    <Withdrawn {app} />
+  {:else if app.printPreview}
     <div class="fp-preview-bar">
       <strong>Print preview</strong>
       <span>{app.layout.pageCount} page{app.layout.pageCount === 1 ? '' : 's'} · {app.title}</span>
@@ -124,7 +127,7 @@
     </div>
   {/if}
 
-  <div class="fp-body">
+  <div class="fp-body" class:is-withdrawn={app.withdrawn}>
     {#if app.showOutline && !app.printPreview}<OutlinePanel {app} />{/if}
     <div class="fp-center">
       <Canvas {app} />
@@ -213,6 +216,9 @@
     min-height: 0;
     display: flex;
     position: relative;
+  }
+  .fp-body.is-withdrawn {
+    display: none;
   }
   .fp-center {
     flex: 1;

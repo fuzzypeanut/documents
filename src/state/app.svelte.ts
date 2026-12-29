@@ -6,7 +6,7 @@ import { untilAvailable } from '../integration/native/availability';
 import type { LocalDraftJournal, RecoveredDraft } from '../integration/native/drafts';
 import { createCollabConnector } from '../engine/collab';
 import { isOutdated } from '../integration/native/collaboration';
-import { explained, IMPORT_TIMEOUT, isTimeout } from '../integration/native/request';
+import { explained, IMPORT_TIMEOUT, isRefused, isTimeout } from '../integration/native/request';
 import { bitmap } from '../model/raster';
 import { DocumentConflict } from '../integration/native/documents';
 import { imageSourceAllowed } from '../model/input';
@@ -106,6 +106,9 @@ function loadPrefs(settings?: DocumentServices['preferences']): Prefs {
   }
 }
 
+/** So many refusals in a row, over about three seconds, mean that access has ended. */
+const REFUSALS = 3;
+
 export class AppState {
   services: DocumentServices;
 
@@ -169,6 +172,8 @@ export class AppState {
   private discardDraft = false;
   /** A stopped editor holds edits that were never sent. */
   unsent = $state(false);
+  /** The member lost all access to the open document. Its content is gone from the page. What became of unsent edits. */
+  withdrawn: '' | 'nothing unsent' | 'keeping' | 'kept' | 'lost' = $state('');
   private titlePending = false;
   private journal: LocalDraftJournal | undefined;
   /** Resolves when the journal of the document that was open before has written or dropped its draft. */
@@ -341,8 +346,10 @@ export class AppState {
     this.discardDraft = false;
     this.docId = stored.id;
     this.titlePending = false;
-    this.previousDraft=this.journal?.close();
+    if (this.journal) this.previousDraft=this.journal.close();
     this.journal=undefined;
+    // The page must be visible again before its layout is measured.
+    if (this.withdrawn) flushSync(()=>{this.withdrawn='';});
     this.recoveredDraft=undefined;
     this.draftWarning=false;
     this.collaborationFrozen = false;
@@ -358,11 +365,13 @@ export class AppState {
     const authority=this.services.collaboration;
     const version=stored.collaborationVersion;
     if (authority && version !== undefined) {
+      let refusals=0;
       this.connector=createCollabConnector(authority,stored.id,version,crypto.randomUUID(),{
         updated: (update,pending) => {
+          refusals=0;
           const previouslyEditable=['owner','editor'].includes(this.role);
           if (update.role) this.role=update.role;
-          if (previouslyEditable && !['owner','editor'].includes(this.role) && pending) {
+          if (previouslyEditable && !['owner','editor'].includes(this.role) && (pending || this.titlePending)) {
             this.recoverCollaboration('Editing permission was withdrawn. Download a copy to keep your unsent changes.');
             return;
           }
@@ -386,8 +395,11 @@ export class AppState {
               ? 'Download a copy to keep your unsent changes, then reload the page.' : 'Reload the page to continue editing.'), unsent);
             return;
           }
+          refusals=isRefused(error) ? refusals+1 : 0;
+          // A disturbance can end in one refusal. The connection asks again, each time with a new proof.
+          if (refusals===REFUSALS) return void this.withdraw(pending || this.titlePending);
           const status=error && typeof error==='object' && 'status' in error ? error.status : undefined;
-          if (status===401 || status===403 || status===404) {
+          if (status===401) {
             if (pending || this.titlePending) this.recoverCollaboration('You no longer have access to this document. Download a copy to keep your unsent changes.');
             else this.services.libraryLocation?.();
           } else if (status===409 || status===400 || status===413) {
@@ -428,7 +440,7 @@ export class AppState {
     const journal=this.services.localDraft(stored.id,failed=>{
       const known=this.draftWarning;
       this.draftWarning=failed;
-      if (!failed || known || this.closed) return;
+      if (!failed || known || this.closed || this.withdrawn) return;
       this.toast('This browser could not retain a recovery draft. Keep this tab open or download a copy.','error');
     });
     this.journal=journal;
@@ -505,6 +517,42 @@ export class AppState {
     this.toast(message,'error',unsent ? {label:'Download a copy',run:()=>this.downloadCopy()} : undefined);
   }
 
+  /**
+   * The document is no longer for this member, so its content leaves the page, also as a download. Unsent edits stay in the
+   * encrypted draft. Its key needs access, so they are offered again only when access returns.
+   */
+  private async withdraw(unsent:boolean) {
+    const journal=this.journal;
+    this.withdrawn=unsent ? 'keeping' : 'nothing unsent';
+    this.disconnectCollaboration();
+    this.collaborationFrozen=true;
+    this.opening++;
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer=null;
+    this.unwatch?.();
+    this.unwatch=null;
+    this.journal=undefined;
+    this.previousDraft=journal?.close();
+    this.recoveredDraft=undefined;
+    this.titlePending=this.unsent=this.externalChange=this.printPreview=this.findOpen=this.reopening=false;
+    this.saveStatus='saved';
+    this.loadFailed='';
+    this.title='';
+    this.comments=[];
+    this.draftComment=null;
+    this.activeComment=null;
+    this.dialog=null;
+    this.contextMenu=null;
+    this.rightPanel=null;
+    this.toasts=[];
+    this.suppressDirty=true;
+    this.editor?.setDocument(schema.node('doc',null,[schema.node('paragraph')]),[]);
+    this.suppressDirty=false;
+    this.ed=this.editor?.state ?? null;
+    await this.previousDraft;
+    if (this.withdrawn==='keeping') this.withdrawn=journal && !this.draftWarning ? 'kept' : 'lost';
+  }
+
   downloadCopy() {
     const format=this.services.formats.find(candidate=>candidate.id==='fpdoc');
     if (format) void this.exportAs(format);
@@ -529,7 +577,7 @@ export class AppState {
       this.collaborationFrozen=true;
       this.saveStatus='saved';
       try {
-        if (!await this.openDocument(id,wanted) && wanted()) this.services.libraryLocation?.();
+        if (!await this.openDocument(id,wanted) && wanted() && !this.withdrawn) this.services.libraryLocation?.();
       } catch (error) {
         if (wanted()) {
           console.error(error);
@@ -692,7 +740,8 @@ export class AppState {
     } catch (error) {
       if (this.collaborationFrozen || this.connector!==connector) return false;
       const status=error && typeof error==='object' && 'status' in error ? error.status : undefined;
-      if (typeof status === 'number' && status<500 && status!==429) {
+      // The connection finds out whether the member may still read the document.
+      if (typeof status === 'number' && !isRefused(error) && status<500 && status!==429) {
         this.recoverCollaboration('The document name could not be saved. Reopen the saved document or download your draft.');
       } else {
         this.saveStatus='offline';
