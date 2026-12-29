@@ -169,7 +169,7 @@ Suggesting tracks paragraph text, character and paragraph formatting, paragraph 
 
 Review anchors store a selection and quoted text outside the document. If the recorded range no longer matches, a unique occurrence can reattach it. Ambiguous or removed text keeps its discussion in the comments panel. Revision restore writes a new document revision. The comment service and share grants remain separate from real-time editing.
 
-Use the signed browser fixture `node tests/library-browser.mjs {login|run|persisted}` in the isolated deployment. It uses three synthetic native account inputs under `/state`, the actual Shell and a pre-migration witness. Pass `DOCUMENTS_APP_ADDRESS` for a private ingress forward and `DOCUMENTS_APP_ORIGIN` for the corresponding configured HTTPS origin.
+Use the signed browser fixture `node tests/library-browser.mjs {login|run|persisted}` in the isolated deployment. It uses three synthetic native accounts, `/state/0.json` to `/state/2.json` with `login`, `password`, `code` (a recovery code), `actor` (the account ID) and `name` (the display name), and the actual Shell. If the deployment has the document from before the migration, that is checked too. Pass `DOCUMENTS_APP_ADDRESS` for a private ingress forward and `DOCUMENTS_APP_ORIGIN` for the corresponding configured HTTPS origin.
 
 ### Upgrade notes
 
@@ -199,7 +199,7 @@ Run `node tests/collaboration-browser.mjs {login|run|persisted}` in an isolated 
 
 A migration creates a random 32-byte draft protection key in each installation's Documents database, so recovery drafts work without configuration and survive restarts, workload fences and a database restore. An operator can instead provision `draftKey` in the private `application.json` workload bundle, as a generated 32-byte, unpadded base64url value that stays the same for that installation. Documents derives a distinct AES-GCM key for each canonical account, organization and document. The browser imports the key as a non-extractable CryptoKey. A change of key makes older local drafts unreadable. Distribute the group admission file through the existing Authorization configuration.
 
-Run `node tests/collaboration-browser.mjs {group|draft|measure}` in the signed browser fixture for group role changes and withdrawal, same-browser account isolation and recovery, and sustained browser-to-peer convergence.
+Run `node tests/collaboration-browser.mjs {group|draft|measure}` in the signed browser fixture for group role changes and withdrawal, same-browser account isolation and recovery, and sustained browser-to-peer convergence. The group is `documents-review`, or the one that `/state/group.json` names with `id` and `name`; `opensApplication` says that it also opens Documents to its members. In `group` mode the test writes `/state/withdraw-ready` and gives an administrator 20 seconds to remove the second account from the group and write `/state/withdraw-done`.
 
 ## Files and Mail
 

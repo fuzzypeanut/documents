@@ -41,9 +41,9 @@ try {
   assert.equal(threads.items[0].thread.quote,'Imported review anchor');
   assert.match(threads.items[0].thread.body,/Synthetic reviewer.*Imported review comment/s);
   await page.getByRole('navigation',{name:'Menu bar'}).getByRole('button',{name:'File',exact:true}).dispatchEvent('mousedown');
-  await page.locator('.fp-menu').last().getByText('Download',{exact:true}).hover();
+  await page.locator('.fp-editor-menu').last().getByText('Download',{exact:true}).hover();
   const downloading=page.waitForEvent('download');
-  await page.locator('.fp-menu').last().getByText('PDF document (.pdf)',{exact:true}).click();
+  await page.locator('.fp-editor-menu').last().getByText('PDF document (.pdf)',{exact:true}).click();
   const download=await downloading;
   assert.equal((await readFile(await download.path())).subarray(0,5).toString(),'%PDF-');
   if (artifacts) await download.saveAs(artifacts+'/qualified.pdf');

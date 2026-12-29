@@ -69,6 +69,8 @@ async function text(page,expected) {
 }
 const at = id => '/documents?id='+id;
 const stream = id => '/collaboration/'+id;
+// The group that Documents may use, with the second account as its member.
+const group = await readFile('/state/group.json','utf8').then(JSON.parse).catch(()=>({id:'documents-review',name:'documents-review'}));
 const peerId = async () => (await credentials(1)).actor;
 const grant = async (page,id,role) => {
   const response=await call(page,'/sharing/'+id,'PUT',{role,recipient:await peerId()});
@@ -178,10 +180,10 @@ try {
     assert.equal((await call(owner,'/sharing/'+id,'PUT',{groupId:'unapproved',role:'editor'})).status,403);
     await opening(owner,id);
     await owner.getByRole('button',{name:'Share',exact:true}).click();
-    await owner.getByLabel('Share with').selectOption('group');
-    await owner.getByLabel('Approved group ID').fill('documents-review');
+    await owner.getByLabel('Find a person or group').fill(group.name);
+    await owner.getByRole('list',{name:'Matching recipients'}).getByRole('button',{name:group.name}).click();
     await owner.getByRole('button',{name:'Grant access'}).click();
-    const role=owner.getByRole('combobox',{name:'Permission for documents-review'});
+    const role=owner.getByRole('combobox',{name:'Permission for '+group.name});
     await role.waitFor();
     await peer.goto(workspace);
     await peer.getByRole('tab',{name:'Shared with me'}).click();
@@ -221,12 +223,15 @@ try {
       if (await access('/state/withdraw-done').then(()=>true,()=>false)) break;
       await new Promise(resolve=>setTimeout(resolve,100));
     }
-    assert.equal((await call(peer,at(id))).status,404);
-    await peer.getByRole('heading',{name:'You no longer have access to this document'}).waitFor({timeout:20_000});
-    assert.ok(!(await peer.locator('.fp-app').textContent()).includes('Group witness'));
-    assert.equal((await call(peer,'/draft-key/'+id)).status,404);
-    assert.equal((await call(peer,'/comments/'+id)).status,404);
-    assert.equal((await call(peer,stream(id)+'?version=0')).status,404);
+    // A group that also opens the application takes the whole route away with it.
+    const gone=group.opensApplication ? 403 : 404;
+    assert.equal((await call(peer,at(id))).status,gone);
+    await (group.opensApplication ? peer.getByText('This application is unavailable.')
+      : peer.getByRole('heading',{name:'You no longer have access to this document'})).waitFor({timeout:20_000});
+    assert.ok(!(await peer.locator('body').textContent()).includes('Group witness'));
+    assert.equal((await call(peer,'/draft-key/'+id)).status,gone);
+    assert.equal((await call(peer,'/comments/'+id)).status,gone);
+    assert.equal((await call(peer,stream(id)+'?version=0')).status,gone);
     assert.equal((await call(owner,at(id))).status,200);
     console.log('PASS real group viewer, commenter and editor roles and removal of live group access by Authorization');
   } else if (mode==='measure') {
@@ -243,7 +248,7 @@ try {
       const result=await call(owner,'/sharing/'+id,'PUT',{recipient:(await credentials(index)).actor,role:'editor'});
       assert.equal(result.status,200);
     }
-    assert.equal((await call(owner,'/sharing/'+id,'PUT',{groupId:'documents-review',role:'viewer'})).status,200);
+    assert.equal((await call(owner,'/sharing/'+id,'PUT',{groupId:group.id,role:'viewer'})).status,200);
     await Promise.all(editors.map(page=>opening(page,id)));
     const records=[];
     const until=Date.now()+30_000;
@@ -394,10 +399,12 @@ try {
     const reset=await call(alternate,at(id),'PUT',payload('Saved replacement'),before.data.revision);
     assert.equal(reset.status,200);
     await resume(owner);
-    await owner.getByRole('button',{name:'Download a copy',exact:true}).waitFor({timeout:20_000});
+    // The title bar offers the copy for as long as the draft is unsent; the notice offers it too.
+    const copy=owner.getByRole('button',{name:'Download a copy',exact:true}).first();
+    await copy.waitFor({timeout:20_000});
     await includes(owner,['middle','Alice','Bob','online','offline','draft']);
     const download=owner.waitForEvent('download');
-    await owner.getByRole('button',{name:'Download a copy',exact:true}).click();
+    await copy.click();
     assert.match((await download).suggestedFilename(),/\.fpdoc$/);
     await owner.getByRole('button',{name:'Changed in another tab · Reload'}).click();
     await owner.getByRole('button',{name:'Open saved revision',exact:true}).click();

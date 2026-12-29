@@ -172,12 +172,16 @@ try {
   });
   await editor.getByRole('img',{name:imageName,exact:true}).waitFor();
   await waitUntilText(imageName);
+  // The title is saved on its own, shortly after the content.
+  for (let attempt=0; attempt<70 && (await stored()).title!==reviewTitle; attempt++) await new Promise(resolve=>setTimeout(resolve, 100));
   assert.equal((await stored()).title,reviewTitle);
   assert.match(JSON.stringify((await stored()).content),/data:image\/png;base64,/);
   await editor.click();
   await page.keyboard.press('Control+End');
   await page.keyboard.type('Qualified native document');
   await waitUntilText('Qualified native document');
+  // A page that is reloaded before it knows of the save offers its local draft again.
+  await page.getByRole('status').getByText('Saved',{exact:true}).waitFor();
   await page.reload();
   await page.getByText('Qualified native document',{exact:false}).last().waitFor();
   await editor.getByRole('img',{name:imageName,exact:true}).waitFor();
@@ -191,12 +195,15 @@ try {
   await waitUntilText(winner);
   await second.locator('.fp-editor').click();
   await second.keyboard.press('Control+End');
-  await second.keyboard.type(' final draft conflict');
-  await second.getByText('Someone saved a newer revision.',{exact:false}).waitFor();
-  assert.ok(!JSON.stringify((await stored()).content).includes('final draft conflict'));
-  await second.getByRole('button',{name:'Changed in another tab · Reload',exact:true}).click();
-  await second.getByRole('button',{name:'Open saved revision',exact:true}).click();
+  // Both tabs edit the same text; a write that names an older revision is refused.
   await second.locator('.fp-editor').getByText(winner,{exact:false}).waitFor();
+  await second.keyboard.press('Control+End');
+  await second.keyboard.type(' second tab');
+  await editor.getByText(winner+' second tab',{exact:false}).waitFor();
+  await waitUntilText(winner+' second tab');
+  const saved=await stored();
+  assert.equal((await request(page,api+'?id='+id,{method:'PUT',headers:{...options.headers,'Content-Type':'application/json',
+    'Idempotency-Key':randomBytes(16).toString('hex'),'If-Match':'"1"'},body:JSON.stringify({title:saved.title,content:saved.content})})).status,412);
   const history=await request(page,api+'?id='+id+'&history=true',options);
   assert.equal(history.status,200);
   assert.ok(history.data.items.length>=2);
