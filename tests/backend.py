@@ -448,6 +448,17 @@ def bounds():
     assert len(request(path="collaboration/" + small, params={"version":0})["steps"]) == 1
     print("PASS stored numbers keep a bounded length")
 
+    # The largest images, many at once and after other large requests.
+    pixels = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR" + (1000).to_bytes(4, "big") * 2 + bytes(12_000_000)
+    image = {"type":"image","attrs":{"src":"data:image/png;base64," + base64.b64encode(pixels).decode()}}
+    data = json.dumps({"title":"Image","content":{"type":"doc","content":[{"type":"paragraph","content":[image]}]}}).encode()
+    status, answer = send("POST", "documents", data)
+    assert status == 201, answer
+    large = json.loads(answer)["id"]
+    with ThreadPoolExecutor(16) as pool:
+        answers = [pool.submit(send, *args) for args in [("POST", "documents", data), ("GET", "documents?id=" + large, None)] * 8]
+        statuses = {answer.result()[0] for answer in answers}
+    assert statuses <= {200, 201, 503} and 200 in statuses, statuses
     print("PASS large documents are saved, opened, imported and exported within the memory of the service")
 
 def waited(expected):

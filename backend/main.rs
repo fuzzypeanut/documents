@@ -22,7 +22,7 @@ use rustls::{RootCertStore, ServerConfig, pki_types::{CertificateDer, PrivateKey
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, postgres::{PgPoolOptions, PgConnectOptions, PgSslMode}};
+use sqlx::{Connection, PgPool, postgres::{PgPoolOptions, PgConnectOptions, PgSslMode}};
 use uuid::Uuid;
 
 const PLUGIN: &str = "org.fuzzypeanut.documents";
@@ -204,7 +204,14 @@ async fn main() -> Result<()> {
     let config: Config = serde_json::from_slice(&fs::read(bundle.join("application.json"))?)?;
     let ca_path = bundle.join("gateway-ca.crt");
     let options = config.database_url.parse::<PgConnectOptions>()?.ssl_mode(PgSslMode::VerifyFull).ssl_root_cert(&ca_path);
-    let db = PgPoolOptions::new().max_connections(8).connect_with(options).await?;
+    let db = PgPoolOptions::new().max_connections(8)
+        // A connection would keep its buffers at the size of the largest content it ever carried. The pool pings it after
+        // this, which also lets the last one go.
+        .after_release(|connection, _| Box::pin(async move {
+            connection.shrink_buffers();
+            Ok(true)
+        }))
+        .connect_with(options).await?;
     let authorization = Client::new(&config.authorization_origin, &fs::read(&ca_path)?)
         .map_err(|_| anyhow::anyhow!("invalid Authorization configuration"))?;
     ensure!(config.workload_identity.starts_with("fp.workload."), "invalid workload identity");
