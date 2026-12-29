@@ -55,6 +55,7 @@ fixture crud || { docker logs "$project-documents"; docker logs "$project-author
 docker restart "$project-documents" >/dev/null
 fixture persisted
 fixture bounds || { docker inspect "$project-documents" --format '{{json .State}}'; exit 1; }
+fixture stalled
 # Connections and buffers give the memory back.
 sleep 2
 docker stats --no-stream --format '{{.MemUsage}}' "$project-documents" | awk '{ used=$1; sub(/MiB$/,"",used); exit !($1 ~ /MiB$/ && used+0 < 64) }' ||

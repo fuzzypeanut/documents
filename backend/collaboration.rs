@@ -308,6 +308,18 @@ mod tests {
     }
 
     #[test]
+    fn a_push_replaces_much_when_its_steps_do_together() {
+        let much = |steps: &[&str]| {
+            let steps: Vec<_> = steps.iter().map(|step| RawValue::from_string(step.to_string()).unwrap()).collect();
+            replaces_much(&steps.iter().map(AsRef::as_ref).collect::<Vec<_>>())
+        };
+        assert!(!much(&[r#"{"from":5,"to":604}"#, r#"{"from":5,"to":405}"#]));
+        assert!(much(&[r#"{"from":5,"to":605}"#, r#"{"from":5,"to":405}"#]));
+        assert!(much(&[r#"{"from":0,"to":3}"#]));
+        assert!(!much(&[r#"{"from":0,"to":0}"#, r#"{"stepType":"other"}"#]));
+    }
+
+    #[test]
     fn a_step_applies_to_dense_documents_within_the_memory_for_their_size() {
         let step = r#"[{"stepType":"replace","from":1,"to":1,"slice":{"content":[{"type":"text","text":"x"}]}}]"#;
         let marked = r#"{"type":"paragraph","content":[{"type":"text","text":"w","marks":[{"type":"bold"},{"type":"italic"}]}]}"#;

@@ -595,6 +595,32 @@ def bounds():
     assert statuses <= {200, 201, 503} and 200 in statuses, statuses
     print("PASS large documents are saved, opened, imported and exported within the memory of the service")
 
+def stalled():
+    """Clients that ask for a large document and do not read the answer hold its memory only while nobody waits for it."""
+    import socket
+    pixels = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR" + (1000).to_bytes(4, "big") * 2 + bytes(12_000_000)
+    image = {"type":"image","attrs":{"src":"data:image/png;base64," + base64.b64encode(pixels).decode()}}
+    fields = {"title":"Stalled","content":{"type":"doc","content":[{"type":"paragraph","content":[image]}]}}
+    id = request("POST", fields=fields, expected=201, timeout=60)["id"]
+    request("PUT", path="sharing/" + id, fields={"recipient":other,"role":"viewer"})
+    tls = ssl.create_default_context(cafile=root/"ca.crt")
+    tls.load_cert_chain(root/"tls.crt", root/"tls.key")
+    def ask(who):
+        client = socket.create_connection(("client", 8080), timeout=60)
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+        client = tls.wrap_socket(client, server_hostname="client")
+        client.sendall(f"GET {url.split('8080')[1]}?id={id} HTTP/1.1\r\nHost: client\r\nAuthorization: Bearer {token('org-first', who)}\r\n\r\n".encode())
+        assert b" 200 " in client.recv(1024)
+        return client
+    clients, started = [ask(actor), ask(other)], time.monotonic()
+    # The time also counts what the connections hold on their way.
+    while (status := send("GET", "documents?id=" + id, None)[0]) == 503:
+        assert time.monotonic() - started < 150, "the clients kept their answers"
+        time.sleep(1)
+    assert status == 200 and time.monotonic() - started > 30, (status, time.monotonic() - started)
+    for client in clients: client.close()
+    print("PASS a client that does not read its answer loses it to a request that waits")
+
 def abandoned():
     """The caller holds a lock on the table. Eight members ask for their documents, and leave before there is an answer."""
     def ask(_):
@@ -659,4 +685,4 @@ def audit():
     server.serve_forever()
 
 if __name__ == "__main__":
-    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"abandoned":abandoned,"star":star,"groups":groups,"audited":audited,"audit":audit,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()
+    {"prepare":prepare,"crud":test,"persisted":persisted,"bounds":bounds,"aged":aged,"full":full,"room":room,"stalled":stalled,"abandoned":abandoned,"star":star,"groups":groups,"audited":audited,"audit":audit,"limits":lambda: limits(sys.argv[2]),"waited":lambda: waited(int(sys.argv[2]))}[sys.argv[1]]()

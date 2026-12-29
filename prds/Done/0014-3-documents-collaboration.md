@@ -28,3 +28,12 @@ Keep the controlled K3s benchmark as a regression baseline. It measured 1.30 s p
 **Content of deleted documents: open, for the owner to decide.** Deleting a document hides it. Its content and history stay in the database and count towards the space of its owner. A possible next step is to erase them for good 30 days after the deletion, with a function of the database that the service may call and that records what it erased. Nothing erases them today.
 
 **A member who loses all access while the document is open: provisional, for the owner to confirm.** After three refusals in a row from the service itself, the page removes the content and offers no download. It says what happened. Unsent changes stay in the encrypted draft in that browser and are offered again if access returns. A member who may still read keeps the page and the download. Lost sign-in, an unavailable service and answers from a proxy change nothing.
+
+**A copy in the history names one member: provisional, for the owner to confirm.** It is the one who edited last before the copy. The copy can contain edits of others.
+
+### After 1.0
+
+- Settings writes and the diagnosis ask Authorization inside their database transaction. They should ask before it, as documents do.
+- The two places for Office conversions are in the office-provider crate of the platform, and one member can hold both. Each member should have at most one.
+- Refused requests are not recorded in the audit, and changes to settings stay in the application's own audit table. Both should reach platform Audit.
+- The lists check up to 1024 groups of an organization. A document that is shared only through a further group is missing there, although its link works.
