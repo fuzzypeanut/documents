@@ -82,7 +82,7 @@ const marks=page=>changes(page).evaluateAll(nodes=>nodes.map(n=>[n.className,n.t
 async function menu(page, top, ...labels) {
   await page.getByRole('navigation',{name:'Menu bar'}).getByRole('button',{name:top,exact:true}).dispatchEvent('mousedown');
   for (const [index,label] of labels.entries()) {
-    const item=page.locator('.fp-menu').last().getByText(label,{exact:true});
+    const item=page.locator('.fp-editor-menu').last().getByText(label,{exact:true});
     if (index===labels.length-1) await item.click(); else await item.hover();
   }
 }
@@ -224,7 +224,7 @@ try {
       assert.deepEqual((await marks(owner)).map(m=>m[1]).sort(),['Previous text','Revised text']);
     }
     const zip=new JSZip();
-    zip.file('word/document.xml','<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pPrChange/></w:pPr><w:r><w:t>Keep original</w:t></w:r></w:p></w:body></w:document>');
+    zip.file('word/document.xml','<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:keepNext/><w:pPrChange w:id="1" w:author="A" w:date="2024-01-01T00:00:00Z"><w:pPr/></w:pPrChange></w:pPr><w:r><w:t>Keep original</w:t></w:r></w:p></w:body></w:document>');
     const source=await zip.generateAsync({type:'nodebuffer'});
     await artifact(owner,'unsupported.docx',source);
     const recovering=owner.waitForEvent('download');

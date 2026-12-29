@@ -99,7 +99,8 @@
 </script>
 
 <svelte:head>
-  {@html `<style>${paragraphStyleRules('.fp-editor')}</style>`}
+  <!-- The Shell's content security policy refuses style elements, so native.ts brings these rules in its own sheet. -->
+  {#if !services.native}{@html `<style>${paragraphStyleRules('.fp-editor')}</style>`}{/if}
 </svelte:head>
 
 <div class="fp-app" bind:this={workspace} data-theme={theme} class:is-preview={app.printPreview}>

@@ -10,6 +10,7 @@ import { NativeDocumentRepository, NativeRevisionService } from './integration/n
 import { timedRequest } from './integration/native/request';
 import type { Role } from './integration/types';
 import { builtInFormats } from './integration/local/formats';
+import { paragraphStyleRules } from './model/styles';
 
 declare const documentsStyles: string;
 
@@ -29,7 +30,7 @@ export async function mount(target: HTMLElement, context: Context) {
   root.className = route ? 'fp-documents-host' : 'fp-documents-host fp-documents-library-host';
   const sheet = new CSSStyleSheet();
   // Keep editor selectors and document theme tokens out of Shell chrome.
-  sheet.replaceSync('@scope (.fp-documents-host) {' + documentsStyles.replaceAll(':root', ':scope:not(.fp-documents-library-host)') + ` }
+  sheet.replaceSync('@scope (.fp-documents-host) {' + documentsStyles.replaceAll(':root', ':scope:not(.fp-documents-library-host)') + paragraphStyleRules('.fp-editor') + ` }
     @media print {
       body:has(.fp-documents-host) :not(:has(.fp-documents-host), .fp-documents-host, .fp-documents-host *) {
         display: none !important;

@@ -302,6 +302,7 @@ export class AppState {
   /** The editor was removed from the page. */
   close() {
     this.closed = true;
+    this.endPrint();
     void this.journal?.close();
   }
 
@@ -1342,18 +1343,19 @@ export class AppState {
     setTimeout(() => this.endPrint(), 0);
   }
 
-  private printStyle: HTMLStyleElement | null = null;
+  private printSheet: CSSStyleSheet | undefined;
   private savedGap = 16;
 
   /** Lays pages out edge to edge at 100% with the paper size set for the printer. */
   beginPrint() {
-    if (!this.editor || this.printing) return;
+    if (!this.editor || this.printing || this.closed) return;
     const ed = this.editor;
     const g = pageGeometry(ed.state.doc.attrs.page as PageSetup);
-    const style = document.createElement('style');
-    style.textContent = `@page { size: ${g.width}px ${g.height}px; margin: 0; }`;
-    document.head.appendChild(style);
-    this.printStyle = style;
+    // An adopted sheet, because the Shell's content security policy refuses style elements. Only numbers go into it.
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`@page { size: ${g.width}px ${g.height}px; margin: 0; }`);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    this.printSheet = sheet;
     this.savedGap = ed.pagination.options.gap;
     ed.pagination.options.gap = 0;
     this.printing = true;
@@ -1366,8 +1368,9 @@ export class AppState {
     if (!this.printing || !this.editor) return;
     this.printing = false;
     document.documentElement.classList.remove('fp-printing');
-    this.printStyle?.remove();
-    this.printStyle = null;
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== this.printSheet);
+    this.printSheet = undefined;
+    if (this.closed) return;
     this.editor.pagination.options.gap = this.savedGap;
     this.editor.pagination.relayout();
   }
