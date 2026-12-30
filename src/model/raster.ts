@@ -18,10 +18,13 @@ let resting: ReturnType<typeof setTimeout>;
 let jobs = 0;
 const waiting = new Map<number, (answer: Answer | null) => void>();
 
-/** Ends the worker. The page itself does what was waiting. */
+/** Far more than a picture needs on a slow computer. */
+const JOB_LIMIT = 60_000;
+
+/** Ends the worker. The page itself does what was waiting. After a stuck picture, the next one gets a new worker. */
 function endWorker(broken: boolean) {
   worker?.terminate();
-  worker = broken ? null : undefined;
+  if (worker) worker = broken ? null : undefined;
   for (const answer of [...waiting.values()]) answer(null);
 }
 
@@ -40,10 +43,11 @@ function inWorker(source: Blob | string, limit: number): Promise<Answer | null> 
   clearTimeout(resting);
   worker.onmessage = ({ data }: MessageEvent<Answer>) => waiting.get(data.id)?.(data);
   worker.onerror = () => endWorker(true);
-  const id = ++jobs;
+  const id = ++jobs, stuck = setTimeout(() => endWorker(false), JOB_LIMIT);
   return new Promise(resolve => {
     waiting.set(id, answer => {
       waiting.delete(id);
+      clearTimeout(stuck);
       // The worker holds memory, so it goes when no more pictures come.
       if (!waiting.size) { clearTimeout(resting); resting = setTimeout(() => endWorker(false), 10_000); }
       resolve(answer);
@@ -112,6 +116,7 @@ export const PICTURE_LIMITS = 'Use PNG, JPEG, WebP, GIF or AVIF with at most 51 
 export const leftPictures = (count: number) =>
   (count === 1 ? 'A picture was' : count + ' pictures were') + ' left out. ' + PICTURE_LIMITS;
 
+export const NOT_INSERTED = 'The picture was not inserted, because another document was opened or this one cannot be edited any more.';
 export const SMALLER_PICTURES = 'Large pictures get fewer pixels, so that the document can be saved. Their size on the page stays.';
 export const BLURRED_PICTURES = 'The pictures in this file were made much smaller to fit and may look blurred. Keep the original file.';
 /** A request to the service has at most 4 MiB. The rest is for the title and the authors of imported changes. */
