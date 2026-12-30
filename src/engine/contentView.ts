@@ -3,7 +3,7 @@ import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
 import type { NodeView } from 'prosemirror-view';
 import type { ContentPicture, ContentTable } from '../../../sdk-typescript/src/content';
 import { contentName, pictureSource, pictureWidth, tableSpec, type InsertedContent } from '../model/content';
-import { MAX_CONTENT_SIDE, bitmap } from '../model/raster';
+import { bitmap } from '../model/raster';
 import { asOf, isContent, readingText, type ContentSources } from '../../../sdk-typescript/src/content-sources';
 
 /** For readers: they cannot select the element with the keyboard. */
@@ -79,7 +79,7 @@ export class ContentView implements NodeView {
     // The size is known before the picture is decoded, so the pages do not move afterwards.
     canvas.width = picture.width;
     canvas.height = picture.height;
-    void bitmap(pictureSource(picture), MAX_CONTENT_SIDE).then((image) => {
+    void bitmap(pictureSource(picture)).then((image) => {
       if (!image) return;
       if (this.body === canvas && image.width === picture.width && image.height === picture.height) {
         canvas.getContext('2d')?.drawImage(image, 0, 0);

@@ -1,6 +1,6 @@
 import type {Mark,Node as PMNode} from 'prosemirror-model';
 import type JSZip from 'jszip';
-import {bitmap} from '../../model/raster';
+import {BLURRED_PICTURES,EDIT_PICTURE,PICTURE_LIMITS,SMALLER_PICTURES,storedPicture} from '../../model/raster';
 import {docFromJSON, docToJSON} from '../../model/document';
 import {DEFAULT_PAGE, PAPER_SIZES, validateMargins, type PageSetup, type HeaderFooterSetup} from '../../model/page';
 import {breakHasTarget} from '../../model/formatting';
@@ -89,33 +89,45 @@ export function documentContent(blocks:PMNode[],page?:PageSetup,headerFooter?:He
   return content;
 }
 
-export type ImageBudget = { count:number; pixels:number; encodedBytes:number };
+export type ImageBudget = { count:number; pixels:number; encodedBytes:number; files?:number };
+/** All pictures together. Each one is decoded, made smaller and given back before the next one. */
+const MAX_PIXELS=160_000_000;
+const MAX_ENCODED=20*1024*1024;
+/** What different pictures have together. The document has less room in the end, so more would only take time. */
+const TOGETHER=6*1024*1024;
+/** Every picture can have this much, however small its file is. */
+const LEAST_ENCODED=40_000;
 
-export async function imageNode(zip:Package,budget:ImageBudget,path:string,attrs:{alt?:string;width?:number;height?:number;wrap?:string}={}) {
+/** The PNG text that a picture can have. Larger files get more, and pictures that are used many times get less at the end. */
+async function encodedLimit(zip:Package,budget:ImageBudget,size:number) {
+  if (budget.files===undefined) {
+    budget.files=0;
+    for (const file of zip.file(/\.(png|jpe?g)$/i)) budget.files+=(await file.async('uint8array')).length;
+  }
+  const share=Math.max(LEAST_ENCODED,Math.floor(TOGETHER*size/budget.files));
+  const room=MAX_ENCODED-budget.encodedBytes;
+  return Math.min(EDIT_PICTURE,share<=room/2?share:Math.max(LEAST_ENCODED,Math.floor(room/4)));
+}
+
+export async function imageNode(zip:Package,budget:ImageBudget,warnings:Set<string>,path:string,attrs:{alt?:string;width?:number;height?:number;wrap?:string}={}) {
   if (++budget.count>128) throw new Error('This Office file contains too many images.');
   const file=zip.file(path);
   if (!file) throw new Error('An embedded image is missing from the Office file.');
   const bytes=await file.async('arraybuffer');
   const type=/\.png$/i.test(path)?'image/png':/\.jpe?g$/i.test(path)?'image/jpeg':'';
-  if (!type || bytes.byteLength>8*1024*1024) return notSupported('an unsupported or oversized embedded image');
-  const raster=await bitmap(new Blob([bytes],{type}));
-  if (!raster) throw new Error('An embedded image is malformed or exceeds the supported pixel limits.');
-  try {
-    budget.pixels+=raster.width*raster.height;
-    if (budget.pixels>32_000_000) throw new Error('This Office file exceeds the combined image pixel limit.');
-    const canvas=document.createElement('canvas');
-    canvas.width=raster.width;
-    canvas.height=raster.height;
-    const context=canvas.getContext('2d');
-    if (!context) throw new Error('Could not prepare an embedded image.');
-    context.drawImage(raster,0,0);
-    const src=canvas.toDataURL('image/png');
-    budgetOf(zip).produce(src.length);
-    budget.encodedBytes+=src.length;
-    if (budget.encodedBytes>20*1024*1024) throw new Error('The converted images exceed the combined import limit.');
-    return schema.node('image',{src,alt:truncateBytes(attrs.alt??'',512),
-      width:attrs.width??raster.width,height:attrs.height??raster.height,wrap:attrs.wrap??'inline'});
-  } finally {raster.close();}
+  if (!type || bytes.byteLength>12*1024*1024) return notSupported('an unsupported or oversized embedded image');
+  await budgetOf(zip).pause();
+  const picture=await storedPicture(new Blob([bytes],{type}),await encodedLimit(zip,budget,bytes.byteLength),attrs.width);
+  if (!picture) throw new Error('An embedded image is malformed or too large. '+PICTURE_LIMITS);
+  const {src,width,height}=picture;
+  budget.pixels+=width*height;
+  if (budget.pixels>MAX_PIXELS) throw new Error('The images in this Office file have more than 160 million pixels together.');
+  budgetOf(zip).produce(src.length);
+  budget.encodedBytes+=src.length;
+  if (budget.encodedBytes>MAX_ENCODED) throw new Error('The converted images exceed the combined import limit.');
+  if (picture.smaller) warnings.add(picture.blurred?BLURRED_PICTURES:SMALLER_PICTURES);
+  return schema.node('image',{src,alt:truncateBytes(attrs.alt??'',512),
+    width:attrs.width??width,height:attrs.height??height,wrap:attrs.wrap??'inline'});
 }
 
 export function exportImage(zip:Package, dir:string, id:number, node:PMNode) {
