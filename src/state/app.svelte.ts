@@ -7,8 +7,7 @@ import type { LocalDraftJournal, RecoveredDraft } from '../integration/native/dr
 import { createCollabConnector } from '../engine/collab';
 import { isOutdated } from '../integration/native/collaboration';
 import { explained, IMPORT_TIMEOUT, isRefused, isTimeout } from '../integration/native/request';
-import { leftPictures, storedPicture, storedPictures } from '../model/raster';
-import { MAX_PICTURE, storedContent } from '../model/stored';
+import { leftPictures, PICTURE_LIMITS, storedImport, storedPicture } from '../model/raster';
 import { DocumentConflict } from '../integration/native/documents';
 import { imageSourceAllowed } from '../model/input';
 /**
@@ -928,10 +927,9 @@ export class AppState {
     try {
       const result = await format.import(file, file.name);
       if (this.services.native) {
-        const doc = docFromJSON(result.content);
-        const { content, left } = await storedPictures(storedContent(doc.content), MAX_PICTURE);
-        result.content = docToJSON(doc.copy(content));
-        if (left) result.warnings = [...(result.warnings ?? []), leftPictures(left)];
+        const { content, warnings } = await storedImport(result.content, result.comments);
+        result.content = content;
+        result.warnings = [...new Set([...(result.warnings ?? []), ...warnings])];
       }
       // The open document stays editable during a long conversion.
       if (!await this.flushSave()) return this.toast(unsaved, 'error', keepOriginal);
@@ -971,7 +969,7 @@ export class AppState {
       if (this.services.native) {
         const image = await storedPicture(file);
         if (!image || !this.editor) {
-          this.toast('Upload a PNG, JPEG, WebP, GIF or AVIF within the supported size.', 'error');
+          this.toast('The picture could not be read. ' + PICTURE_LIMITS, 'error');
           continue;
         }
         this.placeImage(image.src, alt, image.width, image.height, pos);

@@ -7,6 +7,7 @@ import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { normalizeUrl } from '../../src/engine/commands';
 import { schema } from '../../src/model/schema';
 import { plainColor } from '../../src/model/input';
+import { pictureShare } from '../../src/model/raster';
 import { inSmallSteps, MAX_PICTURE, refusal, storedSlice, valueStored } from '../../src/model/stored';
 
 const p = (...content: PMNode[]) => schema.node('paragraph', null, content);
@@ -85,6 +86,14 @@ describe('what the service stores', () => {
     undo(state, dispatch);
     expect(state.doc.eq(doc)).toBe(true);
     expect(undo(state)).toBe(false);
+  });
+
+  it('divides the room of a request among the pictures, and small ones stay as they are', () => {
+    expect(pictureShare([3000], 4000)).toBe(0);
+    expect(pictureShare([3000, 3000], 4000)).toBe(2000);
+    expect(pictureShare([100, 3000, 200, 3000], 4300)).toBe(2000);
+    expect(pictureShare(Array(10).fill(2000), 4000)).toBe(400);
+    expect(pictureShare([], -5)).toBe(0);
   });
 
   it('writes the colors of styles as the exports need them', () => {

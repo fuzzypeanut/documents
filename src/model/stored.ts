@@ -33,6 +33,9 @@ export function linkAddress(value: unknown): string | null {
   return /^(?:#|https?:|mailto:|tel:)/.test(address) && !/\p{Cc}/u.test(address) && bytes(address) <= 2048 ? address : null;
 }
 
+/** The service accepts pictures up to this size. */
+export const STORED_SIDE = 6000, STORED_PIXELS = 16_000_000;
+
 /** A PNG of at most 15 MiB, 6000 pixels on each side and 16 million pixels. */
 export function pictureStored(source: unknown): source is string {
   if (typeof source !== 'string' || source.length > MAX_PICTURE + 22) return false;
@@ -41,7 +44,7 @@ export function pictureStored(source: unknown): source is string {
   const head = atob(data.slice(0, 32));
   if (!head.startsWith('\x89PNG\r\n\x1a\n\0\0\0\rIHDR')) return false;
   const [width, height] = [16, 20].map(at => [0, 1, 2, 3].reduce((sum, i) => sum * 256 + head.charCodeAt(at + i), 0));
-  return width >= 1 && height >= 1 && width <= 6000 && height <= 6000 && width * height <= 16_000_000;
+  return width >= 1 && height >= 1 && width <= STORED_SIDE && height <= STORED_SIDE && width * height <= STORED_PIXELS;
 }
 
 const color: Rule = value => colorAllowed(value) && !/^[A-Z]+\(/.test(value);

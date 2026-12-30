@@ -429,7 +429,7 @@ async function readDocx(file:Blob,filename:string) {
               warnings.add('Floating images use paragraph alignment. Text wrapping distances may differ.');
             }
             const extent=descendants(part,'extent')[0];
-            inline.push(await imageNode(zip,imageBudget,packagePath('word/',attribute(relation,'Target')??''),{
+            inline.push(await imageNode(zip,imageBudget,warnings,packagePath('word/',attribute(relation,'Target')??''),{
               wrap,alt:attribute(descendants(part,'docPr')[0],'descr'),
               width:numeric(attribute(extent,'cx'),9525),height:numeric(attribute(extent,'cy'),9525),
             }));

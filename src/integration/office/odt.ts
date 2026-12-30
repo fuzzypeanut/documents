@@ -270,7 +270,7 @@ export const odtFormat:DocumentFormat={
             }
             const image=child(element,'image');
             if(!image||children(element,'image').length!==1) return notSupported('a non-image frame or alternate image');
-            result.push(await imageNode(zip,imageBudget,packagePath('',attribute(image,'href')??''),{
+            result.push(await imageNode(zip,imageBudget,warnings,packagePath('',attribute(image,'href')??''),{
               wrap,alt:child(element,'title')?.textContent??attribute(element,'name'),width:(length(attribute(element,'width'))||0)/.75||undefined,height:(length(attribute(element,'height'))||0)/.75||undefined,
             }));break;
           }
