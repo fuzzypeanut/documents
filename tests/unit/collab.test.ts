@@ -1,8 +1,13 @@
 import { expect, it, vi } from 'vitest';
-import { EditorState } from 'prosemirror-state';
+import { EditorState, type Transaction } from 'prosemirror-state';
+import { collab, getVersion, receiveTransaction, sendableSteps } from 'prosemirror-collab';
+import { history, redo, undo } from 'prosemirror-history';
+import type { Node as PMNode } from 'prosemirror-model';
+import type { Step } from 'prosemirror-transform';
 import type { EditorView } from 'prosemirror-view';
 import { createCollabConnector } from '../../src/engine/collab';
 import { schema } from '../../src/model/schema';
+import { inSmallSteps } from '../../src/model/stored';
 
 it('ends a run after 16 rounds, keeps the edits pending and goes on at the next tick', async () => {
   let accept = false;
@@ -41,4 +46,77 @@ it('ends a run after 16 rounds, keeps the edits pending and goes on at the next 
   expect(updated.mock.lastCall![1]).toBe(false);
   expect(failed).not.toHaveBeenCalled();
   connector.stop();
+});
+
+it.each([['small', 10], ['large', 2_500_000]])('keeps the text of another member and the order of Undo and Redo around a deletion of %s pictures', (_size, length) => {
+  const picture = (id: string) => schema.node('image', { src: 'data:image/png;base64,' + id.repeat(length) });
+  const start = schema.node('doc', null, [schema.node('paragraph', null, [schema.text('start '), picture('A'), schema.text(' mid '), picture('B'), schema.text(' end')])]);
+  const stored = { steps: [] as Step[], ids: [] as string[], doc: start };
+  const member = (id: string) => ({ id, state: EditorState.create({ doc: start, plugins: [collab({ clientID: id }), history({ newGroupDelay: 0 })] }) });
+  const [one, two] = [member('one'), member('two')];
+  const receive = (to: typeof one) => {
+    const from = getVersion(to.state);
+    if (from < stored.steps.length) to.state = to.state.apply(receiveTransaction(to.state, stored.steps.slice(from), stored.ids.slice(from), { mapSelectionBackward: true }));
+  };
+  const sync = (from: typeof one) => {
+    receive(from);
+    for (const step of sendableSteps(from.state)?.steps ?? []) {
+      expect(JSON.stringify(step.toJSON()).length).toBeLessThan(3_900_000);
+      stored.steps.push(step);
+      stored.ids.push(from.id);
+      stored.doc = step.apply(stored.doc).doc!;
+    }
+    receive(from);
+    expect(from.state.doc.eq(stored.doc)).toBe(true);
+  };
+  const edit = (tr: Transaction) => { one.state = one.state.apply(inSmallSteps(one.state, tr)); };
+  const types = (text: string, at: (doc: PMNode) => number) => {
+    receive(two);
+    two.state = two.state.apply(two.state.tr.insertText(text, at(two.state.doc)));
+    sync(two);
+  };
+  const shown = (doc: PMNode) => doc.textBetween(0, doc.content.size, '|', node => node.attrs.src?.at(-1) ?? '');
+  const before = () => 1, after = (doc: PMNode) => doc.content.size - 1, inside = (doc: PMNode) => { let at = 0; doc.descendants((node, pos) => { if (node.type.name === 'image') at = pos; }); return at; };
+
+  edit(one.state.tr.insertText('typed ', 1));
+  sync(one);
+  edit(one.state.tr.delete(13, after(one.state.doc) - 3));
+  sync(one);
+  expect(shown(stored.doc)).toBe('typed start end');
+  // Each time the other member was faster, so the steps of Undo and Redo move over that text before they are stored.
+  types('<', before);
+  undo(one.state, edit);
+  sync(one);
+  expect(shown(stored.doc)).toBe('<typed start A mid B end');
+  types('=', inside);
+  types('>', after);
+  redo(one.state, edit);
+  sync(one);
+  types('[', before);
+  undo(one.state, edit);
+  sync(one);
+  expect(shown(stored.doc)).toBe('[<typed start A mid =B end>');
+  types('*', inside);
+  undo(one.state, edit);
+  types(']', after);
+  sync(one);
+  expect(shown(stored.doc)).toBe('[<start A mid =*B end>]');
+  expect(undo(one.state)).toBe(false);
+  for (let round = 0; round < 3; round++) {
+    redo(one.state, edit);
+    types('.', after);
+    redo(one.state, edit);
+    types(':', before);
+    sync(one);
+    undo(one.state, edit);
+    types('-', inside);
+    undo(one.state, edit);
+    types('+', before);
+    sync(one);
+  }
+  sync(two);
+  expect(two.state.doc.eq(one.state.doc)).toBe(true);
+  const last = shown(stored.doc);
+  expect(last.replace(/[^a-zAB ]/g, '')).toBe('start A mid B end');
+  for (const [text, count] of [['.', 3], [':', 3], ['+', 3], ['[', 1], ['<', 1], ['>', 1], [']', 1]] as const) expect(last.split(text)).toHaveLength(count + 1);
 });

@@ -165,25 +165,32 @@ function withoutPictures(content: Fragment): Fragment {
 }
 
 /**
- * The same edit with a step for each picture where one step would be too large for a request, as when several pictures are
- * pasted together, or come back with Undo or an earlier version.
+ * The same edit with a step for each picture where one step, or the step that takes it back, would be too large for a request:
+ * several pictures pasted or deleted together, or an earlier version. Undo and Redo are never divided. Their steps are small
+ * because the edit was, and the history counts them when edits of others arrive in between.
  */
 export function inSmallSteps(state: EditorState, tr: Transaction): Transaction {
-  if (!tr.steps.some(step => stepSize(step) > MAX_STEP)) return tr;
+  if (tr.getMeta('history$')) return tr;
+  const large = tr.steps.map((step, i) => step instanceof ReplaceStep && (stepSize(step) > MAX_STEP || (step.to > step.from && stepSize(step.invert(tr.docs[i])) > MAX_STEP)));
+  if (!large.includes(true)) return tr;
   const next = state.tr;
-  for (const step of tr.steps) {
-    if (!(step instanceof ReplaceStep) || stepSize(step) <= MAX_STEP) {
+  tr.steps.forEach((step, i) => {
+    if (!large[i]) {
       next.step(step);
-      continue;
+      return;
     }
-    const { from, to, slice } = step;
+    const { from, slice } = step as ReplaceStep;
+    let { to } = step as ReplaceStep;
+    const pictures: number[] = [];
+    next.doc.nodesBetween(from, to, (node, pos) => { if (node.type.name === 'image') pictures.push(pos); });
+    for (const pos of pictures.reverse()) next.step(new ReplaceStep(pos, pos + 1, Slice.empty));
+    to -= pictures.length;
     next.step(new ReplaceStep(from, to, new Slice(withoutPictures(slice.content), slice.openStart, slice.openEnd)));
     slice.content.descendants((node, pos) => {
       const at = from + pos - slice.openStart;
       if (node.type.name === 'image') next.step(new ReplaceStep(at, at, new Slice(Fragment.from(node), 0, 0)));
     });
-  }
-  // Undo keeps its place in the history in the metadata.
+  });
   Object.assign((next as unknown as { meta: object }).meta, (tr as unknown as { meta: object }).meta);
   next.setTime(tr.time).setSelection(Selection.fromJSON(next.doc, tr.selection.toJSON()));
   if (tr.storedMarks) next.setStoredMarks(tr.storedMarks);

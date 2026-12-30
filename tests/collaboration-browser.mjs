@@ -117,7 +117,7 @@ async function paste() {
     ['a table','<p>see</p><table><tr><td colspan="200" data-colwidth="20000">a</td></tr><tr><td rowspan="0">b</td><td>c</td></tr></table><p>end</p>'],
     ['deep lists','<p>see</p>'+'<ul><li>level'.repeat(30)+'</li></ul>'.repeat(30)+'<p>end</p>'],
   ];
-  if (!inFirefox) cases.splice(2,0,['a relative address',link('/guide/page.html'),without]);
+  if (!inFirefox) cases.splice(2,0,['a relative address',link('/guide/page.html'),text=>assert.doesNotMatch(text,/"href": ?"\//)]); // A real copy has the whole address.
   const source=await owner.context().newPage();
   await source.route('https://source.test/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:cases[Number(new URL(route.request().url()).pathname.slice(1))][1]}));
   const saved=page=>page.locator('.fp-documents-host header [role=status]',{hasText:/^\s*Saved\s*$/}).waitFor({timeout:20_000});
@@ -203,7 +203,7 @@ async function paste() {
     await opening(owner,id);
     // One edit, so that the stored form has every default.
     await type(owner,'.');
-    const before=await holds(id,now=>JSON.stringify(now).includes('End.'),'an edit');
+    const before=await holds(id,now=>JSON.stringify(now).includes('Start.'),'an edit');
     await editor(owner).press('Control+a');
     await owner.keyboard.press('Control+x');
     await holds(id,now=>!JSON.stringify(now).includes('Heading'),'cut');
@@ -217,15 +217,19 @@ async function paste() {
     await owner.keyboard.press('Control+v');
     await holds(other,same(before),'copy and paste in another document');
 
-    const word=editor(owner).getByText('red',{exact:true}).last(), end=editor(owner).locator('p').last();
+    await owner.setViewportSize({width:1280,height:1100});
+    const word=editor(owner).getByText('red',{exact:true}).last(), start=editor(owner).locator('p').first();
+    await start.scrollIntoViewIfNeeded();
     await word.dblclick();
-    const from=await word.boundingBox(), to=await end.boundingBox();
+    const from=await word.boundingBox(), to=await start.boundingBox();
     await owner.mouse.move(from.x+from.width/2,from.y+from.height/2);
+    // Sooner, it would be a third click.
+    await owner.waitForTimeout(700);
     await owner.mouse.down();
     await owner.mouse.move(from.x+from.width/2+12,from.y+from.height/2+4,{steps:4});
     await owner.mouse.move(to.x+1,to.y+to.height/2,{steps:8});
     await owner.mouse.up();
-    await holds(other,now=>now.at(-1).content?.some(node=>node.text?.includes('red') && node.marks?.some(({type,attrs})=>type==='color' && attrs.color==='#d93025') &&
+    await holds(other,now=>now[0].content?.some(node=>node.text?.includes('red') && node.marks?.some(({type,attrs})=>type==='color' && attrs.color==='#d93025') &&
       node.marks.some(({type,attrs})=>type==='fontSize' && attrs.size===18)),'drag and drop');
 
     const page='<p>first</p><p style="text-align:right;margin-left:48px"><span style="color:Red;font-size:20px;font-family:Verdana">web</span> <b>bold</b></p><table><tr><td style="background-color:#ffff00">cell</td></tr></table><p>last</p>';
@@ -261,18 +265,44 @@ async function paste() {
       throw new Error(count+' pictures are not stored');
     };
     assert.ok(await pictures(2)>4_000_000);
+    // Undo joins changes that follow each other within half a second.
+    await owner.waitForTimeout(1000);
     await editor(owner).press('Control+a');
     await owner.keyboard.press('Delete');
     await pictures(0);
     await owner.keyboard.press('Control+z');
     await pictures(2);
     await peer.waitForFunction(()=>document.querySelectorAll('.fp-documents-host .fp-editor canvas[data-ready=true]').length===2,undefined,{timeout:20_000});
+    // The other member goes on typing while the pictures leave and come back.
+    for (const word of ['One.','Two.','Three.']) {
+      await owner.keyboard.press('Control+Shift+z');
+      await editor(peer).press('Control+Home');
+      await peer.keyboard.insertText(word);
+      await pictures(0);
+      await owner.keyboard.press('Control+z');
+      await editor(peer).press('Control+End');
+      await peer.keyboard.insertText(word);
+      await pictures(2);
+    }
+    for (const page of [owner,peer]) await includes(page,['Three.Two.One.','One.Two.Three.']);
+    // The history gets a version every five minutes, and before a large change such as this one.
+    await owner.keyboard.press('Control+End');
+    await owner.keyboard.insertText('long '.repeat(300));
+    await includes(peer,['long '.repeat(300).trim()]);
     await editor(owner).press('Control+a');
     await owner.keyboard.press('Delete');
     await pictures(0);
+    await saved(owner);
     await opening(owner,id);
     await owner.getByRole('button',{name:'Version history'}).click();
-    await owner.locator('.rev-main').first().click();
+    const versions=(await call(owner,at(id)+'&history=true')).data.items;
+    let earlier=-1;
+    for (const [index,{version}] of versions.entries()) {
+      const text=JSON.stringify((await call(owner,at(id)+'&revision='+version)).data.content);
+      if (earlier<0 && text.match(/data:image\/png;base64,iVBOR/g)?.length===2) earlier=index;
+    }
+    assert.ok(earlier>=0,'a version has both pictures');
+    await owner.locator('.rev-main').nth(earlier).click();
     await owner.waitForFunction(()=>document.querySelectorAll('.preview-page canvas[data-ready=true]').length===2,undefined,{timeout:20_000});
     await owner.getByRole('button',{name:/^Restore/}).first().click();
     await pictures(2);
