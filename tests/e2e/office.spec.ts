@@ -105,7 +105,10 @@ test('PDF download has the highlight of text',async({page})=>{
   await page.locator('.fp-editor').evaluate(node=>{
     const data=new DataTransfer();
     data.setData('text/html','<p>plain <span style="background-color:#ff00ff">marked</span> plain</p>');
-    node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+    const event=new ClipboardEvent('paste',{bubbles:true,cancelable:true});
+    // Firefox gives an event that a script makes no data.
+    Object.defineProperty(event,'clipboardData',{value:data});
+    node.dispatchEvent(event);
   });
   await expect(page.locator('.fp-highlight')).toHaveText('marked');
   page.on('dialog',dialog=>dialog.accept());

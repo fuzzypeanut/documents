@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NodeSelection, TextSelection } from 'prosemirror-state';
 import { CellSelection } from 'prosemirror-tables';
 import { AppState } from '../../src/state/app.svelte';
+import type { Node as PMNode } from 'prosemirror-model';
+import { CONTENT_NODE } from '../../src/model/content';
 import { schema } from '../../src/model/schema';
 import { doc, p, posOf } from './helpers';
 
@@ -140,6 +142,57 @@ it('keeps what was written into selected cells while a picture was pasted', asyn
   await finish();
   expect(text()).toContain('*');
   expect(text()).not.toContain('one');
+});
+
+const element = (words: string) => schema.node(CONTENT_NODE, { provider: 'org.example.sheets', source: 'Sheets', reference: 'a-1', live: false, alt: 'Costs', name: 'Costs',
+  takenAt: '2026-12-30T10:00:00.000Z', table: { columns: 1, rows: [[{ text: words }]] } });
+const cell = (...content: PMNode[]) => schema.node('table_cell', null, content);
+const table = (...cells: PMNode[]) => schema.node('table', null, [schema.node('table_row', null, cells)]);
+/** The blocks of the document in short: `#5` is the inserted element with the value 5. */
+const blocks = (node: PMNode = app.editor!.state.doc): unknown[] => node.content.content.map(one => one.type.name === CONTENT_NODE ? '#' + one.attrs.table.rows[0][0].text
+  : one.isTextblock ? one.textBetween(0, one.content.size, '', '*') : blocks(one));
+const elementAt = () => { let at = -1; app.editor!.state.doc.descendants((node, pos) => { if (node.type.name === CONTENT_NODE) at = pos; }); return at; };
+
+const around: [string, () => PMNode][] = [
+  ['between text', () => doc(p('before'), element('5'), p('after'))],
+  ['the only block of the document', () => doc(element('5'))],
+  ['the only block of a cell', () => doc(table(cell(p('left')), cell(element('5')), cell(p('right'))), p('end'))],
+];
+it.each(selected.flatMap(([way, start]) => around.map(([where, content]) => [where, way, start, content] as const)))(
+  'keeps an inserted element, %s, that was selected and changed while a picture was %s', async (where, _way, start, content) => {
+  app.editor!.setDocument(content());
+  const { view } = app.editor!, at = elementAt();
+  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, at)));
+  start();
+  await settle();
+  view.dispatch(view.state.tr.setNodeMarkup(at, undefined, element('6').attrs).setMeta('collab$', {}));
+  await finish();
+  const all = JSON.stringify(blocks());
+  expect(all).toContain('"#6"');
+  expect(all).toContain('*');
+  // Nothing goes into a cell nearby.
+  if (where.endsWith('cell')) for (const words of ['["left"]', '["right"]', '"end"']) expect(all).toContain(words);
+  view.state.doc.check();
+});
+
+it.each(selected)('replaces a selected inserted element that nobody changed with a picture that was %s', async (_way, start) => {
+  app.editor!.setDocument(doc(p('before'), element('5'), p('after')));
+  const { view } = app.editor!;
+  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, elementAt())));
+  start();
+  await settle();
+  await finish();
+  expect(elementAt()).toBe(-1);
+  expect(text()).toContain('*');
+});
+
+it.each([['an inserted element', () => element('5')], ['a line', () => schema.node('horizontal_rule')]])('does not replace %s on which a picture is dropped', async (_what, block) => {
+  app.editor!.setDocument(doc(p('before'), block(), p('after')));
+  void app.insertImageFiles([photo()], 'before'.length + 2);
+  await settle();
+  await finish();
+  expect(app.editor!.state.doc.content.content.some(node => node.type === block().type)).toBe(true);
+  expect(text()).toContain('*');
 });
 
 it.each(ways)('never puts a picture that was %s into another document', async (_way, start) => {

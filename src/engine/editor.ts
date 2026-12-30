@@ -4,11 +4,11 @@ import { styledParser } from './styles';
  * EditorController: owns the ProseMirror view and exposes a small, framework-neutral API.
  * The Svelte UI talks to the editor only through this class and the commands in ./commands.
  */
-import { EditorState, TextSelection, type Command, type Plugin, type Selection, type SelectionBookmark, type Transaction } from 'prosemirror-state';
+import { EditorState, Selection, TextSelection, type Command, type Plugin, type SelectionBookmark, type Transaction } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { history, undo, redo, undoDepth, redoDepth, closeHistory } from 'prosemirror-history';
 import { dropCursor } from 'prosemirror-dropcursor';
-import { gapCursor } from 'prosemirror-gapcursor';
+import { GapCursor, gapCursor } from 'prosemirror-gapcursor';
 import { columnResizing, tableEditing, fixTables } from 'prosemirror-tables';
 import { Slice, type Node as PMNode } from 'prosemirror-model';
 import { picturesStored, storedPictures } from '../model/raster';
@@ -67,7 +67,7 @@ export class EditorController {
   private plugins: Plugin[];
   private opened = 0;
   /** Places that move with the edits made meanwhile. */
-  private places = new Set<{ at: SelectionBookmark }>();
+  private places = new Set<{ at: SelectionBookmark; end: number }>();
 
   constructor(mount: HTMLElement, private opts: EditorOptions) {
     this.pagination = createPagination({ gap: opts.pageGap ?? 16, onLayout: opts.onLayout });
@@ -118,7 +118,7 @@ export class EditorController {
           else opts.onRefused!(reason!, undoing);
           return;
         }
-        for (const place of this.places) for (const { mapping } of transactions) place.at = place.at.map(mapping);
+        for (const place of this.places) for (const { mapping } of transactions) Object.assign(place, { at: place.at.map(mapping), end: mapping.map(place.end) });
         this.view.updateState(state);
         opts.onTransaction?.(tr, state);
       },
@@ -176,7 +176,8 @@ export class EditorController {
   /** Remembers where to insert something that is not there yet. The returned function gives the place once, or null if it is gone. */
   hold(pos: number | null = null): () => Selection | null {
     const { doc, selection } = this.view.state;
-    const target = { at: (pos === null ? selection : TextSelection.near(doc.resolve(pos))).getBookmark() };
+    const wanted = pos === null ? selection : TextSelection.near(doc.resolve(pos));
+    const target = { at: wanted.getBookmark(), end: wanted.to };
     this.places.add(target);
     return () => this.places.delete(target) && !this.view.isDestroyed && this.view.editable ? target.at.resolve(this.view.state.doc) : null;
   }
@@ -205,11 +206,17 @@ export class EditorController {
    */
   reserve(pos: number | null) {
     const { view, opened } = this, { doc, selection } = view.state;
-    const hold = (at: Selection) => { const place = { at: at.getBookmark() }; this.places.add(place); return place; };
+    const kept = (at: Selection) => ({ at: at.getBookmark(), end: at.$to.pos });
+    const hold = (at: Selection) => { const place = kept(at); this.places.add(place); return place; };
     const wanted = pos === null ? selection : TextSelection.near(doc.resolve(Math.min(pos, doc.content.size)));
     const place = hold(wanted), before = hold(selection);
-    let replaced = wanted.content();
-    const behind = ({ $to }: Selection) => TextSelection.near($to, -1);
+    // What is dropped on a line or an inserted element does not replace it.
+    let replaced = pos === null ? wanted.content() : Slice.empty;
+    // Always a cursor. After a block without text it stands between the blocks, since the nearest selection would be that block.
+    const behind = (end: number) => {
+      const $end = view.state.doc.resolve(end), near = Selection.near($end, -1);
+      return near.empty ? near : new GapCursor($end);
+    };
     return {
       insert: (put: () => void): boolean => {
         // `view.editable` can still have the answer of the last update.
@@ -218,9 +225,9 @@ export class EditorController {
         const elsewhere = view.state.selection.eq(before.at.resolve(view.state.doc)) ? null : hold(view.state.selection);
         // The mapped selection also covers what was written into it or in its place, and that must stay.
         const chosen = place.at.resolve(view.state.doc);
-        view.dispatch(view.state.tr.setSelection(chosen.content().eq(replaced) ? chosen : behind(chosen)));
+        view.dispatch(view.state.tr.setSelection(chosen.content().eq(replaced) ? chosen : behind(place.end)));
         put();
-        place.at = behind(view.state.selection).getBookmark();
+        Object.assign(place, kept(behind(view.state.selection.$to.pos)));
         replaced = Slice.empty;
         if (elsewhere) {
           view.dispatch(view.state.tr.setSelection(elsewhere.at.resolve(view.state.doc)).scrollIntoView());
