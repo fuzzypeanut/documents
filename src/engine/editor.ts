@@ -1,4 +1,4 @@
-import { inertMarkup } from '../model/input';
+import { StyledParser, hasTable, pastedMarkup } from './paste';
 /**
  * EditorController: owns the ProseMirror view and exposes a small, framework-neutral API.
  * The Svelte UI talks to the editor only through this class and the commands in ./commands.
@@ -80,12 +80,10 @@ export class EditorController {
         this.view.updateState(state);
         opts.onTransaction?.(tr, state);
       },
-      transformPastedHTML: html => {
-        const template = document.createElement('template');
-        try { template.content.append(inertMarkup(html)); } catch { return ''; }
-        return template.innerHTML;
-      },
+      transformPastedHTML: pastedMarkup,
+      clipboardParser: StyledParser.for(schema),
       handlePaste: (view, event) => {
+        if (hasTable(event.clipboardData?.getData('text/html') ?? '')) return false;
         const files = Array.from(event.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'));
         if (files.length && opts.onImageFiles) {
           opts.onImageFiles(files, null);

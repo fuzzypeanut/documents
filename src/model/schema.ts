@@ -1,4 +1,4 @@
-import { imageSourceAllowed } from './input';
+import { colorAllowed, imageSourceAllowed } from './input';
 /**
  * The document schema. Pure data: no DOM access beyond toDOM/parseDOM specs, so it runs in Node tests.
  */
@@ -28,25 +28,13 @@ export const UNSAFE_URL = /^\s*(javascript|vbscript|data):/i;
 
 const HEADING_TAGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const;
 
+/** In pt. Null for a length that a stored document may not have. */
 function parseLength(value: string | null | undefined): number | null {
-  if (!value) return null;
-  const m = /^(-?[\d.]+)\s*(pt|px|in|cm|mm|em)?$/.exec(value.trim());
+  const m = /^(-?[\d.]+)\s*(pt|px|in|cm|mm|em)?$/.exec(value?.trim() ?? '');
   if (!m) return null;
   const n = parseFloat(m[1]);
-  switch (m[2]) {
-    case 'px':
-      return round(pxToPt(n));
-    case 'in':
-      return round(n * 72);
-    case 'cm':
-      return round((n * 72) / 2.54);
-    case 'mm':
-      return round((n * 72) / 25.4);
-    case 'em':
-      return round(n * 11);
-    default:
-      return round(n);
-  }
+  const pt = round({ px: pxToPt(n), in: n * 72, cm: (n * 72) / 2.54, mm: (n * 72) / 25.4, em: n * 11 }[m[2] ?? ''] ?? n);
+  return Math.abs(pt) <= 2000 ? pt : null;
 }
 
 function parseParagraphAttrs(dom: HTMLElement, style: ParagraphStyleId): ParagraphAttrs {
@@ -248,7 +236,10 @@ const nodes: Record<string, NodeSpec> = {
       },
       background: {
         default: null,
-        getFromDOM: (dom) => (dom as HTMLElement).style.backgroundColor || null,
+        getFromDOM: (dom) => {
+          const value = dom.getAttribute('data-background') || (dom as HTMLElement).style.backgroundColor;
+          return colorAllowed(value) ? value : null;
+        },
         setDOMAttr(value, attrs) {
           if (value) attrs.style = ((attrs.style as string) || '') + `background-color:${value};`;
         },
@@ -297,7 +288,7 @@ const marks: Record<string, MarkSpec> = {
     toDOM: () => ['em', 0],
   },
   underline: {
-    parseDOM: [{ tag: 'u' }, { style: 'text-decoration', getAttrs: (v: string) => v.includes('underline') && null }],
+    parseDOM: [{ tag: 'u' }, { style: 'text-decoration', consuming: false, getAttrs: (v: string) => v.includes('underline') && null }],
     toDOM: () => ['u', 0],
   },
   strike: {
@@ -349,16 +340,16 @@ const marks: Record<string, MarkSpec> = {
   },
   color: {
     attrs: { color: { validate: 'string' } },
-    parseDOM: [{ style: 'color', getAttrs: (value: string) => (value ? { color: value } : false) }],
+    parseDOM: [{ style: 'color', getAttrs: (value: string) => (colorAllowed(value) ? { color: value } : false) }],
     toDOM: (mark) => ['span', { style: `color:${mark.attrs.color}` }, 0],
   },
   highlight: {
     attrs: { color: { validate: 'string' } },
     parseDOM: [
-      { tag: 'mark', getAttrs: (dom: HTMLElement) => ({ color: dom.style.backgroundColor || '#fff475' }) },
+      { tag: 'mark', getAttrs: (dom: HTMLElement) => ({ color: colorAllowed(dom.style.backgroundColor) ? dom.style.backgroundColor : '#fff475' }) },
       {
         style: 'background-color',
-        getAttrs: (value: string) => (value && !/transparent|rgba\(0, 0, 0, 0\)|^inherit|^initial/.test(value) ? { color: value } : false),
+        getAttrs: (value: string) => (colorAllowed(value) && !/transparent|rgba\(0, 0, 0, 0\)|^inherit|^initial/.test(value) ? { color: value } : false),
       },
     ],
     toDOM: (mark) => ['span', { style: `background-color:${mark.attrs.color}`, class: 'fp-highlight' }, 0],

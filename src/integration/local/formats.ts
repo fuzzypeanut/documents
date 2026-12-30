@@ -4,7 +4,8 @@ import {docxFormat} from '../office/docx';
  * Built-in import/export formats: native bundle (.fpdoc), HTML, plain text and Markdown (export).
  * DOCX/ODT/PDF converters can be added by the host by implementing DocumentFormat.
  */
-import { DOMParser as PMDOMParser, DOMSerializer, type Node as PMNode } from 'prosemirror-model';
+import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
+import { StyledParser } from '../../engine/paste';
 import { colorAllowed, inertMarkup, MAX_IMPORT_BYTES } from '../../model/input';
 import { schema } from '../../model/schema';
 import { docFromJSON, docToJSON, emptyDoc, type DocumentBundle, FORMAT_VERSION } from '../../model/document';
@@ -79,7 +80,7 @@ export const htmlFormat: DocumentFormat = {
     const parsed = inertMarkup(html);
     const title = parsed.querySelector('title')?.textContent || baseName(fileName);
     parsed.querySelector('title')?.remove();
-    const doc = PMDOMParser.fromSchema(schema).parse(parsed);
+    const doc = StyledParser.for(schema).parse(parsed);
     const fixed = schema.node('doc', emptyDoc().attrs, doc.content.size ? doc.content : emptyDoc().content);
     return { title, content: docToJSON(fixed) };
   },
