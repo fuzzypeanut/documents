@@ -5,8 +5,8 @@
 import { DOMParser as PMDOMParser, type ParseOptions, type Schema } from 'prosemirror-model';
 import { colorAllowed, inertMarkup } from '../model/input';
 
-/** As many columns as a table can have in the Office formats. */
-const MAX_COLUMNS = 100;
+/** A stored cell can cover at most this many rows or columns. */
+const MAX_SPAN = 100;
 /** Points of `<font size>`. */
 const FONT_SIZES = [7.5, 10, 12, 13.5, 18, 24, 36];
 const BLOCKS = 'p,div,ul,ol,li,h1,h2,h3,h4,h5,h6,pre,blockquote,table,hr';
@@ -96,10 +96,10 @@ function prepareTables(root: DocumentFragment, rules: Map<string, string>) {
       const line = take(row);
       for (const cell of row.cells) {
         // The table map has a place for every covered cell.
-        if (cell.hasAttribute('colspan')) cell.setAttribute('colspan', String(Math.min(MAX_COLUMNS, Math.max(1, Math.trunc(Number(cell.getAttribute('colspan'))) || 1))));
+        if (cell.hasAttribute('colspan')) cell.setAttribute('colspan', String(Math.min(MAX_SPAN, Math.max(1, Math.trunc(Number(cell.getAttribute('colspan'))) || 1))));
         if (cell.hasAttribute('rowspan')) {
           const span = cell.getAttribute('rowspan')!.trim() === '0' ? rows.length : Math.trunc(Number(cell.getAttribute('rowspan'))) || 1;
-          cell.setAttribute('rowspan', String(Math.min(rows.length - index, Math.max(1, span))));
+          cell.setAttribute('rowspan', String(Math.min(MAX_SPAN, rows.length - index, Math.max(1, span))));
         }
         const own = take(cell);
         const background = own.background ?? line.background ?? whole.background;

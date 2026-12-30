@@ -101,11 +101,14 @@ test('hostile markup neither runs, loads nor leaves values that cannot be stored
   await paste(page, '<style>@import url(https://evil.test/a.css);td{background:url(https://evil.test/b.png)}</style>' +
     '<table background="https://evil.test/c.png"><tr><td colspan="1000000000" rowspan="1000000000" onclick="window.hit=1" style="background-image:url(https://evil.test/d.png);background-color:var(--x);color:var(--y)">a' +
     '<img src="https://evil.test/e.png" onerror="window.hit=1"><script>window.hit=1</scr' + 'ipt><a href="javascript:window.hit=1">link</a></td></tr></table>' +
-    '<p style="margin-left:999999px;font-size:99999pt;color:color(display-p3 1 0 0)">after</p>');
+    '<p style="margin-left:999999px;line-height:0.01;color:color(display-p3 1 0 0)">after <span style="font-size:999pt;font-family:\'a$b\'">large</span></p><ol start="-3" data-style="no:style"><li>item</li></ol>');
   const rows = (await table(page))!;
   expect(rows[0][0]).toMatchObject({ text: 'alink', background: null, span: [1, 100], marks: {} });
+  await paste(page, '<table><tr><td rowspan="150">tall</td><td>0</td></tr>' + '<tr><td>v</td></tr>'.repeat(149) + '</table>');
+  const spans = JSON.stringify(await docJSON(page)).match(/"rowspan":\d+/g)!.map((s) => Number(s.slice(10)));
+  expect(Math.max(...spans)).toBe(100);
   const stored = JSON.stringify(await docJSON(page));
-  expect(stored).not.toMatch(/evil|javascript|onerror|var\(|display-p3|999/);
+  expect(stored).not.toMatch(/evil|javascript|onerror|var\(|display-p3|999|0\.01|a\$b|-3|no:style/);
   expect(await page.evaluate(() => (window as any).hit)).toBeUndefined();
   expect(requests.filter((u) => u.includes('evil'))).toEqual([]);
 });

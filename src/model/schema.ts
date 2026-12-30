@@ -47,10 +47,14 @@ function parseParagraphAttrs(dom: HTMLElement, style: ParagraphStyleId): Paragra
     indent: parseLength(s.marginLeft) ?? 0,
     firstIndent: parseLength(s.textIndent) ?? 0,
     rightIndent: parseLength(s.marginRight) ?? 0,
-    lineHeight: Number.isFinite(lh) && lh > 0 && lh < 10 && !/px|pt|%/.test(s.lineHeight) ? lh : null,
+    lineHeight: lh >= 0.5 && lh <= 10 && !/px|pt|%/.test(s.lineHeight) ? lh : null,
     spaceBefore: parseLength(s.paddingTop),
     spaceAfter: parseLength(s.paddingBottom),
   };
+}
+
+function storedListStyle(dom: HTMLElement): string | null {
+  return /^[a-z\d-]{1,32}$/i.exec(dom.getAttribute('data-style') ?? '')?.[0] ?? null;
 }
 
 export function paragraphCss(attrs: Attrs): string {
@@ -189,7 +193,7 @@ const nodes: Record<string, NodeSpec> = {
       {
         tag: 'ul',
         getAttrs: (dom: HTMLElement) => ({
-          listStyle: dom.getAttribute('data-style') || (dom.getAttribute('data-type') === 'checklist' ? 'check' : 'disc'),
+          listStyle: storedListStyle(dom) ?? (dom.getAttribute('data-type') === 'checklist' ? 'check' : 'disc'),
         }),
       },
     ],
@@ -204,8 +208,8 @@ const nodes: Record<string, NodeSpec> = {
       {
         tag: 'ol',
         getAttrs: (dom: HTMLElement) => ({
-          order: dom.hasAttribute('start') ? Number(dom.getAttribute('start')) || 1 : 1,
-          listStyle: dom.getAttribute('data-style') || 'decimal',
+          order: /^\d{1,5}$/.test(dom.getAttribute('start') ?? '') ? Number(dom.getAttribute('start')) : 1,
+          listStyle: storedListStyle(dom) ?? 'decimal',
         }),
       },
     ],
@@ -317,7 +321,8 @@ const marks: Record<string, MarkSpec> = {
         style: 'font-family',
         getAttrs(value: string) {
           const first = value.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
-          if (!first) return false;
+          // The service stores no other names.
+          if (!/^[\p{L}\p{N} ._-]+$/u.test(first) || new TextEncoder().encode(first).length > 128) return false;
           const known = FONTS.find((f) => f.name.toLowerCase() === first.toLowerCase());
           return { family: known ? known.name : first };
         },
@@ -332,7 +337,7 @@ const marks: Record<string, MarkSpec> = {
         style: 'font-size',
         getAttrs(value: string) {
           const pt = parseLength(value);
-          return pt && pt > 0 && pt < 1000 ? { size: pt } : false;
+          return pt && pt >= 1 && pt <= 400 ? { size: pt } : false;
         },
       },
     ],
