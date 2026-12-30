@@ -22,7 +22,7 @@ export const commentPoint = (id: string) => [commentMarker('start', id), comment
 /** The word before a place in a paragraph, or else the one after it. */
 function wordAt($at: ResolvedPos) {
   const text = $at.parent.textBetween(0, $at.parent.content.size, undefined, ' '), offset = $at.parentOffset;
-  const before = /\S{1,100}\s*$/.exec(text.slice(0, offset)), after = /\S{1,100}/.exec(text.slice(offset));
+  const before = /\S{1,100}\s*$/u.exec(text.slice(0, offset)), after = /\S{1,100}/u.exec(text.slice(offset));
   const start = $at.start() + (before ? before.index : offset + (after?.index ?? 0));
   return [start, start + (before ? before[0].trimEnd() : after?.[0] ?? '').length];
 }

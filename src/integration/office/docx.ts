@@ -306,7 +306,8 @@ async function readDocx(file:Blob,filename:string) {
       if (line && (!attribute(spacing,'lineRule')||attribute(spacing,'lineRule')==='auto')) attrs.lineHeight=line;
       else if (line) warnings.add('An exact Word line height was converted to the default line height.');
     }
-    if (left!==undefined) attrs.indent=list?left-LIST_STEP*(list.level+1):left;
+    // Text left of its place in the editor's list would lie on the marker.
+    if (left!==undefined) attrs.indent=list?Math.max(0,left-LIST_STEP*(list.level+1)):left;
     // The hanging part of a list paragraph holds its marker, which the editor places itself.
     if (list && Number(attrs.firstIndent)<0) attrs.firstIndent=0;
     const def=styleDef(styleName);

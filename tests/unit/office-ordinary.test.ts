@@ -86,6 +86,12 @@ describe('Word lists that start or continue at a deeper level', () => {
     expect(blocks(doc)).toEqual([['ordered_list decimal 1',
       ['normal: one', ['ordered_list lower-roman 1', ['normal: deep']], ['ordered_list decimal 1', ['normal: a']]], ['normal: two']]]);
   });
+  it.each(['docx', 'odt'])('keeps the text of a tightly set list clear of its markers (%s)', async extension => {
+    const { doc } = await saved('writer-tight-list.' + extension);
+    const indents: number[] = [];
+    doc.descendants(node => { if (node.type.name === 'list_item') indents.push(node.firstChild!.attrs.indent); });
+    expect(indents).toEqual([0, 0, 0]);
+  });
   it('keeps bullets inside numbers', async () => {
     expect(blocks((await docx([['one', '', 0, 2], ['dot', '', 1, 3], ['two', '', 0, 2]])).doc)).toEqual([['ordered_list decimal 1',
       ['normal: one', ['bullet_list disc', ['normal: dot']]], ['normal: two']]]);
@@ -97,4 +103,23 @@ it.each(['docx', 'odt'])('puts a Writer comment without a range on the word befo
   expect(doc.textContent).toBe('Text with comment.');
   expect(comments).toMatchObject([{ quote: 'with', body: expect.stringContaining('A remark') }]);
   expect(doc.textBetween(comments[0].anchor!.from, comments[0].anchor!.to)).toBe('with');
+});
+
+it.each(['docx', 'odt'])('keeps the reply to a Writer comment without a range (%s)', async extension => {
+  const { doc, comments } = await saved('writer-reply.' + extension);
+  expect(comments).toHaveLength(1);
+  expect(comments[0].body).toContain('root comment');
+  expect(comments[0].replies).toMatchObject([{ body: expect.stringContaining('Reply to A') }]);
+  expect(doc.textBetween(comments[0].anchor!.from, comments[0].anchor!.to)).toBe(comments[0].quote);
+});
+
+it('takes the text of a formatted OpenDocument comment', async () => {
+  const zip = await JSZip.loadAsync(await readFile('tests/fixtures/office/writer-comment.odt'));
+  const content = await zip.file('content.xml')!.async('string');
+  zip.file('content.xml', content.replace('>A remark<', '>A<text:s text:c="2"/><text:span text:style-name="T1">bold<text:tab/></text:span>remark<text:line-break/>end<'));
+  const { comments, warnings } = await open('comment.odt', await zip.generateAsync({ type: 'uint8array' }));
+  expect(comments[0].body).toContain('A  bold\tremark\nend');
+  expect(warnings).toContain('The formatting of comments is not kept.');
+  zip.file('content.xml', content.replace('>A remark<', '>A<text:note/>remark<'));
+  await expect(open('comment.odt', await zip.generateAsync({ type: 'uint8array' }))).rejects.toThrow(/footnotes|non-text/);
 });
