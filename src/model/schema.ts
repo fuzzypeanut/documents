@@ -55,7 +55,11 @@ function parseParagraphAttrs(dom: HTMLElement, style: ParagraphStyleId): Paragra
 
 /** At most 2048 bytes, as the service stores it. */
 function shortText(value: string | null): string | null {
-  return value === null ? null : value.replace(/\0/g, '').slice(0, 682);
+  if (value === null) return null;
+  const short = value.replace(/\0/g, '').slice(0, 682);
+  // The cut may have left the first half of a character.
+  const last = short.charCodeAt(short.length - 1);
+  return last >= 0xd800 && last < 0xdc00 ? short.slice(0, -1) : short;
 }
 
 function storedListStyle(dom: HTMLElement): string | null {

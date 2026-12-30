@@ -150,6 +150,30 @@ test('pictures in pasted markup are stored as PNG, and others are left out with 
   await expect(page.locator('.fp-editor .fp-image canvas')).toHaveCount(3);
 });
 
+test('a picture goes where it was pasted, also when the member goes on meanwhile', async ({ page }) => {
+  await paste(page, '<p>one</p><p>two</p>');
+  const go = (then: 'select' | 'open') => page.evaluate((then) => {
+    const { editor } = (window as any).fpDocs;
+    editor.opts.nativeImages = true;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 20;
+    const { state } = editor.view;
+    const at = (from: number, to = from) => editor.view.dispatch(editor.view.state.tr.setSelection(state.selection.constructor.create(editor.view.state.doc, from, to)));
+    at(4);
+    void editor.pasteMarkup('<img src="' + canvas.toDataURL('image/jpeg') + '">');
+    if (then === 'open') return editor.setDocument(state.doc);
+    editor.view.dispatch(editor.view.state.tr.insertText('zero ', 1));
+    at(1, editor.view.state.doc.content.size - 1);
+  }, then);
+  await go('open');
+  await page.waitForTimeout(500);
+  expect(JSON.stringify(await docJSON(page))).not.toContain('"image"');
+  await go('select');
+  await expect(page.locator('.fp-editor .fp-image')).toHaveCount(1);
+  const [first, second] = ((await docJSON(page)) as Json).content!;
+  expect([first.content!.map((n) => n.text ?? n.type), textOf(second)]).toEqual([['zero one', 'image'], 'two']);
+});
+
 test('a table without text that holds a picture gives way to the picture', { tag: '@pictures' }, async ({ page }) => {
   await paste(page, '<table><tr><td><img src="https://example.test/a.png"></td></tr></table>', '', true);
   await expect(page.locator('.fp-editor .fp-image')).toHaveCount(1);

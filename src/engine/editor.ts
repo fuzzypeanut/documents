@@ -3,7 +3,7 @@ import { StyledParser, convertPictures, hasOtherPictures, hasTable, levels, past
  * EditorController: owns the ProseMirror view and exposes a small, framework-neutral API.
  * The Svelte UI talks to the editor only through this class and the commands in ./commands.
  */
-import { EditorState, TextSelection, type Command, type Plugin, type Transaction } from 'prosemirror-state';
+import { EditorState, TextSelection, type SelectionBookmark, type Command, type Plugin, type Transaction } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { history, undo, redo, undoDepth, redoDepth, closeHistory } from 'prosemirror-history';
 import { dropCursor } from 'prosemirror-dropcursor';
@@ -52,6 +52,8 @@ export class EditorController {
   readonly view: EditorView;
   readonly pagination;
   private plugins: Plugin[];
+  /** Where markup goes that is still being prepared. */
+  private readonly pasting = new Set<{ at: SelectionBookmark }>();
 
   constructor(mount: HTMLElement, private opts: EditorOptions) {
     this.pagination = createPagination({ gap: opts.pageGap ?? 16, onLayout: opts.onLayout });
@@ -82,6 +84,7 @@ export class EditorController {
         const tr = opts.reviewTransaction ? opts.reviewTransaction(this.view.state, transaction) : transaction;
         if (!tr) return;
         const state = this.view.state.apply(tr);
+        for (const target of this.pasting) target.at = target.at.map(tr.mapping);
         this.view.updateState(state);
         opts.onTransaction?.(tr, state);
       },
@@ -147,13 +150,17 @@ export class EditorController {
     });
   }
 
-  /** Pastes markup after its pictures have the form that the service stores. */
+  /** Pastes markup after its pictures have the form that the service stores. It goes where the member pasted it, whatever is selected by then. */
   async pasteMarkup(html: string, pos?: number) {
+    const { doc, selection } = this.view.state;
+    const target = { at: (pos === undefined ? selection : TextSelection.near(doc.resolve(pos))).getBookmark() };
+    this.pasting.add(target);
     let left = 0;
     if (this.opts.nativeImages && hasOtherPictures(html)) ({ html, left } = await convertPictures(html));
-    if (this.view.isDestroyed || !this.view.editable) return;
-    const { doc, tr } = this.view.state;
-    if (pos !== undefined && pos <= doc.content.size) this.view.dispatch(tr.setSelection(TextSelection.near(doc.resolve(pos))));
+    // Not when another document has been opened.
+    if (!this.pasting.delete(target) || this.view.isDestroyed || !this.view.editable) return;
+    const { tr } = this.view.state;
+    this.view.dispatch(tr.setSelection(target.at.resolve(tr.doc)));
     this.view.focus();
     this.view.pasteHTML(html);
     if (left) this.opts.onPicturesLeft?.(left);
@@ -184,6 +191,7 @@ export class EditorController {
 
   /** Replaces the document and clears the undo history (used when opening a different document). */
   setDocument(doc: PMNode, plugins: Plugin[] = []) {
+    this.pasting.clear();
     this.view.updateState(createEditorState(doc, [...plugins, ...this.plugins]));
     this.opts.onTransaction?.(this.view.state.tr, this.view.state);
   }
