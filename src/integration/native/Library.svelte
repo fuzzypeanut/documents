@@ -225,9 +225,8 @@
       const format = [docxFormat, odtFormat].find(item => file.name.toLowerCase().endsWith('.' + item.extension));
       if (!format?.import) throw new Error('Choose a Word (.docx) or OpenDocument (.odt) file.');
       const result = await format.import(file, file.name);
-      const { content, warnings } = await storedImport(result.content, result.comments);
-      result.warnings = [...new Set([...(result.warnings ?? []), ...warnings])];
-      if (result.warnings?.length && !window.confirm(result.warnings.join('\n') + '\n\nContinue importing?')) {
+      const { content, warnings } = await storedImport(result.content, result.comments, result.warnings);
+      if (warnings.length && !window.confirm(warnings.join('\n') + '\n\nContinue importing?')) {
         notice = 'Import canceled. Your original file is still available.';
         return;
       }

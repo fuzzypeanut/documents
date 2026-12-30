@@ -31,10 +31,13 @@ export async function bitmap(source: Blob | string): Promise<ImageBitmap | null>
 /** A picture can have this much base64 text in an edit, so that it fits in one request. */
 export const EDIT_PICTURE = 3_500_000;
 
-export interface StoredPicture { src: string; width: number; height: number; smaller: boolean }
+export interface StoredPicture { src: string; width: number; height: number; smaller: boolean; blurred: boolean }
+
+/** The width of the text on a usual page. A picture is rarely wider. */
+const LINE = 624;
 
 /** The picture as PNG, with the size it had, or null if it cannot be read. It gets fewer pixels when its text is over the limit. */
-export async function storedPicture(source: Blob | string, limit = EDIT_PICTURE): Promise<StoredPicture | null> {
+export async function storedPicture(source: Blob | string, limit = EDIT_PICTURE, onPage?: number): Promise<StoredPicture | null> {
   if (typeof source === 'string') {
     const [, type, data] = /^data:(image\/[a-z]+);base64,([a-z0-9+/]+=*)$/i.exec(source) ?? [];
     if (!data) return null;
@@ -53,7 +56,8 @@ export async function storedPicture(source: Blob | string, limit = EDIT_PICTURE)
       drawing.imageSmoothingQuality = 'high';
       drawing.drawImage(image, 0, 0, canvas.width, canvas.height);
       const src = canvas.toDataURL('image/png');
-      if (src.length <= limit) return pictureStored(src) ? { src, width, height, smaller: scale < 1 } : null;
+      if (src.length <= limit) return pictureStored(src) ? { src, width, height, smaller: scale < 1,
+        blurred: scale < 1 && canvas.width < 0.9 * Math.min(onPage || width, LINE) } : null;
       scale *= Math.min(0.9, Math.sqrt(limit / src.length));
     }
   } finally { image.close(); }
@@ -67,8 +71,8 @@ export function picturesStored(content: Fragment, limit = EDIT_PICTURE): boolean
 }
 
 /** The content with its pictures as the service stores them, and how many had to be left out. */
-export async function storedPictures(content: Fragment, limit = EDIT_PICTURE): Promise<{ content: Fragment; left: number; smaller: boolean }> {
-  let left = 0, smaller = false;
+export async function storedPictures(content: Fragment, limit = EDIT_PICTURE): Promise<{ content: Fragment; left: number; smaller: boolean; blurred: boolean }> {
+  let left = 0, smaller = false, blurred = false;
   const visit = async (fragment: Fragment): Promise<Fragment> => {
     const nodes: PMNode[] = [];
     for (const node of fragment.content) {
@@ -76,8 +80,9 @@ export async function storedPictures(content: Fragment, limit = EDIT_PICTURE): P
       if (node.type.name !== 'image') nodes.push(node.isText ? node : node.copy(await visit(node.content)));
       else if (src.length <= limit && pictureStored(src)) nodes.push(node);
       else {
-        const picture = await storedPicture(src, limit);
+        const picture = await storedPicture(src, limit, width);
         smaller ||= !!picture?.smaller;
+        blurred ||= !!picture?.blurred;
         // A picture with fewer pixels keeps its size on the page.
         if (picture) nodes.push(node.type.create({ ...node.attrs, ...(width || height ? {} : { width: picture.width, height: picture.height }), src: picture.src }, null, node.marks));
         else left++;
@@ -85,7 +90,7 @@ export async function storedPictures(content: Fragment, limit = EDIT_PICTURE): P
     }
     return Fragment.fromArray(nodes);
   };
-  return { content: await visit(content), left, smaller };
+  return { content: await visit(content), left, smaller, blurred };
 }
 
 export const PICTURE_LIMITS = 'Use PNG, JPEG, WebP, GIF or AVIF with at most 51 million pixels and 10,000 pixels on each side.';
@@ -93,6 +98,7 @@ export const leftPictures = (count: number) =>
   (count === 1 ? 'A picture was' : count + ' pictures were') + ' left out. ' + PICTURE_LIMITS;
 
 export const SMALLER_PICTURES = 'Large pictures get fewer pixels, so that the document can be saved. Their size on the page stays.';
+export const BLURRED_PICTURES = 'The pictures in this file were made much smaller to fit and may look blurred. Keep the original file.';
 /** A request to the service has at most 4 MiB. The rest is for the title and the authors of imported changes. */
 const IMPORT_SIZE = 4_000_000;
 /** With less text than this, a picture shows nothing useful. */
@@ -110,10 +116,10 @@ export function pictureShare(sizes: number[], room: number): number {
 }
 
 /** An imported document as the service stores it, small enough for one request together with its comments. */
-export async function storedImport(source: DocContentJSON, comments: unknown = []): Promise<{ content: DocContentJSON; warnings: string[] }> {
+export async function storedImport(source: DocContentJSON, comments: unknown = [], noted: string[] = []): Promise<{ content: DocContentJSON; warnings: string[] }> {
   const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
   const doc = docFromJSON(source);
-  let { content, left, smaller } = await storedPictures(storedContent(doc.content));
+  let { content, left, smaller, blurred } = await storedPictures(storedContent(doc.content));
   const sizes: number[] = [];
   content.descendants(node => { if (node.type.name === 'image') sizes.push(node.attrs.src.length); });
   const size = bytes(docToJSON(doc.copy(content))) + bytes(comments);
@@ -124,6 +130,12 @@ export async function storedImport(source: DocContentJSON, comments: unknown = [
     content = fitted.content;
     left += fitted.left;
     smaller = true;
+    blurred ||= fitted.blurred;
   }
-  return { content: docToJSON(doc.copy(content)), warnings: [...(left ? [leftPictures(left)] : []), ...(smaller ? [SMALLER_PICTURES] : [])] };
+  const warnings = new Set(noted);
+  if (left) warnings.add(leftPictures(left));
+  if (smaller) warnings.add(SMALLER_PICTURES);
+  if (blurred) warnings.add(BLURRED_PICTURES);
+  if (warnings.has(BLURRED_PICTURES)) warnings.delete(SMALLER_PICTURES);
+  return { content: docToJSON(doc.copy(content)), warnings: [...warnings] };
 }

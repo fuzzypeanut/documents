@@ -927,9 +927,9 @@ export class AppState {
     try {
       const result = await format.import(file, file.name);
       if (this.services.native) {
-        const { content, warnings } = await storedImport(result.content, result.comments);
+        const { content, warnings } = await storedImport(result.content, result.comments, result.warnings);
         result.content = content;
-        result.warnings = [...new Set([...(result.warnings ?? []), ...warnings])];
+        result.warnings = warnings;
       }
       // The open document stays editable during a long conversion.
       if (!await this.flushSave()) return this.toast(unsaved, 'error', keepOriginal);
