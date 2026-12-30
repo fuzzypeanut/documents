@@ -452,6 +452,78 @@ async function styles() {
   assert.deepEqual(await page.evaluate(() => window.refused), []);
   console.log('PASS paragraph styles and the paper size under the policy of the Shell, for several editors and only while they are open');
 }
+// The policy also refuses pictures with data: addresses, and the style attributes of parsed HTML.
+async function history() {
+  const page = await open();
+  await page.evaluate(async () => {
+    const {mount} = await import('/main.js');
+    window.refused = [];
+    document.addEventListener('securitypolicyviolation', event => window.refused.push(event.violatedDirective + ' ' + event.sample));
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 20;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#ff0000';
+    context.fillRect(0, 0, 20, 20);
+    const item = (text, checked) => ({type:'list_item', attrs:{checked}, content:[{type:'paragraph', content:[{type:'text', text}]}]});
+    const content = {type:'doc', content:[
+      {type:'paragraph', attrs:{align:'right'}, content:[{type:'text', text:'Colored', marks:[{type:'color', attrs:{color:'#008000'}}]}]},
+      {type:'paragraph', content:[{type:'image', attrs:{src:canvas.toDataURL('image/png'), alt:'Red square', width:60, height:60}}]},
+      {type:'bullet_list', attrs:{listStyle:'check'}, content:[item('done', true), item('open', false)]},
+    ]};
+    const id = '00000000-0000-4000-8000-000000000001', at = '2026-01-01T00:00:00Z';
+    await mount(document.querySelector('main'), {
+      organization:'example', location:'/document/' + id, user:{actorId:'one'}, navigate:()=>true,
+      async request(path) {
+        if (path.includes('history=true')) return {items:[{version:1, createdAt:at, actorId:'one'}], nextVersion:null};
+        if (path.startsWith('/documents?')) return {id, revision:1, title:'Pictures', role:'owner', content, createdAt:at, updatedAt:at, actorId:'one'};
+        if (path.startsWith('/draft-key/')) return {key:'A'.repeat(43)};
+        return {items:[], entries:[], values:{}};
+      },
+    });
+  });
+  // How many pixels of a part of the page have a color.
+  const pixels = async (clip, color) => {
+    const shot = (await page.screenshot({clip})).toString('base64');
+    return page.evaluate(async ({shot, color}) => {
+      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(shot), byte => byte.charCodeAt(0))], {type:'image/png'}));
+      const context = Object.assign(document.createElement('canvas'), {width:image.width, height:image.height}).getContext('2d');
+      context.drawImage(image, 0, 0);
+      const {data} = context.getImageData(0, 0, image.width, image.height);
+      let count = 0;
+      for (let at = 0; at < data.length; at += 4) if (color.every((value, index) => Math.abs(data[at + index] - value) < 25)) count++;
+      return count;
+    }, {shot, color});
+  };
+  const ticks = async root => {
+    for (const [text, checked] of [['done', true], ['open', false]]) {
+      const item = root.locator('li', {hasText:text});
+      await item.scrollIntoViewIfNeeded();
+      const {x, y} = await item.boundingBox();
+      // Inside the border of the box beside the item.
+      const clip = {x:Math.round(x) - 24, y:Math.round(y) + 5, width:10, height:10};
+      const [white, blue] = [await pixels(clip, [255, 255, 255]), await pixels(clip, [26, 115, 232])];
+      assert.ok(checked ? white >= 6 && blue >= 40 : blue === 0, `the box of "${text}" has ${white} white and ${blue} blue pixels`);
+    }
+  };
+  const editor = page.locator('.fp-app .fp-editor[contenteditable=true]');
+  await editor.locator('canvas[data-ready=true]').waitFor();
+  await ticks(editor);
+  await page.getByRole('button', {name:'Version history'}).click();
+  await page.locator('.rev-main').click();
+  const preview = page.locator('.preview-page');
+  const picture = preview.getByRole('img', {name:'Red square'});
+  await picture.waitFor();
+  await page.waitForFunction(() => document.querySelector('.preview-page canvas')?.dataset.ready, undefined, {timeout:10_000});
+  await picture.scrollIntoViewIfNeeded();
+  const box = await picture.boundingBox();
+  assert.deepEqual([box.width, box.height], [60, 60]);
+  assert.ok(await pixels(box, [255, 0, 0]) > 3000, 'the picture of an earlier version');
+  assert.deepEqual(await preview.locator('p').first().evaluate(node => [getComputedStyle(node).textAlign, getComputedStyle(node.querySelector('span')).color]),
+    ['right', 'rgb(0, 128, 0)']);
+  await ticks(preview);
+  assert.deepEqual(await page.evaluate(() => window.refused), []);
+  console.log('PASS pictures and formatting of an earlier version, and the ticks of checklists, under the policy of the Shell');
+}
 const read = page => page.locator("button[aria-label=\"Grid view\"]").getAttribute("aria-pressed", {timeout:5000});
 try {
   const first = await open();
@@ -479,5 +551,6 @@ try {
   await discarded();
   await duplicate();
   await styles();
+  await history();
   console.log('PASS migration once, cross-browser preferences, offline warning and cache isolation');
 } finally { await browser.close(); }
