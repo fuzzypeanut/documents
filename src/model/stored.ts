@@ -164,6 +164,15 @@ function withoutPictures(content: Fragment): Fragment {
   return Fragment.fromArray(nodes);
 }
 
+/** Whether an edit removes pictures, also those that it puts back at once. */
+export function removesPictures(tr: Transaction): boolean {
+  return tr.steps.some((step, i) => {
+    let found = false;
+    if (step instanceof ReplaceStep && step.to > step.from) tr.docs[i].nodesBetween(step.from, step.to, node => { found ||= node.type.name === 'image'; });
+    return found;
+  });
+}
+
 /**
  * The same edit with a step for each picture where one step, or the step that takes it back, would be too large for a request:
  * several pictures pasted or deleted together, or an earlier version. Undo and Redo are never divided. Their steps are small

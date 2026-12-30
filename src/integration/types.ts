@@ -107,8 +107,11 @@ export interface CollabAuthority {
   snapshot(docId: string): Promise<{ doc: DocContentJSON; version: number }>;
   /** Steps after `version`, in order, with the client id that produced each. */
   stepsSince(docId: string, version: number): Promise<CollaborationUpdates>;
-  /** Appends steps if `version` is current. Returns false when the client must pull and rebase first. */
-  push(docId: string, version: number, steps: unknown[], clientID: string | number): Promise<boolean>;
+  /**
+   * Appends steps if `version` is current. Returns false when the client must pull and rebase first. `keep` first puts a
+   * copy of the current state into the history.
+   */
+  push(docId: string, version: number, steps: unknown[], clientID: string | number, keep?: boolean): Promise<boolean>;
   /** Called whenever new steps are available. */
   subscribe(docId: string, onSteps: () => void): () => void;
   /** Optional presence (who's here, where their cursor is). */

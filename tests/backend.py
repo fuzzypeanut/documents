@@ -225,10 +225,10 @@ def test():
 def versions(id):
     return [item["version"] for item in request(id=id, params={"history":"true"})["items"]]
 
-def push(id, *steps, who=actor, expected=200, client={}):
+def push(id, *steps, who=actor, expected=200, client={}, **more):
     path = "collaboration/" + id
     position = request(id=id, who=who)["collaborationVersion"]
-    fields = dict(schemaVersion=1, version=position, clientId=client.setdefault(who, str(uuid4())), steps=steps)
+    fields = dict(schemaVersion=1, version=position, clientId=client.setdefault(who, str(uuid4())), steps=steps, **more)
     return request("POST", path=path, fields=fields, who=who, expected=expected)
 
 def typed(words, *marks):
@@ -266,6 +266,14 @@ def history():
     items = request(id=id, params={"history":"true"})["items"]
     assert [(item["version"], item["actorId"]) for item in items] == [(27, other), (23, actor), (21, actor), (1, actor)]
     write("history-id", id)
+    # An editor asks for a copy before an edit that goes on in the next request.
+    parts = request("POST", fields={"title":"Parts","content":page("First")}, expected=201)["id"]
+    push(parts, typed("a"))
+    push(parts, typed("b"))
+    push(parts, {"stepType":"replace","from":1,"to":2}, keep=True)
+    push(parts, {"stepType":"replace","from":1,"to":2})
+    assert versions(parts) == [5, 3, 1]
+    assert request(id=parts, params={"revision":3})["content"] == page("baFirst")
     print("PASS the history keeps what a change replaces, without a copy for every edit")
 
 def removed_at_once():

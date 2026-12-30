@@ -138,3 +138,43 @@ it('takes back the deletion of large pictures next to each other in steps that f
     expect(state.doc.childCount + state.doc.firstChild!.childCount).toBe(1);
   }
 });
+
+it('asks for a copy before the first part of an edit that removes pictures and needs several requests', async () => {
+  const picture = schema.node('paragraph', null, [schema.node('image', { src: 'data:image/png;base64,' + 'A'.repeat(120_000) })]);
+  const doc = schema.node('doc', null, Array(40).fill(picture));
+  const stored: { steps: unknown[]; ids: string[] } = { steps: [], ids: [] };
+  const sent: [number, boolean][] = [];
+  const authority = {
+    stepsSince: async (_id: string, version: number) => ({ steps: stored.steps.slice(version), clientIDs: stored.ids.slice(version), version: stored.steps.length }),
+    push: async (_id: string, _version: number, steps: unknown[], _client: string, keep: boolean) => {
+      sent.push([steps.length, keep]);
+      stored.steps.push(...steps);
+      stored.ids.push(...steps.map(() => 'one'));
+      return true;
+    },
+    subscribe: () => () => {},
+  };
+  const connector = createCollabConnector(authority as never, 'file', 0, 'one', { updated() {}, failed() {} });
+  const view = {
+    state: EditorState.create({ doc, plugins: [connector.plugin, connector.presencePlugin, history()] }),
+    dispatch(tr: Transaction) { view.state = view.state.apply(inSmallSteps(view.state, tr)); },
+  };
+  connector.start(view as unknown as EditorView);
+  const sends = async (change: () => void) => {
+    sent.length = 0;
+    change();
+    await vi.waitFor(async () => { await connector.sync(); expect(connector.pending()).toBe(false); });
+    return [...sent];
+  };
+  expect(await sends(() => view.dispatch(view.state.tr.insertText('small', 1)))).toEqual([[1, false]]);
+  expect(await sends(() => view.dispatch(view.state.tr.delete(0, view.state.doc.content.size)))).toEqual([[32, true], [9, false]]);
+  expect(await sends(() => undo(view.state, view.dispatch))).toEqual([[32, false], [9, false]]);
+  expect(await sends(() => redo(view.state, view.dispatch))).toEqual([[32, true], [9, false]]);
+  // Many steps that remove no picture need no copy.
+  undo(view.state, view.dispatch);
+  await sends(() => {});
+  const marks = view.state.tr;
+  for (let at = 0; at < 40; at++) marks.insertText('x', 1);
+  expect(await sends(() => view.dispatch(marks))).toEqual([[32, false], [8, false]]);
+  connector.stop();
+});

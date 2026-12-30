@@ -27,8 +27,8 @@ export class NativeCollaboration implements CollabAuthority {
     return updates;
   }
 
-  async push(id:string, version:number, steps:unknown[], clientID:string | number) {
-    const body = JSON.stringify({version,schemaVersion:SCHEMA_VERSION,steps,clientId:clientID});
+  async push(id:string, version:number, steps:unknown[], clientID:string | number, keep=false) {
+    const body = JSON.stringify({version,schemaVersion:SCHEMA_VERSION,steps,clientId:clientID,...(keep ? {keep} : {})});
     if (this.attempt?.body !== body) this.attempt={body,key:crypto.randomUUID()};
     const response = await this.request<{accepted:boolean}>('/collaboration/' + id, {
       method:'POST', headers:{'Content-Type':'application/json','Idempotency-Key':this.attempt.key}, body,
