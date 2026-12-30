@@ -297,6 +297,21 @@ mod tests {
         document(&Tree::parse(source.as_bytes()).unwrap())
     }
 
+    /// The editor has the same rules in src/model/stored.ts, and its tests read the same file.
+    #[test]
+    fn examples_shared_with_the_editor() {
+        let examples: Vec<serde_json::Value> = serde_json::from_str(include_str!("stored-values.json")).unwrap();
+        assert!(!examples.is_empty());
+        for mut example in examples {
+            if let Some(count) = example["repeat"].as_u64() {
+                example["value"] = (example["value"].as_str().unwrap().to_owned() + &"é".repeat(count as usize)).into();
+            }
+            let value = example["value"].to_string();
+            let stored = attribute(example["kind"].as_str().unwrap(), example["key"].as_str().unwrap(), &Tree::parse(value.as_bytes()).unwrap());
+            assert_eq!(stored, example["stored"], "{example}");
+        }
+    }
+
     #[test]
     fn a_format_change_names_every_previous_property_and_no_other() {
         let change = |before: &str| format!(

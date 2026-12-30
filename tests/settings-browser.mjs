@@ -524,6 +524,47 @@ async function history() {
   assert.deepEqual(await page.evaluate(() => window.refused), []);
   console.log('PASS pictures and formatting of an earlier version, and the ticks of checklists, under the policy of the Shell');
 }
+// Content of web pages that the service does not store as it is. backend/stored-values.json holds the editor to the service's rules.
+async function pasting() {
+  const page = await open();
+  await page.evaluate(async () => {
+    const {mount} = await import('/main.js');
+    const id = '00000000-0000-4000-8000-000000000001', at = '2026-01-01T00:00:00Z';
+    await mount(document.querySelector('main'), {
+      organization:'example', location:'/document/' + id, user:{actorId:'one'}, navigate:()=>true,
+      async request(path) {
+        if (path.startsWith('/documents?')) return {id, revision:1, title:'Paste', role:'owner', content:{type:'doc', content:[{type:'paragraph'}]}, createdAt:at, updatedAt:at, actorId:'one'};
+        if (path.startsWith('/draft-key/')) return {key:'A'.repeat(43)};
+        return {items:[], entries:[], values:{}};
+      },
+    });
+  });
+  const editor = page.locator('.fp-app .fp-editor[contenteditable=true]');
+  await editor.click();
+  await editor.evaluate(node => {
+    const canvas = Object.assign(document.createElement('canvas'), {width:30, height:20});
+    canvas.getContext('2d').fillRect(0, 0, 30, 20);
+    const links = ['/page', 'file:///C:/a', 'ftp://a.test/', 'https://a.test/' + 'a'.repeat(2100), 'HTTPS://a.test/B', '#part'];
+    const pictures = [...['jpeg', 'webp', 'png'].map(type => canvas.toDataURL('image/' + type)), 'data:image/png;base64,AAAA'];
+    const data = new DataTransfer();
+    data.setData('text/html', '<p>links ' + links.map((href, index) => `<a href="${href}">link${index}</a>`).join(' ') + '</p><p>pictures ' + pictures.map(src => `<img src="${src}">`).join(' ') + ' end</p>');
+    node.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+  });
+  await page.locator('.fp-toasts', {hasText:'A picture was left out.'}).waitFor({timeout:10_000});
+  assert.equal(await editor.locator('p').first().innerText(), 'links link0 link1 link2 link3 link4 link5');
+  assert.deepEqual(await editor.locator('a').evaluateAll(links => links.map(link => link.getAttribute('href'))), ['https://a.test/B', '#part']);
+  await page.waitForFunction(() => document.querySelectorAll('.fp-editor canvas[data-ready=true]').length === 3, undefined, {timeout:10_000});
+  // An edit that the service would refuse is not made, and editing goes on.
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('- item');
+  for (let level = 0; level < 26; level++) { await page.keyboard.press('Enter'); await page.keyboard.type('i'); await page.keyboard.press('Tab'); }
+  await page.locator('.fp-toasts', {hasText:'Documents cannot save this change'}).waitFor({timeout:10_000});
+  const deepest = await editor.evaluate(node => Math.max(...[...node.querySelectorAll('li')].map(item => { let levels = 0; for (let at = item; at !== node; at = at.parentElement) levels++; return levels; })));
+  assert.equal(deepest, 46);
+  await page.keyboard.type(' more');
+  assert.match(await editor.innerText(), /i more/);
+  console.log('PASS pasted links and pictures take the form that the service stores, and an edit that it would refuse is not made');
+}
 const read = page => page.locator("button[aria-label=\"Grid view\"]").getAttribute("aria-pressed", {timeout:5000});
 try {
   const first = await open();
@@ -552,5 +593,6 @@ try {
   await duplicate();
   await styles();
   await history();
+  await pasting();
   console.log('PASS migration once, cross-browser preferences, offline warning and cache isolation');
 } finally { await browser.close(); }

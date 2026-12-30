@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { chromium } from 'playwright-core';
+import { chromium, firefox } from 'playwright-core';
 
 const origin = process.env.DOCUMENTS_APP_ORIGIN ?? 'https://fp-app.localhost:31443';
-const organization = 'owner-documents';
+const organization = process.env.DOCUMENTS_ORGANIZATION ?? 'owner-documents';
 const api = '/api/v1/plugins/org.fuzzypeanut.documents';
 const workspace = origin + '/apps/' + organization + '/org.fuzzypeanut.documents';
 const mode = process.argv[2] ?? 'run';
@@ -11,7 +11,8 @@ const chromiumOptions = {
   executablePath:process.env.PLAYWRIGHT_CHROMIUM,
   args:['--no-sandbox',`--host-resolver-rules=MAP fp-app.localhost:${new URL(origin).port} ${process.env.DOCUMENTS_APP_ADDRESS ?? '127.0.0.1:'+new URL(origin).port}`],
 };
-const browser = await chromium.launch(chromiumOptions);
+const inFirefox = process.env.DOCUMENTS_BROWSER === 'firefox';
+const browser = inFirefox ? await firefox.launch() : await chromium.launch(chromiumOptions);
 const credentials = index => readFile('/state/' + index + '.json','utf8').then(JSON.parse);
 async function session(index) {
   const path='/state/session-' + index + '.json';
@@ -76,12 +77,133 @@ const grant = async (page,id,role) => {
   const response=await call(page,'/sharing/'+id,'PUT',{role,recipient:await peerId()});
   assert.equal(response.status,200);
 };
+// Each paste goes to the real service. It must be stored, and both members go on editing.
+async function paste() {
+  const owner=await session(0), peer=await session(1);
+  const pictures=await owner.evaluate(()=>{
+    const draw=(width,height,noise=false)=>{
+      const canvas=Object.assign(document.createElement('canvas'),{width,height}), context=canvas.getContext('2d');
+      context.fillStyle='#cc0000';
+      context.fillRect(0,0,width,height);
+      if (noise) {
+        const image=context.createImageData(width,height);
+        for (let at=0;at<image.data.length;at++) image.data[at]=at%4===3?255:Math.random()*256;
+        context.putImageData(image,0,0);
+      }
+      return canvas;
+    };
+    return {png:draw(40,20).toDataURL('image/png'),jpeg:draw(40,20).toDataURL('image/jpeg'),webp:draw(40,20).toDataURL('image/webp'),
+      wide:draw(6100,2).toDataURL('image/png'),photo:draw(1500,1100,true).toDataURL('image/jpeg',.9)};
+  });
+  pictures.gif='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+  const link=(href,title='')=>`<p>see <a href="${href}" title="${title}">the link</a> end</p>`;
+  const picture=(src,extra='')=>`<p>see <img src="${src}" alt="A picture" ${extra}> end</p>`;
+  const without=text=>assert.doesNotMatch(text,/"type": ?"link"/);
+  const drawn=text=>assert.equal(text.match(/data:image\/png;base64,iVBOR/g)?.length,1,'one picture as PNG');
+  const leftOut=text=>assert.doesNotMatch(text,/data:image/);
+  const cases=[
+    ['a web address',link('https://example.org/a'),text=>assert.match(text,/https:\/\/example.org\/a/)],
+    ['a scheme in capitals',link('HTTPS://example.org/a'),text=>assert.match(text,/https:\/\/example.org\/a/)],
+    ['ftp:',link('ftp://example.org/a'),without],['file:',link('file:///C:/a.xlsx'),without],['another scheme',link('slack://channel'),without],
+    ['a long address',link('https://example.org/'+'a'.repeat(2100)),without],
+    ['a long title',link('https://example.org/a','é'.repeat(2000)),text=>assert.match(text,/https:\/\/example.org\/a/)],
+    ['PNG',picture(pictures.png),drawn],['JPEG',picture(pictures.jpeg),drawn],['WebP',picture(pictures.webp),drawn],['GIF',picture(pictures.gif),drawn],
+    ['a photo of many bytes',picture(pictures.photo),text=>{drawn(text);assert.match(text,/"width": ?1500/);}],
+    ['a picture that is too wide',picture(pictures.wide),leftOut,'A picture was left out.'],
+    ['a damaged picture',picture('data:image/png;base64,AAAA'),leftOut,'A picture was left out.'],
+    ['sizes and wrap of a picture',picture(pictures.png,'width="20000" height="0.4" data-wrap="other"'),drawn],
+    ['a comment mark','<p>see <span data-comment-id="c1">the comment</span> end</p>'],
+    ['a list','<p>see</p><ol start="200000" data-style="a b"><li>one</li><li>end</li></ol>'],
+    ['a table','<p>see</p><table><tr><td colspan="200" data-colwidth="20000">a</td></tr><tr><td rowspan="0">b</td><td>c</td></tr></table><p>end</p>'],
+    ['deep lists','<p>see</p>'+'<ul><li>level'.repeat(30)+'</li></ul>'.repeat(30)+'<p>end</p>'],
+  ];
+  if (!inFirefox) cases.splice(2,0,['a relative address',link('/guide/page.html'),without]);
+  const source=await owner.context().newPage();
+  await source.route('https://source.test/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:cases[Number(new URL(route.request().url()).pathname.slice(1))][1]}));
+  const saved=page=>page.locator('.fp-documents-host header [role=status]',{hasText:/^\s*Saved\s*$/}).waitFor({timeout:20_000});
+  // A copy that a member makes in a page, or the same content in an event. The browser changes some of a real copy, and Firefox ignores such an event.
+  const real=async index=>{
+    await source.bringToFront();
+    await source.goto('https://source.test/'+index);
+    await source.keyboard.press('Control+a');
+    await source.keyboard.press('Control+c');
+    await owner.bringToFront();
+    await owner.keyboard.press('Control+v');
+  };
+  const event=index=>editor(owner).evaluate((node,html)=>{
+    const data=new DataTransfer();
+    data.setData('text/html',html);
+    node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+  },cases[index][1]);
+  const start=async ()=>{
+    const {data:{id}}=await call(owner,'/documents','POST',payload('Start'));
+    await grant(owner,id,'editor');
+    await opening(owner,id);
+    await opening(peer,id);
+    await type(owner,' before');
+    await owner.keyboard.press('Enter');
+    return id;
+  };
+  const finish=async (id,values)=>{
+    await type(peer,' peer');
+    await type(owner,' after');
+    await includes(owner,values);
+    await includes(peer,values);
+    await saved(owner);
+    const text=JSON.stringify((await call(peer,at(id))).data.content);
+    for (const value of values) assert.ok(text.includes(value),value+' is stored');
+    return text;
+  };
+  for (const [way,insert] of Object.entries(inFirefox?{real}:{real,event})) for (const [index,[name,,check,notice]] of cases.entries()) {
+    try {
+      const id=await start();
+      await insert(index);
+      await includes(owner,['see','end']);
+      if (notice) await owner.locator('.fp-toasts',{hasText:notice}).waitFor();
+      const text=await finish(id,['before','see','end','after','peer']);
+      check?.(text);
+      assert.equal(await editor(owner).getAttribute('contenteditable'),'true');
+    } catch (error) { throw new Error(name+' ('+way+'): '+error.message,{cause:error}); }
+  }
+  console.log('PASS the service stores every paste, and both members go on editing: '+cases.length+' cases');
+
+  // What a member types is refused in the dialog, or taken back with a notice.
+  const id=await start();
+  await owner.keyboard.press('Control+k');
+  const dialog=owner.getByRole('dialog',{name:'Insert link'});
+  await dialog.getByPlaceholder('Text to display').fill('typed link');
+  for (const address of ['ftp://example.org/a','/guide','file:///C:/a','https://example.org/'+'a'.repeat(2100)]) {
+    await dialog.getByPlaceholder('Paste a link').fill(address);
+    await dialog.getByRole('alert').waitFor();
+    assert.equal(await dialog.getByRole('button',{name:'Apply'}).isDisabled(),true);
+  }
+  await dialog.getByPlaceholder('Paste a link').fill('HTTPS://example.org/typed');
+  await dialog.getByRole('button',{name:'Apply'}).click();
+  await owner.keyboard.press('Enter');
+  await owner.keyboard.type('200000. number');
+  await owner.keyboard.press('Enter');
+  await owner.keyboard.type('- item');
+  for (let level=0;level<26;level++) {
+    await owner.keyboard.press('Enter');
+    await owner.keyboard.type('i');
+    await owner.keyboard.press('Tab');
+  }
+  await owner.locator('.fp-toasts',{hasText:'Documents cannot save this change'}).waitFor();
+  assert.match(await finish(id,['before','typed link','200000. number','item','after','peer']),/https:\/\/example.org\/typed/);
+  // The last check leaves nothing in the history: undo and redo go on from the text before.
+  await owner.keyboard.press('Control+z');
+  await saved(owner);
+  await finish(id,['before','peer','after']);
+  console.log('PASS the link dialog refuses addresses that cannot be stored, and an edit that the service would refuse is not made');
+}
 try {
   if (mode==='login') {
     for (const index of [0,1,2]) {
       const existing=await readFile('/state/session-'+index+'.json','utf8').catch(()=>null);
       if (!existing) await session(index);
     }
+  } else if (mode==='paste') {
+    await paste();
   } else if (mode==='draft') {
     const authenticated=await session(0);
     const peer=await session(1);

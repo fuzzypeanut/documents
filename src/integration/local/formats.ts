@@ -7,6 +7,7 @@ import {docxFormat} from '../office/docx';
 import { DOMParser as PMDOMParser, DOMSerializer, type Node as PMNode } from 'prosemirror-model';
 import { colorAllowed, inertMarkup, MAX_IMPORT_BYTES } from '../../model/input';
 import { schema } from '../../model/schema';
+import { storedContent } from '../../model/stored';
 import { docFromJSON, docToJSON, emptyDoc, type DocumentBundle, FORMAT_VERSION } from '../../model/document';
 import { pageDimensionsPt, type PageSetup } from '../../model/page';
 import { styleDef, paragraphStyleRules } from '../../model/styles';
@@ -80,7 +81,7 @@ export const htmlFormat: DocumentFormat = {
     const title = parsed.querySelector('title')?.textContent || baseName(fileName);
     parsed.querySelector('title')?.remove();
     const doc = PMDOMParser.fromSchema(schema).parse(parsed);
-    const fixed = schema.node('doc', emptyDoc().attrs, doc.content.size ? doc.content : emptyDoc().content);
+    const fixed = schema.node('doc', emptyDoc().attrs, doc.content.size ? storedContent(doc.content) : emptyDoc().content);
     return { title, content: docToJSON(fixed) };
   },
   async export({ title, doc }: ExportInput) {

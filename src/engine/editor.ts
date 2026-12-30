@@ -3,14 +3,16 @@ import { inertMarkup } from '../model/input';
  * EditorController: owns the ProseMirror view and exposes a small, framework-neutral API.
  * The Svelte UI talks to the editor only through this class and the commands in ./commands.
  */
-import { EditorState, type Command, type Plugin, type Transaction } from 'prosemirror-state';
+import { EditorState, TextSelection, type Command, type Plugin, type Transaction } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { history, undo, redo, undoDepth, redoDepth, closeHistory } from 'prosemirror-history';
 import { dropCursor } from 'prosemirror-dropcursor';
 import { gapCursor } from 'prosemirror-gapcursor';
 import { columnResizing, tableEditing, fixTables } from 'prosemirror-tables';
-import type { Node as PMNode } from 'prosemirror-model';
+import { Slice, type Node as PMNode } from 'prosemirror-model';
+import { picturesStored, storedPictures } from '../model/raster';
 import { schema } from '../model/schema';
+import { refusal, storedSlice } from '../model/stored';
 import { autoformat } from './inputRules';
 import { baseKeys, leaveWithEscape, structuralKeymap } from './keymap';
 import { findPlugin } from './find';
@@ -32,6 +34,10 @@ export interface EditorOptions {
   /** Called for image files pasted or dropped; resolve with nothing to ignore. */
   onImageFiles?: (files: File[], pos: number | null) => void;
   onContextMenu?: (event: MouseEvent) => void;
+  /** Pictures in pasted content that cannot be stored were left out. */
+  onPicturesLeft?: (count: number) => void;
+  /** An edit was not made because the service would refuse it. Without this, edits are not checked. */
+  onRefused?: (reason: 'size' | 'content') => void;
   /** Gap between pages in px. */
   pageGap?: number;
 }
@@ -47,6 +53,7 @@ export class EditorController {
   readonly view: EditorView;
   readonly pagination;
   private plugins: Plugin[];
+  private opened = 0;
 
   constructor(mount: HTMLElement, private opts: EditorOptions) {
     this.pagination = createPagination({ gap: opts.pageGap ?? 16, onLayout: opts.onLayout });
@@ -76,7 +83,17 @@ export class EditorController {
       dispatchTransaction: (transaction) => {
         const tr = opts.reviewTransaction ? opts.reviewTransaction(this.view.state, transaction) : transaction;
         if (!tr) return;
-        const state = this.view.state.apply(tr);
+        const { state, transactions } = this.view.state.applyTransaction(tr);
+        // The last check before an edit is sent. Edits of others are stored already.
+        if (opts.onRefused && state.doc !== this.view.state.doc && !tr.getMeta('collab$')) {
+          const reason = refusal(this.view.state.doc, state.doc, transactions.flatMap(({ steps }) => steps));
+          if (reason) {
+            // Takes back what the browser has already drawn.
+            this.view.updateState(this.view.state);
+            opts.onRefused(reason);
+            return;
+          }
+        }
         this.view.updateState(state);
         opts.onTransaction?.(tr, state);
       },
@@ -85,22 +102,23 @@ export class EditorController {
         try { template.content.append(inertMarkup(html)); } catch { return ''; }
         return template.innerHTML;
       },
-      handlePaste: (view, event) => {
+      transformPasted: (slice, view) => storedSlice(slice, view.state.selection.$from.depth, !opts.nativeImages),
+      handlePaste: (view, event, slice) => {
         const files = Array.from(event.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'));
         if (files.length && opts.onImageFiles) {
           opts.onImageFiles(files, null);
           return true;
         }
-        return false;
+        return this.convertPictures(slice, null);
       },
-      handleDrop: (view, event) => {
+      handleDrop: (view, event, slice, moved) => {
         const files = Array.from((event as DragEvent).dataTransfer?.files ?? []).filter((f) => f.type.startsWith('image/'));
         if (files.length && opts.onImageFiles) {
           const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? null;
           opts.onImageFiles(files, pos);
           return true;
         }
-        return false;
+        return !moved && this.convertPictures(slice, view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? null);
       },
       handleDOMEvents: {
         mousedown: (view, event) => {
@@ -132,6 +150,24 @@ export class EditorController {
     });
   }
 
+  /** Pastes the content once its pictures have the form that the service stores. False if they have it already. */
+  private convertPictures(slice: Slice, pos: number | null): boolean {
+    if (!this.opts.nativeImages || picturesStored(slice.content)) return false;
+    const opened = this.opened;
+    void storedPictures(slice.content).then(({ content, left }) => {
+      const { view } = this;
+      if (view.isDestroyed || opened !== this.opened || !view.editable) return;
+      const { doc, tr } = view.state;
+      if (pos !== null) view.dispatch(tr.setSelection(TextSelection.near(doc.resolve(Math.min(pos, doc.content.size)))));
+      const stored = new Slice(content, slice.openStart, slice.openEnd);
+      // Cells replace cells, as with every other paste.
+      if (!view.someProp('handlePaste', handle => handle(view, new ClipboardEvent('paste'), stored)))
+        view.dispatch(view.state.tr.replaceSelection(stored).scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'));
+      if (left) this.opts.onPicturesLeft?.(left);
+    });
+    return true;
+  }
+
   get state(): EditorState {
     return this.view.state;
   }
@@ -157,6 +193,7 @@ export class EditorController {
 
   /** Replaces the document and clears the undo history (used when opening a different document). */
   setDocument(doc: PMNode, plugins: Plugin[] = []) {
+    this.opened++;
     this.view.updateState(createEditorState(doc, [...plugins, ...this.plugins]));
     this.opts.onTransaction?.(this.view.state.tr, this.view.state);
   }

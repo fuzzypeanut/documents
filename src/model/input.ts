@@ -9,7 +9,7 @@ export function imageSourceAllowed(source: unknown): source is string {
 }
 
 export function colorAllowed(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 80 && /^(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.,% /]+\)|hsla?\([\d.,% /]+\))$/i.test(value);
+  return typeof value === 'string' && value.length <= 80 && /^(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})|[a-z]+|rgba?\([\d.,% /]+\)|hsla?\([\d.,% /]+\))$/i.test(value);
 }
 
 function record(value: unknown): Record<string, unknown> {

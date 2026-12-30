@@ -7,7 +7,8 @@ import type { LocalDraftJournal, RecoveredDraft } from '../integration/native/dr
 import { createCollabConnector } from '../engine/collab';
 import { isOutdated } from '../integration/native/collaboration';
 import { explained, IMPORT_TIMEOUT, isRefused, isTimeout } from '../integration/native/request';
-import { bitmap } from '../model/raster';
+import { EDIT_PICTURES, leftPictures, storedPicture, storedPictures } from '../model/raster';
+import { MAX_PICTURE, storedContent } from '../model/stored';
 import { DocumentConflict } from '../integration/native/documents';
 import { imageSourceAllowed } from '../model/input';
 /**
@@ -248,6 +249,10 @@ export class AppState {
         onLayout(l);
       },
       onImageFiles: (files, pos) => void this.insertImageFiles(files, pos),
+      onPicturesLeft: (count) => this.toast(leftPictures(count), 'error'),
+      onRefused: this.services.native ? (reason) => this.toast(reason === 'size' ?
+        'This is too large to save, so the change was not made. Make it in smaller parts, or use smaller pictures.' :
+        'Documents cannot save this change, so it was not made. Everything else is unchanged.', 'error') : undefined,
       onContextMenu: (e) => {
         this.contextMenu = { x: e.clientX, y: e.clientY };
       },
@@ -917,6 +922,12 @@ export class AppState {
     const keepOriginal = ['docx','odt'].includes(format.id) ? {label:'Download original',run:()=>downloadOriginal(file)} : undefined;
     try {
       const result = await format.import(file, file.name);
+      if (this.services.native) {
+        const doc = docFromJSON(result.content);
+        const { content, left } = await storedPictures(storedContent(doc.content), MAX_PICTURE);
+        result.content = docToJSON(doc.copy(content));
+        if (left) result.warnings = [...(result.warnings ?? []), leftPictures(left)];
+      }
       // The open document stays editable during a long conversion.
       if (!await this.flushSave()) return this.toast(unsaved, 'error', keepOriginal);
       if (result.warnings?.length && !window.confirm(result.warnings.join("\n") + "\n\nContinue importing?")) {
@@ -953,26 +964,12 @@ export class AppState {
       }
       const alt = file.name.replace(/\.[^.]+$/, '');
       if (this.services.native) {
-        const image = await bitmap(file);
+        const image = await storedPicture(file, EDIT_PICTURES);
         if (!image || !this.editor) {
-          image?.close();
           this.toast('Upload a PNG, JPEG, WebP, GIF or AVIF within the supported size.', 'error');
           continue;
         }
-        try {
-          const canvas = document.createElement('canvas');
-          canvas.width = image.width;
-          canvas.height = image.height;
-          const drawing = canvas.getContext('2d');
-          if (!drawing) continue;
-          drawing.drawImage(image, 0, 0);
-          const src = canvas.toDataURL('image/png');
-          if (!imageSourceAllowed(src)) {
-            this.toast('The converted image is too large.', 'error');
-            continue;
-          }
-          this.placeImage(src, alt, image.width, image.height, pos);
-        } finally { image.close(); }
+        this.placeImage(image.src, alt, image.width, image.height, pos);
         continue;
       }
       const src = await new Promise<string>((resolve, reject) => {
