@@ -23,6 +23,7 @@ import type { PaginationState } from '../engine/pagination';
 import { addCommentMark, commentIdsAt, insertImage, removeCommentMark, replaceDocument, setMark, setParagraphAttrs } from '../engine/commands';
 import { insertContent, selectedContent, setContent } from '../engine/commands';
 import type { ContentAction } from '../engine/contentView';
+import { passageText, replacePassage, selectedPassage } from '../engine/rewrite';
 import { ContentSources, isContent, problemText, readingText, type Reading } from '../../../sdk-typescript/src/content-sources';
 import { CONTENT_NODE, fixedCopy, type InsertedContent } from '../model/content';
 import { TOO_MANY_CONTENTS, withinLimit, withoutContent } from '../model/plainContent';
@@ -59,6 +60,7 @@ export type DialogKind =
   | 'prompt'
   | 'confirm'
   | 'content'
+  | 'rewritten'
   | 'specialChars';
 
 export interface DialogState {
@@ -183,6 +185,9 @@ export class AppState {
   readonly contents: ContentSources;
   contentProviders: readonly ContentProvider[] | undefined = $state.raw(undefined);
 
+  /** Whether an application offers to rewrite text. Without one, nothing about AI is shown. */
+  canRewrite = $state(false);
+
   toasts: Toast[] = $state([]);
   private toastSeq = 0;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -216,6 +221,7 @@ export class AppState {
     this.contents = new ContentSources(services.content);
     this.contents.subscribe(() => { this.contentProviders = this.contents.offered; });
     void this.contents.find();
+    void this.findRewriter();
     const prefs = loadPrefs(services.preferences);
     this.theme = prefs.theme;
     this.zoom = prefs.zoom;
@@ -453,6 +459,7 @@ export class AppState {
       });
     }
     this.suppressDirty = true;
+    void this.findRewriter();
     this.editor.setDocument(docFromJSON(stored.content),this.connector ? [this.connector.plugin,this.connector.presencePlugin] : []);
     this.suppressDirty = false;
     this.refreshHighlights();
@@ -1170,6 +1177,52 @@ export class AppState {
       // Saving took so long that the browser no longer counts the click.
       this.toast('Everything is saved. Open the source again.', 'info', { label: 'Open', run: () => void this.openSource(element) });
     }
+  }
+
+  /* ------------------------------------------------------------ rewriting */
+
+  /** Asks again whether text can be rewritten. If that fails, the last answer stays. */
+  async findRewriter() {
+    try {
+      this.canRewrite = await this.services.rewriter?.available() ?? false;
+    } catch {
+      /* offline */
+    }
+  }
+
+  /** Hands the selected text to the AI application's window and replaces it with the text that the member accepts there. */
+  async rewrite() {
+    const { editor } = this;
+    const host = this.services.rewriter;
+    if (!editor || !host || this.readOnly) return;
+    const passage = selectedPassage(editor.state);
+    if (typeof passage === 'string') return this.toast(passage);
+    const place = editor.holdPassage(passage.from, passage.to);
+    let answer: string | null;
+    try {
+      answer = await host.rewrite(passage.text);
+    } catch {
+      place();
+      this.toast('The text could not be rewritten. Nothing was changed.', 'error');
+      void this.findRewriter();
+      return this.refocus();
+    }
+    const at = place();
+    const text = passageText(answer ?? '');
+    // Nothing of a document stays on the page after access to it has ended.
+    if (this.closed || this.withdrawn) return;
+    if (!text || text === passage.text) return this.refocus();
+    if (at) {
+      // An edit can still be refused, for example because the document would be too large.
+      const { doc } = editor.state;
+      this.run(replacePassage(at.from, at.to, text));
+      if (editor.state.doc !== doc) {
+        if (passage.mixed && this.mode !== 'suggesting') this.toast('Formatting inside the replaced text was removed. Undo restores it.');
+        return;
+      }
+    }
+    this.dialog = { kind: 'rewritten', data: { text, reason: this.readOnly ? 'You can no longer edit this document.' :
+      at ? 'Documents could not make this change.' : 'Somebody changed the passage in the meantime.' } };
   }
 
   private liveContent(): InsertedContent[] {

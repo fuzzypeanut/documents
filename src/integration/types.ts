@@ -177,6 +177,14 @@ export type { ContentHost };
 /* --------------------------------------------------------------- services */
 
 /** Everything the editor needs from its host. */
+/** The AI application's own window, in which a member has a text rewritten (PRD 0103). */
+export interface Rewriter {
+  /** Whether this member can use such an application now. */
+  available(): Promise<boolean>;
+  /** Shows the text, where it goes and the answer. Null if the member takes no answer. Only after a click or key press. */
+  rewrite(text: string): Promise<string | null>;
+}
+
 export interface DocumentServices {
   preferences?: import('../preferences').Preferences;
   user: UserRef;
@@ -198,6 +206,8 @@ export interface DocumentServices {
   libraryLocation?(): void;
   /** Absent if the host offers no content of other applications. */
   content?: ContentHost;
+  /** Absent if the host offers no window of an AI application. */
+  rewriter?: Rewriter;
   /** Absent = single-user editing. */
   collaboration?: CollabAuthority;
 }

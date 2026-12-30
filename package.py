@@ -54,7 +54,9 @@ manifest = {
     "capabilities": {"provided": [{"id":plugin+".resources","version":"1.0.0","route":"personal",
         "contract":{"path":"/office-resources.openapi.json","digest":stage(Path(__file__).with_name("office-resources.openapi.json"))}}], "consumed": [
         {"id":"fp.content.provider","range":">=1.0.0 <2.0.0","providers":"many","optional":True,
-        "contract":{"path":"/fp.content.provider-1.0.0.openapi.json","digest":stage(Path(__file__).with_name("fp.content.provider-1.0.0.openapi.json"))}}]},
+        "contract":{"path":"/fp.content.provider-1.0.0.openapi.json","digest":stage(Path(__file__).with_name("fp.content.provider-1.0.0.openapi.json"))}},
+        {"id":"fp.ai.text-generation","range":">=1.0.0 <2.0.0","providers":"one","optional":True,
+        "contract":{"path":"/fp.ai.text-generation-1.0.0.openapi.json","digest":stage(Path(__file__).with_name("fp.ai.text-generation-1.0.0.openapi.json"))}}]},
     "settings": [
         {
             "id": "org.fuzzypeanut.documents.page-setup",

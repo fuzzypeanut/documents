@@ -187,7 +187,7 @@ export const MENUS: TopMenu[] = [
   },
   {
     label: 'Tools',
-    items: [{ cmd: 'tools.wordCount' }, { cmd: 'tools.spellcheck' }, '-', { cmd: 'tools.palette' }],
+    items: [{ cmd: 'tools.wordCount' }, { cmd: 'tools.spellcheck' }, { cmd: 'tools.rewrite' }, '-', { cmd: 'tools.palette' }],
   },
   {
     label: 'Help',
@@ -230,6 +230,6 @@ export function contextMenuItems(app: AppState): MenuItem[] {
   items.push({ cmd: 'insert.comment' });
   if (st && st.selection.empty && linkRangeAt(st, st.selection.from)) items.push({ label: 'Edit link…', action: (a) => (a.dialog = { kind: 'link' }) });
   else items.push({ cmd: 'insert.link' });
-  items.push('-', { cmd: 'format.clear' }, { cmd: 'edit.selectAll' });
+  items.push({ cmd: 'tools.rewrite' }, '-', { cmd: 'format.clear' }, { cmd: 'edit.selectAll' });
   return items;
 }

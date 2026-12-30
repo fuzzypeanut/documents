@@ -42,6 +42,8 @@ export interface CommandDef {
   run: (app: AppState) => void;
   enabled?: (app: AppState) => boolean;
   checked?: (app: AppState) => boolean;
+  /** Shown nowhere while this is false. */
+  offered?: (app: AppState) => boolean;
   /** Hidden from "Search the menus". */
   hidden?: boolean;
 }
@@ -422,6 +424,7 @@ def({
   },
   checked: (app) => app.spellcheck,
 });
+def({ id: 'tools.rewrite', label: 'Rewrite with AI…', group: 'Tools', offered: (app) => app.canRewrite, enabled: (app) => editable(app) && app.canRewrite && hasSelection(app), run: (app) => void app.rewrite() });
 def({ id: 'tools.palette', label: 'Search the menus', keys: ['Alt-/'], group: 'Tools', global: true, run: (app) => (app.dialog = { kind: 'palette' }) });
 def({ id: 'help.shortcuts', label: 'Keyboard shortcuts', keys: ['Mod-/'], group: 'Help', global: true, run: (app) => (app.dialog = { kind: 'shortcuts' }) });
 def({ id: 'help.about', label: 'About Documents', group: 'Help', global: true, run: (app) => (app.dialog = { kind: 'about' }) });
@@ -438,6 +441,8 @@ export function getCommand(id: string): CommandDef {
 export function allCommands(): CommandDef[] {
   return [...commands.values()];
 }
+
+export const isOffered = (app: AppState, id: string) => getCommand(id).offered?.(app) ?? true;
 
 export function isEnabled(app: AppState, id: string): boolean {
   const c = getCommand(id);

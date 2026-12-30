@@ -4,7 +4,7 @@ import { styledParser } from './styles';
  * EditorController: owns the ProseMirror view and exposes a small, framework-neutral API.
  * The Svelte UI talks to the editor only through this class and the commands in ./commands.
  */
-import { EditorState, TextSelection, type Selection, type SelectionBookmark, type Command, type Plugin, type Transaction } from 'prosemirror-state';
+import { EditorState, TextSelection, type Selection, type Command, type Plugin, type Transaction } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { history, undo, redo, undoDepth, redoDepth, closeHistory } from 'prosemirror-history';
 import { dropCursor } from 'prosemirror-dropcursor';
@@ -25,6 +25,10 @@ import { ContentSources } from '../../../sdk-typescript/src/content-sources';
 import { CONTENT_NODE, MAX_CONTENTS, tooManyContents } from '../model/content';
 import { contentLimits } from '../../../sdk-typescript/src/content';
 import { toggleChecked } from './commands';
+import { keptPassage, type Kept } from './rewrite';
+
+/** Marks an edit that Undo takes back alone. */
+const OWN_STEP = 'documents-own-step';
 
 export interface EditorOptions {
   doc: PMNode;
@@ -64,7 +68,7 @@ export class EditorController {
   readonly pagination;
   private plugins: Plugin[];
   /** Where something goes that is still being prepared. */
-  private readonly pasting = new Set<{ at: SelectionBookmark }>();
+  private readonly pasting = new Set<{ at: Kept<unknown> }>();
 
   constructor(mount: HTMLElement, private opts: EditorOptions) {
     this.pagination = createPagination({ gap: opts.pageGap ?? 16, onLayout: opts.onLayout });
@@ -96,6 +100,8 @@ export class EditorController {
       dispatchTransaction: (transaction) => {
         let tr = opts.reviewTransaction ? opts.reviewTransaction(this.view.state, transaction) : transaction;
         if (!tr) return;
+        // After the review, which can make a new transaction.
+        if (transaction.getMeta(OWN_STEP)) closeHistory(tr);
         // Edits of others are stored already.
         const own = !tr.getMeta('collab$');
         const checked = !!opts.onRefused && own;
@@ -173,7 +179,16 @@ export class EditorController {
   /** Remembers where to insert something that is not there yet. The returned function gives the place once, or null if it is gone. */
   hold(pos: number | null = null): () => Selection | null {
     const { doc, selection } = this.view.state;
-    const target = { at: (pos === null ? selection : TextSelection.near(doc.resolve(pos))).getBookmark() };
+    return this.keep((pos === null ? selection : TextSelection.near(doc.resolve(pos))).getBookmark());
+  }
+
+  /** The same for text that will be replaced. Null also if anybody has changed it. */
+  holdPassage(from: number, to: number): () => { from: number; to: number } | null {
+    return this.keep(keptPassage(this.view.state.doc, from, to));
+  }
+
+  private keep<T>(at: Kept<T>): () => T | null {
+    const target = { at };
     this.pasting.add(target);
     return () => this.pasting.delete(target) && !this.view.isDestroyed && this.view.editable ? target.at.resolve(this.view.state.doc) : null;
   }
@@ -206,7 +221,7 @@ export class EditorController {
    * its own undo step (typing is still grouped by the history plugin).
    */
   run(cmd: Command, focus = true): boolean {
-    const ok = cmd(this.view.state, (tr) => this.view.dispatch(tr.docChanged ? closeHistory(tr) : tr), this.view);
+    const ok = cmd(this.view.state, (tr) => this.view.dispatch(tr.docChanged ? tr.setMeta(OWN_STEP, true) : tr), this.view);
     if (focus && !this.view.hasFocus()) this.view.focus();
     return ok;
   }

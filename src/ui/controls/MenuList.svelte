@@ -3,7 +3,7 @@
   import MenuList from './MenuList.svelte';
   import TableGrid from './TableGrid.svelte';
   import { Check, ChevronRight } from '../icons';
-  import { execute, getCommand, shortcutOf } from '../../commands/registry';
+  import { execute, getCommand, isOffered, shortcutOf } from '../../commands/registry';
   import type { MenuItem } from '../../commands/menus';
   import type { AppState } from '../../state/app.svelte';
   import { insertTable } from '../../engine/commands';
@@ -40,7 +40,7 @@
   const rows: Row[] = $derived.by(() => {
     void app.ed;
     void app.mode;
-    return items.map((item): Row => {
+    return items.filter((item) => typeof item === 'string' || !('cmd' in item) || isOffered(app, item.cmd)).map((item): Row => {
       if (item === '-') return { kind: 'sep' };
       if ('cmd' in item) {
         const c = getCommand(item.cmd);

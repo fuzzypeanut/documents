@@ -9,6 +9,7 @@
   import MenuList from './ui/controls/MenuList.svelte';
   import LinkDialog from './ui/dialogs/LinkDialog.svelte';
   import ContentDialog from './ui/dialogs/ContentDialog.svelte';
+  import RewrittenDialog from './ui/dialogs/RewrittenDialog.svelte';
   import IndentsDialog from './ui/dialogs/IndentsDialog.svelte';
   import PageSetupDialog from './ui/dialogs/PageSetupDialog.svelte';
   import OpenDialog from './ui/dialogs/OpenDialog.svelte';
@@ -157,6 +158,8 @@
       <IndentsDialog {app} onclose={closeDialog} />
     {:else if app.dialog.kind === 'content'}
       <ContentDialog request={app.dialog.data!.request as ContentRequest} onclose={closeDialog} />
+    {:else if app.dialog.kind === 'rewritten'}
+      <RewrittenDialog {app} reason={app.dialog.data!.reason as string} text={app.dialog.data!.text as string} onclose={closeDialog} />
     {:else if app.dialog.kind === 'open'}
       <OpenDialog {app} onclose={closeDialog} />
     {:else if app.dialog.kind === 'share'}

@@ -216,6 +216,12 @@ Documents provides the `org.fuzzypeanut.documents.resources` 1.0.0 capability ([
 
 Copies are exported only in the native `.fpdoc` format (`application/vnd.fuzzypeanut.document+json`), up to 8 MiB. Standard formats such as DOCX, ODT and PDF are available from the editor's own export, not through the capability. Every request, including each chunk of an export, rechecks the member's current access to the document, and a copy grants the recipient no access to the original. [Interoperability record](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/docs/evidence/native-interoperability-integration/README.md)
 
+### Rewrite with AI
+
+Tools → Rewrite with AI… hands the selected text of one paragraph to the application that the organization has selected for `fp.ai.text-generation` 1.0.0 (platform PRD 0103). Without such an application there is no command. The application's window, a dialog of the Shell, shows the text and where it goes, and sends nothing before the member's click. Documents names no model and has no key.
+
+Replace puts the answer in as plain text, in one change that Undo takes back, or as a suggestion in suggesting mode. The new text keeps only the formatting that the whole passage had, and line breaks become spaces. If anybody changed the passage in the meantime, nothing is replaced and the member can copy the new text.
+
 ### Content of other applications
 
 Insert → From another application lists the applications that provide tables or pictures (interface `fp.content.provider` 1.0.0, platform PRD 0101). The Shell shows the application's picker. Documents never runs code or markup of a provider: it checks the table or PNG picture and draws it itself.

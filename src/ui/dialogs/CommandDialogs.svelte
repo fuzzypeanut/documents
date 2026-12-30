@@ -1,7 +1,7 @@
 <script lang="ts">
   /* Keyboard shortcuts list and "Search the menus" palette. */
   import Modal from '../controls/Modal.svelte';
-  import { allCommands, execute, isEnabled, shortcutOf, type CommandDef } from '../../commands/registry';
+  import { allCommands, execute, isEnabled, isOffered, shortcutOf, type CommandDef } from '../../commands/registry';
   import type { AppState, DialogState } from '../../state/app.svelte';
   import { formatKeys } from '../../commands/registry';
 
@@ -34,7 +34,7 @@
 
   const results = $derived.by((): CommandDef[] => {
     const needle = q.trim().toLowerCase();
-    const list = allCommands().filter((c) => !c.hidden);
+    const list = allCommands().filter((c) => !c.hidden && isOffered(app, c.id));
     if (!needle) return list.filter((c) => isEnabled(app, c.id)).slice(0, 12);
     const words = needle.split(/\s+/);
     return list

@@ -54,11 +54,13 @@ contract = Path("/contracts/capabilities/office-resources.openapi.json").read_by
 assert contract == Path("/app/office-resources.openapi.json").read_bytes()
 assert manifest["capabilities"]["provided"][0]["contract"]["digest"] == "sha256:" + hashlib.sha256(contract).hexdigest()
 assert manifest["services"][0]["migration"]["targetRevision"] == max(p.name.split("_")[0] for p in Path("/app/migrations").glob("*.sql"))
-shown = manifest["capabilities"]["consumed"][0]
-content = Path("/contracts/services/fp.content.provider-1.0.0.openapi.json").read_bytes()
-assert content == Path("/app/fp.content.provider-1.0.0.openapi.json").read_bytes()
-assert (shown["id"], shown["providers"], shown["optional"]) == ("fp.content.provider", "many", True)
-assert shown["contract"]["digest"] == "sha256:" + hashlib.sha256(content).hexdigest()
+consumed = manifest["capabilities"]["consumed"]
+assert [(use["id"], use["providers"], use["optional"]) for use in consumed] == [("fp.content.provider", "many", True), ("fp.ai.text-generation", "one", True)]
+for use in consumed:
+    name = use["id"] + "-1.0.0.openapi.json"
+    content = Path("/contracts/services", name).read_bytes()
+    assert content == Path("/app", name).read_bytes()
+    assert use["contract"]["digest"] == "sha256:" + hashlib.sha256(content).hexdigest()
 print("PASS signed documents manifest, native module, Office contract and migration target")
 PYTEST
 # Reusing intact staged assets works. A corrupt descriptor or any corrupt
