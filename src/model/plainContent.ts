@@ -43,6 +43,8 @@ export function withoutContent(doc: PMNode, maxWidth: number, read: (element: In
   return visit(doc);
 }
 
+export const TOO_MANY_CONTENTS = `A document can have at most ${MAX_CONTENTS} tables and pictures from other applications. The others become ordinary tables and pictures. Live content among them becomes its description.`;
+
 /** A recovery draft can have more elements than a document may. Those over the limit become ordinary content. */
 export function withinLimit(content: unknown): { content: DocContentJSON; many: boolean } {
   const doc = docFromJSON(content, Infinity);

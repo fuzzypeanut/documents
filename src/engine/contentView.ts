@@ -13,7 +13,7 @@ export class ContentView implements NodeView {
   readonly dom = document.createElement('div');
   private body: HTMLElement | undefined;
   private readonly note = document.createElement('p');
-  /** Shown only where the document cannot be changed (document.css). */
+  /** Visible only where the document cannot be changed (document.css). */
   private readonly actions = document.createElement('div');
   private drawn: ContentTable | ContentPicture | undefined;
   private readonly unsubscribe: () => void;
@@ -30,7 +30,7 @@ export class ContentView implements NodeView {
       button.onclick = () => act(action, this.node.attrs as InsertedContent);
       this.actions.append(button);
     }
-    this.dom.append(this.note, this.actions);
+    this.dom.append(this.actions, this.note);
     this.unsubscribe = sources.subscribe(() => { this.render(); this.resized(); });
     this.render();
   }
@@ -62,9 +62,9 @@ export class ContentView implements NodeView {
     if (!refresh) return;
     const gone = this.sources.available(element.provider) === false;
     refresh.textContent = 'Refresh';
-    refresh.hidden = gone || !element.live;
+    refresh.hidden = !element.live;
     open.textContent = 'Open in ' + element.source;
-    open.hidden = gone;
+    for (const button of [refresh, open]) button.classList.toggle('is-gone', gone);
   }
 
   private canvas(picture: ContentPicture): HTMLCanvasElement {

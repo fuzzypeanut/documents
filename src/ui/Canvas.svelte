@@ -296,6 +296,9 @@
         >
           {#each sheets as {paper, top}, i (i)}
             <div class="fp-page" style:top="{top}px" style:width="{paper.width}px" style:height="{paper.height}px" data-page={i + 1} aria-label="Page {i + 1}">
+              {#if i === 0 && app.printNotice}
+                <p class="fp-print-notice">This document has live content, shown as you see it now. Everybody who gets this print can read it. File → Print in Documents leaves out this line.</p>
+              {/if}
               {#each ['header', 'footer'] as const as region (region)}
                 {@const editingHere = app.headerFooterEdit?.page === i && app.headerFooterEdit.region === region}
                 {#if editingHere && hf}

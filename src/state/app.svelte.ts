@@ -25,7 +25,7 @@ import { insertContent, selectedContent, setContent } from '../engine/commands';
 import type { ContentAction } from '../engine/contentView';
 import { ContentSources, isContent, problemText, readingText, type Reading } from '../../../sdk-typescript/src/content-sources';
 import { CONTENT_NODE, fixedCopy, type InsertedContent } from '../model/content';
-import { withinLimit, withoutContent } from '../model/plainContent';
+import { TOO_MANY_CONTENTS, withinLimit, withoutContent } from '../model/plainContent';
 import type { Content, ContentProvider } from '../../../sdk-typescript/src/content';
 import { setCommentHighlights } from '../engine/comments';
 import { clearFind } from '../engine/find';
@@ -167,6 +167,8 @@ export class AppState {
   findReplace = $state(false);
   printPreview = $state(false);
   printing = $state(false);
+  /** The browser's own Print menu cannot ask first, so its preview shows a notice on live content. */
+  printNotice = $state(false);
   contextMenu: { x: number; y: number } | null = $state(null);
   paintFormat: PaintFormat | null = $state.raw(null);
   headerFooterEdit: { page: number; region: 'header' | 'footer' } | null = $state(null);
@@ -522,12 +524,23 @@ export class AppState {
     }};
   }
 
-  private async recoverDraftCopy() {
+  private async recoverDraftCopy(confirmed=false) {
     const draft=this.recoveredDraft;
     if (!draft || !['owner','editor'].includes(this.role) || !await this.flushSave()) return;
     try {
+      const {content,many}=withinLimit(draft.content);
+      if (many && !confirmed) {
+        this.dialog={kind:'confirm',data:{
+          title:'Open with fewer inserted elements?',
+          message:TOO_MANY_CONTENTS+' The draft is then removed from this browser. Download it to keep everything.',
+          confirm:'Open recovered copy',
+          onConfirm:()=>void this.recoverDraftCopy(true),
+          alternative:{label:'Download draft',run:()=>void this.downloadRecoveredDraft()},
+        }};
+        return;
+      }
       await this.journal?.authorizeRecovery();
-      const stored=createStoredDocument('Recovered document',attributeImportedReview(withinLimit(draft.content).content,this.services.user.id));
+      const stored=createStoredDocument('Recovered document',attributeImportedReview(content,this.services.user.id));
       const title=[...draft.title].slice(0,56).join('').trim();
       if (title) stored.title='Recovered: '+title;
       const id=await this.services.documents.save(stored);
@@ -1170,6 +1183,12 @@ export class AppState {
       window.confirm('This document has live content of other applications. The result contains it as you see it now, and everybody who gets the result can read it. Continue?');
   }
 
+  private contentLoading(): boolean {
+    const loading = this.liveContent().some((element) => this.contents.reading(element) === 'LOADING');
+    if (loading) this.toast('Some content is still loading. Try again when it is visible.', 'error');
+    return loading;
+  }
+
   /** The document for a file of another program. */
   private async plainDocument(): Promise<PMNode> {
     const readings = new Map<string, Reading>();
@@ -1488,10 +1507,7 @@ export class AppState {
     }
     if (!window.confirm('PDF download uses standard fonts. For the closest match to the editor or full Unicode, use File → Print and select Save as PDF. Continue?')) return;
     if (!this.confirmLiveContent()) return;
-    if (this.liveContent().some((element) => this.contents.reading(element) === 'LOADING')) {
-      this.toast('Some content is still loading. Try again when it is visible.', 'error');
-      return;
-    }
+    if (this.contentLoading()) return;
     this.headerFooterEdit = null;
     flushSync();
     try {
@@ -1505,8 +1521,8 @@ export class AppState {
 
   /** Opens the browser's print dialog; layout is adjusted in beginPrint/endPrint (also used for the browser's own Print menu). */
   print() {
-    if (!this.confirmLiveContent()) return;
-    this.beginPrint();
+    if (!this.confirmLiveContent() || this.contentLoading()) return;
+    this.beginPrint(true);
     window.print();
     // Some browsers return before printing finishes and fire afterprint later; endPrint is idempotent.
     setTimeout(() => this.endPrint(), 0);
@@ -1516,8 +1532,9 @@ export class AppState {
   private savedGap = 16;
 
   /** Lays pages out edge to edge at 100% with the paper size set for the printer. */
-  beginPrint() {
+  beginPrint(confirmed = false) {
     if (!this.editor || this.printing || this.closed) return;
+    this.printNotice = !confirmed && this.liveContent().length > 0;
     const ed = this.editor;
     const g = pageGeometry(ed.state.doc.attrs.page as PageSetup);
     // An adopted sheet, because the Shell's content security policy refuses style elements. Only numbers go into it.
@@ -1535,7 +1552,7 @@ export class AppState {
 
   endPrint() {
     if (!this.printing || !this.editor) return;
-    this.printing = false;
+    this.printing = this.printNotice = false;
     document.documentElement.classList.remove('fp-printing');
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== this.printSheet);
     this.printSheet = undefined;

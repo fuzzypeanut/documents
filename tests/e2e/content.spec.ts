@@ -38,6 +38,8 @@ test.beforeEach(async ({ page }) => {
     };
     app.services.content = host;
     app.contents.host = host;
+    // The editor was made before there was a host.
+    app.editor.opts.onContentAction = app.contentAction;
     await app.contents.find();
   });
 });
@@ -148,6 +150,56 @@ test('copy and paste keep the element, with real keys', async ({ page }) => {
   await expect(page.locator('.fp-content')).toHaveCount(2);
   const [first, second] = await elements(page);
   expect(second).toEqual(first);
+});
+
+test('the buttons of readers cover nothing, and the pages are the same with them', async ({ page }) => {
+  await page.evaluate(() => {
+    const host = (window as any).fpDocs.services.content, read = host.read;
+    host.read = async (id: string, reference: string) => ({ ...(await read(id, reference)), name: 'Household budget for the year 2026 with all rooms, Overview, A1:F40', outdated: true });
+  });
+  for (const [reference, width] of [['small', ''], ['small', '150'], ['picture', '']]) {
+    await insert(page, reference);
+    if (width) await page.getByRole('spinbutton', { name: /^Width/ }).fill(width);
+    await page.getByRole('button', { name: 'Insert', exact: true }).last().click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  }
+  const heights = () => page.locator('.fp-content').evaluateAll((all) => all.map((one) => (one as HTMLElement).offsetHeight));
+  const before = await heights();
+  await expect(page.locator('.fp-content-actions button:visible')).toHaveCount(0);
+  await page.evaluate(() => { (window as any).fpDocs.mode = 'viewing'; });
+  await expect(page.locator('.fp-content-actions button:visible')).toHaveCount(3);
+  expect(await heights()).toEqual(before);
+  const covered = await page.locator('.fp-content').evaluateAll((all) => all.flatMap((one) => {
+    const range = document.createRange();
+    range.selectNodeContents(one.querySelector('.fp-content-note')!);
+    const others = [...range.getClientRects(), one.querySelector('table, canvas')!.getBoundingClientRect()];
+    return [...one.querySelectorAll('.fp-content-actions button:not([hidden])')].map((button) => button.getBoundingClientRect())
+      .filter((a) => others.some((b) => a.right > b.left + 1 && a.left < b.right - 1 && a.bottom > b.top + 1 && a.top < b.bottom - 1));
+  }));
+  expect(covered).toEqual([]);
+});
+
+test('a print from the menu of the browser says that it has live content', async ({ page }) => {
+  await insert(page);
+  await page.getByRole('radio', { name: 'Live content' }).check();
+  await placed(page);
+  await page.evaluate(() => {
+    (window as any).fpDocs.mode = 'viewing';
+    (window as any).printed = [];
+    window.confirm = () => true;
+    window.print = () => { dispatchEvent(new Event('beforeprint')); (window as any).printed.push(document.querySelectorAll('.fp-print-notice').length); };
+  });
+  const notice = page.locator('.fp-print-notice');
+  await page.emulateMedia({ media: 'print' });
+  await page.evaluate(() => { dispatchEvent(new Event('beforeprint')); });
+  await expect(notice).toBeVisible();
+  await expect(page.locator('.fp-content-actions button:visible')).toHaveCount(0);
+  await page.evaluate(() => { dispatchEvent(new Event('afterprint')); });
+  await expect(notice).toHaveCount(0);
+  // The application has asked already.
+  await page.evaluate(() => (window as any).fpDocs.print());
+  expect(await page.evaluate(() => (window as any).printed)).toEqual([0]);
+  await page.emulateMedia({ media: null });
 });
 
 test('the source opens from the toolbar', async ({ page }) => {

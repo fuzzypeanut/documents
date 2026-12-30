@@ -49,7 +49,7 @@ Open `dist/index.html` through any static web server. URL fragments: `#new` (bla
 | Comments | Select text → Ctrl+Alt+M; reply, edit, delete, resolve, re-open; cards beside the page; "All comments" panel with open/resolved filters |
 | Outline | View → Show outline; click a heading to jump |
 | Word count | Tools → Word count (Ctrl+Shift+C), selection-aware; optional live count in the status bar |
-| Printing | File → Print (Ctrl+P) prints pages at the document's paper size with headers and footers; File → Print preview |
+| Printing | File → Print (Ctrl+P) prints pages at the document's paper size with headers and footers; File → Print preview. With live content, File → Print asks first; the browser's own Print menu cannot ask, so its preview and print have a line that says so |
 | Zoom | 50–200 %, Fit; toolbar, View menu, status bar, Ctrl+Alt+= / Ctrl+Alt+− |
 | Ruler | Drag the grey margin edges to change page margins; drag the blue markers for left, first-line and right indents |
 | Documents | Autosave with status, New, Open, Make a copy, Rename, Delete, Import (.fpdoc, .html, .txt), Download (.fpdoc, .html, .txt, .md), version history (automatic + named versions, preview, restore) |

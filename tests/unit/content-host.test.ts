@@ -6,7 +6,7 @@ import { EditorController } from '../../src/engine/editor';
 import { ContentSources } from '../../../sdk-typescript/src/content-sources';
 import { insertContent } from '../../src/engine/commands';
 import { ContentView } from '../../src/engine/contentView';
-import { CONTENT_NODE, type InsertedContent } from '../../src/model/content';
+import { CONTENT_NODE, MAX_CONTENTS, type InsertedContent } from '../../src/model/content';
 import ContentDialog from '../../src/ui/dialogs/ContentDialog.svelte';
 import { docFromJSON, docToJSON } from '../../src/model/document';
 import { nativeFormat } from '../../src/integration/local/formats';
@@ -224,6 +224,42 @@ it('gives readers buttons that need no selection, and returns to the text after 
   (document.activeElement as HTMLElement).blur();
   await app.insertFrom(sheets);
   await vi.waitFor(() => expect(focus).toHaveBeenCalled());
+});
+
+it('keeps a recovered draft until the member accepts that live content over the limit loses its source', async () => {
+  const many = docToJSON(doc(p('a'), ...Array.from({ length: MAX_CONTENTS + 1 }, () => S.node(CONTENT_NODE, { ...live })), p('b')));
+  const { app } = open();
+  const state = app as any;
+  const discard = vi.fn(async () => {}), save = vi.fn(async (_: { content: unknown }) => 'copy');
+  vi.spyOn(app, 'flushSave').mockResolvedValue(true);
+  state.role = 'owner';
+  state.services.user = { id: 'ana' };
+  state.services.documents = { save };
+  const recover = async (content: unknown) => {
+    app.recoveredDraft = { title: 'Plan', content, discard } as never;
+    app.offerDraftRecovery();
+    const first = app.dialog!;
+    app.dialog = null;
+    (first.data as any).onConfirm();
+  };
+  await recover(many);
+  await vi.waitFor(() => expect(app.dialog?.data?.message).toMatch(/Live content among them becomes its description.*Download it/));
+  expect([save.mock.calls.length, discard.mock.calls.length, app.recoveredDraft?.title]).toEqual([0, 0, 'Plan']);
+  (app.dialog!.data as any).onConfirm();
+  await vi.waitFor(() => expect(discard).toHaveBeenCalledOnce());
+  expect(JSON.stringify(save.mock.calls[0][0].content).split(CONTENT_NODE).length - 1).toBe(MAX_CONTENTS);
+  app.dialog = null;
+  // Nothing to say for a draft within the limit.
+  await recover(docToJSON(doc(p('a'), S.node(CONTENT_NODE, { ...live }))));
+  await vi.waitFor(() => expect(discard).toHaveBeenCalledTimes(2));
+  expect(app.dialog).toBeNull();
+});
+
+it('keeps the place of the readers\' buttons when the source is gone', async () => {
+  const sources = new ContentSources({ providers: async () => [], read: async () => answer('x'), pick: async () => null, open: async () => false });
+  const view = new ContentView(S.node(CONTENT_NODE, { ...live }), sources, () => {}, () => {});
+  await vi.waitFor(() => expect([...view.dom.querySelectorAll('button')].map((one) => [one.hidden, one.className])).toEqual([[false, 'is-gone'], [false, 'is-gone']]));
+  view.destroy();
 });
 
 it('keeps a fixed copy readable when its source is gone', async () => {

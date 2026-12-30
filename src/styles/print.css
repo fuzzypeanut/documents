@@ -1,5 +1,20 @@
 /* Printing: only the pages, edge to edge, at 100%. Pagination is re-run without gaps before printing. */
+.fp-print-notice {
+  display: none;
+}
 @media print {
+  .fp-print-notice {
+    display: block;
+    position: absolute;
+    top: 4px;
+    left: 24px;
+    right: 24px;
+    margin: 0;
+    font: 10px/1.2 Arial, sans-serif;
+    text-align: center;
+    color: #000;
+    background: #fff;
+  }
   html,
   body {
     height: auto !important;
@@ -48,6 +63,9 @@
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
+  .fp-editor .fp-content-actions {
+    visibility: hidden !important;
+  }
   .fp-hf-zone:hover {
     background: none !important;
   }
@@ -60,7 +78,6 @@
   }
   .fp-editor .selectedCell::after,
   .fp-editor .column-resize-handle,
-  .fp-content-actions,
   .fp-img-handle {
     display: none !important;
   }

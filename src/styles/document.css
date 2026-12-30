@@ -277,25 +277,27 @@
   overflow-wrap: anywhere;
 }
 
-/* Beside the note, so that they take no space in the layout of the pages. */
+/* They keep their place also where they are not shown, so that the pages are the same for editors, readers and printers. */
 .fp-editor .fp-content {
-  position: relative;
+  display: flow-root;
 }
 .fp-editor .fp-content-actions {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  display: none;
-  gap: 4px;
+  float: right;
+  max-width: 100%;
+  margin: 2pt 0 0 8px;
+  visibility: hidden;
+  text-align: right;
 }
 .fp-readonly .fp-editor .fp-content-actions {
-  display: flex;
+  visibility: visible;
 }
 .is-preview .fp-editor .fp-content-actions {
-  display: none;
+  visibility: hidden;
 }
 .fp-editor .fp-content-actions button {
+  max-width: 100%;
   min-height: 24px;
+  margin-left: 4px;
   padding: 2px 8px;
   border: 1px solid #5f6368;
   border-radius: 4px;
@@ -306,6 +308,9 @@
 }
 .fp-editor .fp-content-actions button[hidden] {
   display: none;
+}
+.fp-editor .fp-content-actions button.is-gone {
+  visibility: hidden;
 }
 .fp-editor .fp-content-actions button:focus-visible {
   outline: 2px solid #1a73e8;
