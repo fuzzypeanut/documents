@@ -107,9 +107,14 @@ export class EditorController {
         opts.onTransaction?.(tr, state);
       },
       clipboardParser: styledParser,
-      // ProseMirror leaves out the empty lines of plain text.
-      clipboardTextParser: (text, $context) => new Slice(Fragment.from(text.split(/\r\n?|\n/).map(line =>
-        schema.nodes.paragraph.create(null, line ? schema.text(line, $context.marks()) : null))), 1, 1),
+      // Plain text has one line for each paragraph, in both directions. ProseMirror would write two and leave out empty ones.
+      clipboardTextSerializer: slice => slice.content.textBetween(0, slice.content.size, '\n'),
+      clipboardTextParser: (text, $context) => {
+        // A suggestion is not a format. Marks that markup cannot give are left out, as in ProseMirror's own way.
+        const marks = $context.marks().filter(mark => mark.type.spec.parseDOM);
+        return new Slice(Fragment.from(text.split(/\r\n?|\n/).map(line =>
+          schema.nodes.paragraph.create(null, line ? schema.text(line, marks) : null))), 1, 1);
+      },
       transformPastedHTML: html => {
         const template = document.createElement('template');
         try { template.content.append(inertMarkup(html)); } catch { return ''; }
