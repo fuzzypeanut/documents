@@ -30,7 +30,8 @@ const offer = (page: Page) => page.evaluate(async () => {
 const answer = (page: Page, text: string | null) => page.evaluate((text) => (window as any).ai.answer(text), text);
 async function ask(page: Page) {
   await page.locator('.fp-editor').press(MOD + '+a');
-  await menu(page, 'Tools', 'Rewrite with AI…');
+  await page.getByRole('navigation', { name: 'Menu bar' }).getByRole('button', { name: 'Tools', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Rewrite with AI…' }).click();
   expect(await page.evaluate(() => [(window as any).ai.asked.at(-1), (window as any).ai.active])).toEqual(['Please be so kind as to come.', true]);
 }
 
@@ -71,7 +72,11 @@ test('a passage that somebody changed stays, and the new text can be copied', as
   await ask(page);
   await page.evaluate(() => { const { view } = (window as any).fpDocs.editor; view.dispatch(view.state.tr.insertText('very ', 14)); });
   const changed = await docText(page);
+  // Another dialog that is open by then comes first.
+  await page.evaluate(() => { (window as any).fpDocs.dialog = { kind: 'wordCount' }; });
   await answer(page, 'Please come.');
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  await page.getByRole('dialog', { name: 'Word count' }).press('Escape');
   const dialog = page.getByRole('dialog', { name: 'The text was not replaced' });
   await expect(dialog).toContainText('Somebody changed the passage in the meantime.');
   await expect(dialog.getByRole('textbox', { name: 'New text' })).toHaveValue('Please come.');
@@ -84,4 +89,9 @@ test('a passage that somebody changed stays, and the new text can be copied', as
   await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).copied)).toBe('Please come.');
   expect(await docText(page)).toBe(changed);
+  // The member can go on writing.
+  await expect(page.locator('.fp-editor')).toBeFocused();
+  await page.keyboard.press(MOD + '+End');
+  await page.keyboard.type('!');
+  expect(await docText(page)).toBe(changed + '!');
 });

@@ -176,7 +176,6 @@ export type { ContentHost };
 
 /* --------------------------------------------------------------- services */
 
-/** Everything the editor needs from its host. */
 /** The AI application's own window, in which a member has a text rewritten (PRD 0103). */
 export interface Rewriter {
   /** Whether this member can use such an application now. */
@@ -185,6 +184,7 @@ export interface Rewriter {
   rewrite(text: string): Promise<string | null>;
 }
 
+/** Everything the editor needs from its host. */
 export interface DocumentServices {
   preferences?: import('../preferences').Preferences;
   user: UserRef;

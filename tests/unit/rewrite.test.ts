@@ -8,6 +8,7 @@ import { EditorController } from '../../src/engine/editor';
 import { decideChanges, pendingChanges, reviewTransaction } from '../../src/engine/review';
 import { keptPassage, passageText, selectedPassage } from '../../src/engine/rewrite';
 import { rewriter as nativeRewriter } from '../../src/integration/native/rewriter';
+import { docToJSON } from '../../src/model/document';
 import { AppState } from '../../src/state/app.svelte';
 import { S, doc, p, posOf, stateOf } from './helpers';
 
@@ -33,7 +34,7 @@ async function open(content = doc(p('One two three.'), p('Four')), selected = 't
     rewrite: vi.fn((_text: string) => new Promise<string | null>((resolve, reject) => { answer = resolve; fail = reject; })),
     ...changes,
   };
-  const app = new AppState({ rewriter, formats: [], user: { id: 'me' } } as never);
+  const app = new AppState({ rewriter, formats: [], documents: {}, user: { id: 'me' } } as never);
   await settled();
   editor = new EditorController(document.body.appendChild(document.createElement('div')), {
     doc: content, onTransaction: () => { app.ed = editor!.state; }, editable: () => !app.readOnly,
@@ -63,7 +64,7 @@ it('replaces the selection in one step that Undo takes back', async () => {
   expect(rewriter.rewrite).toHaveBeenCalledWith('two');
   await answer('2');
   expect(text()).toEqual(['One 2 three.', 'Four']);
-  expect(app.dialog).toBeNull();
+  expect(app.rewritten).toBeNull();
   expect(app.toasts).toEqual([]);
   editor!.undo();
   expect(text()).toEqual(['One two three.', 'Four']);
@@ -78,7 +79,7 @@ it('changes nothing after Cancel, an error, an empty answer or the same text', a
   void app.rewrite();
   await fail();
   expect(editor!.state.doc).toBe(before);
-  expect(app.dialog).toBeNull();
+  expect(app.rewritten).toBeNull();
   expect(app.toasts.map((toast) => toast.text)).toEqual(['The text could not be rewritten. Nothing was changed.']);
   expect(rewriter.available).toHaveBeenCalledTimes(2);
 });
@@ -101,7 +102,7 @@ it('finds the passage after others have edited around it', async () => {
   others((tr) => tr.insertText('?', posOf(tr.doc, 'two')));
   await answer('2');
   expect(text()).toEqual(['Zero. One ?2! three.', 'Four']);
-  expect(app.dialog).toBeNull();
+  expect(app.rewritten).toBeNull();
 });
 
 it.each<[string, (tr: EditorState['tr']) => EditorState['tr']]>([
@@ -118,7 +119,7 @@ it.each<[string, (tr: EditorState['tr']) => EditorState['tr']]>([
   const { doc } = editor!.state;
   await answer('2');
   expect(editor!.state.doc).toBe(doc);
-  expect(app.dialog).toEqual({ kind: 'rewritten', data: { text: '2', reason: 'Somebody changed the passage in the meantime.' } });
+  expect(app.rewritten).toEqual({ text: '2', reason: 'Somebody changed the passage in the meantime.' });
 });
 
 it('keeps the answer when editing has ended, and shows nothing when access has ended', async () => {
@@ -126,14 +127,36 @@ it('keeps the answer when editing has ended, and shows nothing when access has e
   void app.rewrite();
   app.role = 'viewer';
   await answer('2');
-  expect(app.dialog?.data).toEqual({ text: '2', reason: 'You can no longer edit this document.' });
-  app.dialog = null;
+  expect(app.rewritten).toEqual({ text: '2', reason: 'You can no longer edit this document.' });
+  app.rewritten = null;
   app.role = 'editor';
   void app.rewrite();
   app.withdrawn = 'nothing unsent';
   await answer('2');
-  expect(app.dialog).toBeNull();
+  expect(app.rewritten).toBeNull();
   expect(text()[0]).toBe('One two three.');
+});
+
+it.each([
+  ['the same document again', 'one', false, 'The document was loaded again in the meantime.', undefined],
+  ['another document', 'two', false, undefined, 'The text was not replaced, because another document is open now.'],
+  ['the document after access had ended', 'one', true, undefined, 'The text was not replaced, because access to the document had ended in the meantime.'],
+])('shows the answer only beside its own document: %s', async (_name, id, ended, reason, toast) => {
+  const stored = (id: string) => ({ id, title: 'x', content: docToJSON(doc(p('One two three.'))), createdAt: 1, updatedAt: 1, formatVersion: 1 });
+  const { app, text, answer } = await open(undefined, 'two', {});
+  const load = (id: string) => (app as unknown as { load(stored: unknown, comments: unknown[]): Promise<void> }).load(stored(id), []);
+  await load('one');
+  editor!.view.dispatch(editor!.state.tr.setSelection(TextSelection.create(editor!.state.doc, 5, 8)));
+  void app.rewrite();
+  if (ended) (app as unknown as { withdraw(): void }).withdraw();
+  await load(id);
+  await answer('2');
+  expect(text()).toEqual(['One two three.']);
+  expect(app.rewritten).toEqual(reason ? { text: '2', reason } : null);
+  expect(app.toasts.map((one) => one.text)).toEqual(toast ? [toast] : []);
+  // Nor when it was shown before.
+  await load('three');
+  expect(app.rewritten).toBeNull();
 });
 
 it('makes a suggestion in suggesting mode, which can be rejected, accepted or undone', async () => {

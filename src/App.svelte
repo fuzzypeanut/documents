@@ -58,7 +58,7 @@
     const keys = globalKeyHandler(app);
     const onKey = (e: KeyboardEvent) => {
       if (app.withdrawn || (services.native && !e.composedPath().includes(workspace))) return;
-      if (e.key === 'Escape' && app.printPreview && !app.dialog) {
+      if (e.key === 'Escape' && app.printPreview && !app.dialog && !app.rewritten) {
         app.printPreview = false;
         return;
       }
@@ -97,7 +97,14 @@
     };
   });
 
-  const closeDialog = () => (app.dialog = null);
+  const closeDialog = () => {
+    app.dialog = null;
+    app.refocus();
+  };
+  const closeRewritten = () => {
+    app.rewritten = null;
+    app.refocus();
+  };
 </script>
 
 <svelte:head>
@@ -158,8 +165,6 @@
       <IndentsDialog {app} onclose={closeDialog} />
     {:else if app.dialog.kind === 'content'}
       <ContentDialog request={app.dialog.data!.request as ContentRequest} onclose={closeDialog} />
-    {:else if app.dialog.kind === 'rewritten'}
-      <RewrittenDialog {app} reason={app.dialog.data!.reason as string} text={app.dialog.data!.text as string} onclose={closeDialog} />
     {:else if app.dialog.kind === 'open'}
       <OpenDialog {app} onclose={closeDialog} />
     {:else if app.dialog.kind === 'share'}
@@ -170,6 +175,8 @@
       <SimpleDialogs {app} dialog={app.dialog} onclose={closeDialog} />
     {/if}
   {/key}
+{:else if app.rewritten}
+  <RewrittenDialog {app} {...app.rewritten} onclose={closeRewritten} />
 {/if}
 
 <div class="fp-toasts" aria-live="polite">

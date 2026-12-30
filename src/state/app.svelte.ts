@@ -60,7 +60,6 @@ export type DialogKind =
   | 'prompt'
   | 'confirm'
   | 'content'
-  | 'rewritten'
   | 'specialChars';
 
 export interface DialogState {
@@ -187,6 +186,11 @@ export class AppState {
 
   /** Whether an application offers to rewrite text. Without one, nothing about AI is shown. */
   canRewrite = $state(false);
+  /** An accepted text that the document did not take, and why. Shown once no other dialog is open. */
+  rewritten: { text: string; reason: string } | null = $state.raw(null);
+  /** How often a document was loaded, and how often access to one ended. */
+  private loads = 0;
+  private withdrawals = 0;
 
   toasts: Toast[] = $state([]);
   private toastSeq = 0;
@@ -332,7 +336,7 @@ export class AppState {
   toast(text: string, kind: Toast['kind'] = 'info', action?: Toast['action']) {
     const id = ++this.toastSeq;
     this.toasts = [...this.toasts, { id, text, kind, action }];
-    setTimeout(() => this.dismissToast(id), action ? 8000 : 4000);
+    setTimeout(() => this.dismissToast(id), action || text.length > 60 ? 8000 : 4000);
   }
 
   dismissToast(id: number) {
@@ -391,7 +395,9 @@ export class AppState {
     this.disconnectCollaboration();
     if (this.discardDraft && this.docId === stored.id) this.journal?.confirmed();
     this.discardDraft = false;
+    if (this.docId !== stored.id) this.rewritten = null;
     this.docId = stored.id;
+    this.loads++;
     this.titlePending = false;
     if (this.journal) this.previousDraft=this.journal.close();
     this.journal=undefined;
@@ -583,6 +589,7 @@ export class AppState {
   private async withdraw(unsent:boolean) {
     const journal=this.journal;
     this.withdrawn=unsent ? 'keeping' : 'nothing unsent';
+    this.withdrawals++;
     this.disconnectCollaboration();
     this.collaborationFrozen=true;
     this.opening++;
@@ -601,6 +608,7 @@ export class AppState {
     this.draftComment=null;
     this.activeComment=null;
     this.dialog=null;
+    this.rewritten=null;
     this.contextMenu=null;
     this.rightPanel=null;
     this.toasts=[];
@@ -1079,7 +1087,7 @@ export class AppState {
   readonly contentAction: ContentAction = (action, element) => void (action === 'open' ? this.openSource(element) : this.refreshContent(false, element));
 
   /** Returns to the text when a menu item, the picker or a dialog that had the focus is gone. */
-  private refocus() {
+  refocus() {
     void tick().then(() => {
       if (!document.activeElement || document.activeElement === document.body) this.editor?.focus();
     });
@@ -1197,6 +1205,7 @@ export class AppState {
     if (!editor || !host || this.readOnly) return;
     const passage = selectedPassage(editor.state);
     if (typeof passage === 'string') return this.toast(passage);
+    const { docId, loads, withdrawals } = this;
     const place = editor.holdPassage(passage.from, passage.to);
     let answer: string | null;
     try {
@@ -1209,9 +1218,11 @@ export class AppState {
     }
     const at = place();
     const text = passageText(answer ?? '');
-    // Nothing of a document stays on the page after access to it has ended.
     if (this.closed || this.withdrawn) return;
     if (!text || text === passage.text) return this.refocus();
+    // The text comes from its document. It is not shown beside another one, or after access has ended, even if access is back.
+    if (docId !== this.docId || withdrawals !== this.withdrawals)
+      return this.toast('The text was not replaced, because ' + (docId === this.docId ? 'access to the document had ended in the meantime.' : 'another document is open now.'), 'error');
     if (at) {
       // An edit can still be refused, for example because the document would be too large.
       const { doc } = editor.state;
@@ -1221,8 +1232,8 @@ export class AppState {
         return;
       }
     }
-    this.dialog = { kind: 'rewritten', data: { text, reason: this.readOnly ? 'You can no longer edit this document.' :
-      at ? 'Documents could not make this change.' : 'Somebody changed the passage in the meantime.' } };
+    this.rewritten = { text, reason: this.readOnly ? 'You can no longer edit this document.' : at ? 'Documents could not make this change.' :
+      loads !== this.loads ? 'The document was loaded again in the meantime.' : 'Somebody changed the passage in the meantime.' };
   }
 
   private liveContent(): InsertedContent[] {
