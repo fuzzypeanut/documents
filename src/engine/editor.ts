@@ -180,22 +180,29 @@ export class EditorController {
   /**
    * Keeps the place for something that takes time to prepare: a position, or the selection. `insert` selects the place and
    * calls `put`. It returns false, and does nothing, when another document is open or the text cannot be edited any more.
+   * What was selected is replaced only if it is still the same. Otherwise the new content goes behind it.
    */
   reserve(pos: number | null) {
     const { view, opened } = this, { doc, selection } = view.state;
     const hold = (at: Selection) => { const place = { at: at.getBookmark() }; this.places.add(place); return place; };
-    const place = hold(pos === null ? selection : TextSelection.near(doc.resolve(Math.min(pos, doc.content.size)))), before = hold(selection);
-    const select = ({ at }: { at: SelectionBookmark }) => view.dispatch(view.state.tr.setSelection(at.resolve(view.state.doc)));
+    const wanted = pos === null ? selection : TextSelection.near(doc.resolve(Math.min(pos, doc.content.size)));
+    const place = hold(wanted), before = hold(selection);
+    let replaced = wanted.content();
+    const behind = ({ $to }: Selection) => TextSelection.near($to, -1);
     return {
       insert: (put: () => void): boolean => {
         // `view.editable` can still have the answer of the last update.
         if (view.isDestroyed || opened !== this.opened || this.opts.editable?.() === false) return false;
         // Somebody who went on elsewhere in the text keeps the cursor there.
         const elsewhere = view.state.selection.eq(before.at.resolve(view.state.doc)) ? null : hold(view.state.selection);
-        select(place);
+        // The mapped selection also covers what was written into it or in its place, and that must stay.
+        const chosen = place.at.resolve(view.state.doc);
+        view.dispatch(view.state.tr.setSelection(chosen.content().eq(replaced) ? chosen : behind(chosen)));
         put();
+        place.at = behind(view.state.selection).getBookmark();
+        replaced = Slice.empty;
         if (elsewhere) {
-          select(elsewhere);
+          view.dispatch(view.state.tr.setSelection(elsewhere.at.resolve(view.state.doc)).scrollIntoView());
           this.places.delete(elsewhere);
         }
         return true;

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { TextSelection } from 'prosemirror-state';
+import { NodeSelection, TextSelection } from 'prosemirror-state';
+import { CellSelection } from 'prosemirror-tables';
 import { AppState } from '../../src/state/app.svelte';
 import { schema } from '../../src/model/schema';
 import { doc, p, posOf } from './helpers';
@@ -12,6 +13,8 @@ let app: AppState, mount: HTMLElement;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('ClipboardEvent', class extends Event { clipboardData = null; });
+  // jsdom has no layout, and scrolling to the cursor asks for it.
+  Object.assign(Range.prototype, { getClientRects: () => [new DOMRect()], getBoundingClientRect: () => new DOMRect() });
   workers = [];
   vi.stubGlobal('Worker', class {
     asked: { id: number }[] = [];
@@ -36,7 +39,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-const photo = () => new File(['x'], 'photo.jpg', { type: 'image/jpeg' });
+const photo = (name = 'photo') => new File(['x'], name + '.jpg', { type: 'image/jpeg' });
 const text = () => app.editor!.state.doc.textBetween(0, app.editor!.state.doc.content.size, '|', '*');
 const cursor = (at: string) => { const { view, state } = app.editor!; view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, posOf(state.doc, at)))); };
 const type = (typed: string) => { const { view, state } = app.editor!; view.dispatch(state.tr.insertText(typed)); };
@@ -63,6 +66,80 @@ it.each(ways)('puts a picture that was %s where the member wanted it, and leaves
   type('and ');
   expect(text()).toBe('NEW first ' + put + 'text|more and second text');
   expect(said()).toBe('');
+});
+
+const select = (word: string) => {
+  const { view, state } = app.editor!, at = posOf(state.doc, word);
+  view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, at, at + word.length)));
+};
+const finish = async (count = 1) => { for (let i = 0; i < count; i++) { workers[0].answer(); await settle(); } };
+const selected = ways.filter(([way]) => way !== 'dropped');
+
+it.each(selected)('replaces the selected word with a picture that was %s', async (_way, start, put) => {
+  select('text');
+  start();
+  await settle();
+  cursor('second');
+  type('more ');
+  await finish();
+  expect(text()).toBe('first ' + put + '|more second text');
+});
+
+it.each(selected)('keeps what the member typed over the selected word while a picture was %s', async (_way, start, put) => {
+  select('text');
+  start();
+  await settle();
+  type('NEW');
+  type(' TEXT');
+  await finish();
+  expect(text()).toBe('first NEW TEXT' + put + '|second text');
+  type('!');
+  expect(text()).toBe('first NEW TEXT' + put + '!|second text');
+});
+
+it.each(selected)('keeps what another member wrote into the selected word while a picture was %s', async (_way, start, put) => {
+  select('text');
+  start();
+  await settle();
+  const { view, state } = app.editor!;
+  view.dispatch(state.tr.insertText('OTHER', posOf(state.doc, 'text') + 2).setMeta('collab$', {}));
+  await finish();
+  expect(text()).toBe('first teOTHERxt' + put + '|second text');
+});
+
+it.each([['a word', () => select('text')], ['a picture', () => {
+  const { view, state } = app.editor!, at = posOf(state.doc, 'text');
+  view.dispatch(state.tr.replaceWith(at, at + 4, schema.node('image', { src: PNG, alt: 'old' })));
+  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, at)));
+}]])('puts several files in their order in the place of %s', async (_what, choose) => {
+  choose();
+  void app.insertImageFiles([photo('one'), photo('two'), photo('three')], null);
+  await settle();
+  await finish(3);
+  const names: string[] = [];
+  app.editor!.state.doc.descendants(node => { if (node.type.name === 'image') names.push(node.attrs.alt); });
+  expect([text(), names]).toEqual(['first ***|second text', ['one', 'two', 'three']]);
+});
+
+it('keeps what was written into selected cells while a picture was pasted', async () => {
+  const cell = (words: string) => schema.node('table_cell', null, [p(words)]);
+  const start = async () => {
+    app.editor!.setDocument(doc(schema.node('table', null, [schema.node('table_row', null, [cell('one'), cell('two')])]), p('end')));
+    const { view, state } = app.editor!;
+    view.dispatch(state.tr.setSelection(CellSelection.create(state.doc, posOf(state.doc, 'one') - 2, posOf(state.doc, 'two') - 2)));
+    paste();
+    await settle();
+  };
+  await start();
+  cursor('two');
+  type('NEW ');
+  await finish();
+  for (const part of ['one', 'NEW two', '*', 'end']) expect(text()).toContain(part);
+  // Cells that nobody changed get the pasted content, as with every other paste.
+  await start();
+  await finish();
+  expect(text()).toContain('*');
+  expect(text()).not.toContain('one');
 });
 
 it.each(ways)('never puts a picture that was %s into another document', async (_way, start) => {
