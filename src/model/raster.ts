@@ -1,31 +1,64 @@
 import { Fragment, type Node as PMNode } from 'prosemirror-model';
+import { convert, decode, type Converted } from './convert';
 import { docFromJSON, docToJSON, type DocContentJSON } from './document';
 import { imageSourceAllowed } from './input';
-import { pictureStored, STORED_PIXELS, STORED_SIDE, storedContent } from './stored';
+import { pictureStored, storedContent } from './stored';
 
-/** Phones make photos of up to 50 million pixels. The browser needs 4 bytes for each pixel while it reads a picture. */
-const MAX_SOURCE = 51_000_000;
-/** Also the most that the width and height on the page can be. */
-const MAX_SIDE = 10_000;
-
-export async function bitmap(source: Blob | string): Promise<ImageBitmap | null> {
+export async function bitmap(source: string): Promise<ImageBitmap | null> {
+  if (!imageSourceAllowed(source) || !source.startsWith('data:image/png;base64,')) return null;
   try {
-    if (typeof source === 'string') {
-      if (!imageSourceAllowed(source)) return null;
-      const encoded = source.slice('data:image/png;base64,'.length);
-      if (!source.startsWith('data:image/png;base64,')) return null;
-      source = new Blob([Uint8Array.from(atob(encoded), byte => byte.charCodeAt(0))], { type:'image/png' });
-    } else if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'].includes(source.type)) {
-      return null;
-    }
-    // The browser decoder parses the file without loading a URL or issuing a fetch.
-    const image = await createImageBitmap(source);
-    if (image.width <= MAX_SIDE && image.height <= MAX_SIDE && image.width * image.height <= MAX_SOURCE) return image;
-    image.close();
+    return await decode(new Blob([Uint8Array.from(atob(source.slice('data:image/png;base64,'.length)), byte => byte.charCodeAt(0))], { type: 'image/png' }));
+  } catch { return null; }
+}
+
+declare const __FP_NATIVE__: boolean;
+type Answer = { id: number; picture?: Converted | null; failed?: true };
+let worker: Worker | null | undefined;
+let resting: ReturnType<typeof setTimeout>;
+let jobs = 0;
+const waiting = new Map<number, (answer: Answer | null) => void>();
+
+/** Ends the worker. The page itself does what was waiting. */
+function endWorker(broken: boolean) {
+  worker?.terminate();
+  worker = broken ? null : undefined;
+  for (const answer of [...waiting.values()]) answer(null);
+}
+
+/** Null when this browser cannot convert pictures in a worker. */
+function inWorker(source: Blob | string, limit: number): Promise<Answer | null> | null {
+  if (typeof Worker === 'undefined' || worker === null) return null;
+  try {
+    worker ??= typeof __FP_NATIVE__ !== 'undefined' && __FP_NATIVE__
+      // The signed module is one file. Without a document it is the worker.
+      ? new Worker(import.meta.url, { type: 'module' })
+      : new Worker(new URL('./convert.worker.ts', import.meta.url), { type: 'module' });
   } catch {
+    worker = null;
     return null;
   }
-  return null;
+  clearTimeout(resting);
+  worker.onmessage = ({ data }: MessageEvent<Answer>) => waiting.get(data.id)?.(data);
+  worker.onerror = () => endWorker(true);
+  const id = ++jobs;
+  return new Promise(resolve => {
+    waiting.set(id, answer => {
+      waiting.delete(id);
+      // The worker holds memory, so it goes when no more pictures come.
+      if (!waiting.size) { clearTimeout(resting); resting = setTimeout(() => endWorker(false), 10_000); }
+      resolve(answer);
+    });
+    worker!.postMessage({ id, source, limit });
+  });
+}
+
+function encode(image: ImageBitmap, width: number, height: number): string | null {
+  const canvas = Object.assign(document.createElement('canvas'), { width, height });
+  const drawing = canvas.getContext('2d');
+  if (!drawing) return null;
+  drawing.imageSmoothingQuality = 'high';
+  drawing.drawImage(image, 0, 0, width, height);
+  return canvas.toDataURL('image/png');
 }
 
 /** A picture can have this much base64 text in an edit, so that it fits in one request. */
@@ -38,29 +71,11 @@ const LINE = 624;
 
 /** The picture as PNG, with the size it had, or null if it cannot be read. It gets fewer pixels when its text is over the limit. */
 export async function storedPicture(source: Blob | string, limit = EDIT_PICTURE, onPage?: number): Promise<StoredPicture | null> {
-  if (typeof source === 'string') {
-    const [, type, data] = /^data:(image\/[a-z]+);base64,([a-z0-9+/]+=*)$/i.exec(source) ?? [];
-    if (!data) return null;
-    try { source = new Blob([Uint8Array.from(atob(data), byte => byte.charCodeAt(0))], { type: type.toLowerCase() }); } catch { return null; }
-  }
-  const image = await bitmap(source);
-  if (!image) return null;
-  try {
-    const { width, height } = image;
-    const canvas = document.createElement('canvas');
-    for (let scale = Math.min(1, STORED_SIDE / width, STORED_SIDE / height, Math.sqrt(STORED_PIXELS / (width * height))); ;) {
-      canvas.width = Math.max(1, Math.floor(width * scale));
-      canvas.height = Math.max(1, Math.floor(height * scale));
-      const drawing = canvas.getContext('2d');
-      if (!drawing) return null;
-      drawing.imageSmoothingQuality = 'high';
-      drawing.drawImage(image, 0, 0, canvas.width, canvas.height);
-      const src = canvas.toDataURL('image/png');
-      if (src.length <= limit) return pictureStored(src) ? { src, width, height, smaller: scale < 1,
-        blurred: scale < 1 && canvas.width < 0.9 * Math.min(onPage || width, LINE) } : null;
-      scale *= Math.min(0.9, Math.sqrt(limit / src.length));
-    }
-  } finally { image.close(); }
+  const answer = await inWorker(source, limit);
+  const picture = answer && !answer.failed ? answer.picture : await convert(source, limit, encode);
+  if (!picture || !pictureStored(picture.src)) return null;
+  const { src, width, height, across } = picture, smaller = across < width;
+  return { src, width, height, smaller, blurred: smaller && across < 0.9 * Math.min(onPage || width, LINE) };
 }
 
 /** Whether every picture can be stored as it is. */

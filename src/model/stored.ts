@@ -5,6 +5,7 @@
 import { Fragment, Slice, type Attrs, type Mark, type Node as PMNode } from 'prosemirror-model';
 import { Selection, type EditorState, type Transaction } from 'prosemirror-state';
 import { ReplaceStep, type Step } from 'prosemirror-transform';
+import { STORED_PIXELS, STORED_SIDE } from './convert';
 import { colorAllowed } from './input';
 import { PAPER_SIZES } from './page';
 import { schema } from './schema';
@@ -32,9 +33,6 @@ export function linkAddress(value: unknown): string | null {
   const address = value.trim().replace(/^[a-z]+:/i, scheme => scheme.toLowerCase());
   return /^(?:#|https?:|mailto:|tel:)/.test(address) && !/\p{Cc}/u.test(address) && bytes(address) <= 2048 ? address : null;
 }
-
-/** The service accepts pictures up to this size. */
-export const STORED_SIDE = 6000, STORED_PIXELS = 16_000_000;
 
 /** A PNG of at most 15 MiB, 6000 pixels on each side and 16 million pixels. */
 export function pictureStored(source: unknown): source is string {
