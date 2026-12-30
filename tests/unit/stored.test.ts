@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { EditorState } from 'prosemirror-state';
+import { history, undo, redo } from 'prosemirror-history';
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { normalizeUrl } from '../../src/engine/commands';
 import { schema } from '../../src/model/schema';
-import { refusal, storedSlice, valueStored } from '../../src/model/stored';
+import { inSmallSteps, refusal, storedSlice, valueStored } from '../../src/model/stored';
 
 const p = (...content: PMNode[]) => schema.node('paragraph', null, content);
 const linked = (href: string, title: string | null = null) => schema.text('text', [schema.mark('link', { href, title })]);
@@ -55,6 +56,29 @@ describe('what the service stores', () => {
     expect(refused(doc, state => state.tr.setDocAttribute('headerFooter', { header: { left: 'é'.repeat(501) } }))).toBe('content');
     expect(refused(doc, state => state.tr.insert(1, schema.text('x'.repeat(3_900_000))))).toBe('size');
     expect(refused(schema.node('doc', null, [p()]), state => state.tr.insert(0, nested(24)))).toBe('content');
+  });
+
+  it('takes several large pictures in steps that each fit in a request, also with undo and redo', () => {
+    // The size counts here, not the picture.
+    const picture = (id: string) => schema.node('image', { src: 'data:image/png;base64,' + id.repeat(3_000_000) });
+    const row = schema.node('table_row', null, [schema.node('table_cell', null, [p(picture('B'), schema.text(' and '), picture('C'))])]);
+    const doc = schema.node('doc', null, [p(schema.text('one'), picture('A')), schema.node('table', null, [row]), p(schema.text('end'))]);
+    let state = EditorState.create({ doc, plugins: [history()] });
+    const dispatch = (tr: EditorState['tr']) => {
+      const fitted = inSmallSteps(state, tr);
+      expect(fitted.doc.eq(tr.doc)).toBe(true);
+      expect(Math.max(...fitted.steps.map(step => JSON.stringify(step.toJSON()).length))).toBeLessThan(3_900_000);
+      state = state.apply(fitted);
+    };
+    dispatch(state.tr.delete(2, doc.content.size - 2));
+    const deleted = state.doc;
+    undo(state, dispatch);
+    expect(state.doc.eq(doc)).toBe(true);
+    redo(state, dispatch);
+    expect(state.doc.eq(deleted)).toBe(true);
+    undo(state, dispatch);
+    expect(state.doc.eq(doc)).toBe(true);
+    expect(undo(state)).toBe(false);
   });
 
   it('finds a refused value between equal neighbors', () => {

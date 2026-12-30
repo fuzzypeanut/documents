@@ -1,6 +1,6 @@
 import { Fragment, type Node as PMNode } from 'prosemirror-model';
 import { imageSourceAllowed } from './input';
-import { MAX_PICTURE, pictureStored } from './stored';
+import { pictureStored } from './stored';
 
 export async function bitmap(source: Blob | string): Promise<ImageBitmap | null> {
   try {
@@ -22,13 +22,13 @@ export async function bitmap(source: Blob | string): Promise<ImageBitmap | null>
   return null;
 }
 
-/** The pictures of one edit can have this much base64 text, so that the edit fits in one request. */
-export const EDIT_PICTURES = 3_500_000;
+/** A picture can have this much base64 text in an edit, so that it fits in one request. */
+export const EDIT_PICTURE = 3_500_000;
 
 export interface StoredPicture { src: string; width: number; height: number }
 
 /** The picture as PNG, with the size it had, or null if it cannot be read. It gets fewer pixels when its text is over the limit. */
-export async function storedPicture(source: Blob | string, limit = MAX_PICTURE): Promise<StoredPicture | null> {
+export async function storedPicture(source: Blob | string, limit = EDIT_PICTURE): Promise<StoredPicture | null> {
   if (typeof source === 'string') {
     const [, type, data] = /^data:(image\/[a-z]+);base64,([a-z0-9+/]+=*)$/i.exec(source) ?? [];
     if (!data) return null;
@@ -48,49 +48,37 @@ export async function storedPicture(source: Blob | string, limit = MAX_PICTURE):
       drawing.drawImage(image, 0, 0, canvas.width, canvas.height);
       const src = canvas.toDataURL('image/png');
       if (src.length <= limit) return pictureStored(src) ? { src, width, height } : null;
-      if (canvas.width === 1 && canvas.height === 1) return null;
       scale *= Math.min(0.9, Math.sqrt(limit / src.length));
     }
   } finally { image.close(); }
 }
 
-function sourcesOf(content: Fragment): string[] {
-  const sources: string[] = [];
-  content.descendants(node => { if (node.type.name === 'image') sources.push(node.attrs.src); });
-  return sources;
-}
-
-const total = (sources: string[]) => sources.reduce((sum, source) => sum + source.length, 0);
-
-/** Whether every picture can be stored as it is, and all of them in one edit. */
-export function picturesStored(content: Fragment, limit = EDIT_PICTURES): boolean {
-  const sources = sourcesOf(content);
-  return total(sources) <= limit && sources.every(pictureStored);
+/** Whether every picture can be stored as it is. */
+export function picturesStored(content: Fragment, limit = EDIT_PICTURE): boolean {
+  let stored = true;
+  content.descendants(node => { if (node.type.name === 'image') stored &&= node.attrs.src.length <= limit && pictureStored(node.attrs.src); });
+  return stored;
 }
 
 /** The content with its pictures as the service stores them, and how many had to be left out. */
-export async function storedPictures(content: Fragment, limit = EDIT_PICTURES): Promise<{ content: Fragment; left: number }> {
-  const sources = sourcesOf(content);
-  const pictures = new Map<string, { src: string; width?: number; height?: number } | null>();
-  for (const source of sources) if (!pictures.has(source)) pictures.set(source, pictureStored(source) ? { src: source } : await storedPicture(source));
-  if (total(sources.map(source => pictures.get(source)?.src ?? '')) > limit) {
-    const share = Math.floor(limit / sources.length);
-    for (const [source, picture] of pictures) if (picture && picture.src.length > share) pictures.set(source, await storedPicture(source, share));
-  }
+export async function storedPictures(content: Fragment, limit = EDIT_PICTURE): Promise<{ content: Fragment; left: number }> {
   let left = 0;
-  const visit = (fragment: Fragment): Fragment => {
+  const visit = async (fragment: Fragment): Promise<Fragment> => {
     const nodes: PMNode[] = [];
-    fragment.forEach(node => {
-      if (node.type.name !== 'image') return void nodes.push(node.isText ? node : node.copy(visit(node.content)));
-      const picture = pictures.get(node.attrs.src);
-      if (!picture) return void left++;
-      // A picture with fewer pixels keeps its size on the page.
-      const size = node.attrs.width || node.attrs.height ? {} : { width: picture.width ?? null, height: picture.height ?? null };
-      nodes.push(node.type.create({ ...node.attrs, ...size, src: picture.src }, null, node.marks));
-    });
+    for (const node of fragment.content) {
+      const { src, width, height } = node.attrs;
+      if (node.type.name !== 'image') nodes.push(node.isText ? node : node.copy(await visit(node.content)));
+      else if (src.length <= limit && pictureStored(src)) nodes.push(node);
+      else {
+        const picture = await storedPicture(src, limit);
+        // A picture with fewer pixels keeps its size on the page.
+        if (picture) nodes.push(node.type.create({ ...node.attrs, ...(width || height ? {} : { width: picture.width, height: picture.height }), src: picture.src }, null, node.marks));
+        else left++;
+      }
+    }
     return Fragment.fromArray(nodes);
   };
-  return { content: visit(content), left };
+  return { content: await visit(content), left };
 }
 
 export const leftPictures = (count: number) =>

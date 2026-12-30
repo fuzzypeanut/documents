@@ -7,7 +7,7 @@ import type { LocalDraftJournal, RecoveredDraft } from '../integration/native/dr
 import { createCollabConnector } from '../engine/collab';
 import { isOutdated } from '../integration/native/collaboration';
 import { explained, IMPORT_TIMEOUT, isRefused, isTimeout } from '../integration/native/request';
-import { EDIT_PICTURES, leftPictures, storedPicture, storedPictures } from '../model/raster';
+import { leftPictures, storedPicture, storedPictures } from '../model/raster';
 import { MAX_PICTURE, storedContent } from '../model/stored';
 import { DocumentConflict } from '../integration/native/documents';
 import { imageSourceAllowed } from '../model/input';
@@ -250,7 +250,8 @@ export class AppState {
       },
       onImageFiles: (files, pos) => void this.insertImageFiles(files, pos),
       onPicturesLeft: (count) => this.toast(leftPictures(count), 'error'),
-      onRefused: this.services.native ? (reason) => this.toast(reason === 'size' ?
+      onRefused: this.services.native ? (reason, undoing) => this.toast(reason === 'size' ? undoing ?
+        'This is too large to bring back in one step. Version history can have an earlier version with it.' :
         'This is too large to save, so the change was not made. Make it in smaller parts, or use smaller pictures.' :
         'Documents cannot save this change, so it was not made. Everything else is unchanged.', 'error') : undefined,
       onContextMenu: (e) => {
@@ -842,8 +843,11 @@ export class AppState {
       auto: true,
       author: this.services.user,
     });
-    const restore = replaceDocument(docFromJSON(rev.content));
+    const earlier = docFromJSON(rev.content);
+    const restore = replaceDocument(earlier);
     this.editor.run((state, dispatch, view) => restore(state, dispatch && (tr => dispatch(allowReviewDecision(tr))), view));
+    // An edit that cannot be stored was not made, and the member was told.
+    if (!this.editor.state.doc.eq(earlier)) return;
     this.rename(rev.title);
     if (this.services.native && !await this.flushSave()) return;
     this.toast('Version restored. Use Undo to go back.');
@@ -964,7 +968,7 @@ export class AppState {
       }
       const alt = file.name.replace(/\.[^.]+$/, '');
       if (this.services.native) {
-        const image = await storedPicture(file, EDIT_PICTURES);
+        const image = await storedPicture(file);
         if (!image || !this.editor) {
           this.toast('Upload a PNG, JPEG, WebP, GIF or AVIF within the supported size.', 'error');
           continue;

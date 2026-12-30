@@ -3,7 +3,8 @@
  * that the tests of both sides read. The service refuses a whole edit when one value breaks a rule, and editing then stops.
  */
 import { Fragment, Slice, type Attrs, type Mark, type Node as PMNode } from 'prosemirror-model';
-import type { Step } from 'prosemirror-transform';
+import { Selection, type EditorState, type Transaction } from 'prosemirror-state';
+import { ReplaceStep, type Step } from 'prosemirror-transform';
 import { colorAllowed } from './input';
 import { PAPER_SIZES } from './page';
 import { schema } from './schema';
@@ -155,11 +156,45 @@ function nodeStored(node: PMNode, depth: number, from: number, to: number): bool
   return stored;
 }
 
+const stepSize = (step: Step) => bytes(JSON.stringify(step.toJSON()));
+
+function withoutPictures(content: Fragment): Fragment {
+  const nodes: PMNode[] = [];
+  content.forEach(node => { if (node.type.name !== 'image') nodes.push(node.isText ? node : node.copy(withoutPictures(node.content))); });
+  return Fragment.fromArray(nodes);
+}
+
+/**
+ * The same edit with a step for each picture where one step would be too large for a request, as when several pictures are
+ * pasted together, or come back with Undo or an earlier version.
+ */
+export function inSmallSteps(state: EditorState, tr: Transaction): Transaction {
+  if (!tr.steps.some(step => stepSize(step) > MAX_STEP)) return tr;
+  const next = state.tr;
+  for (const step of tr.steps) {
+    if (!(step instanceof ReplaceStep) || stepSize(step) <= MAX_STEP) {
+      next.step(step);
+      continue;
+    }
+    const { from, to, slice } = step;
+    next.step(new ReplaceStep(from, to, new Slice(withoutPictures(slice.content), slice.openStart, slice.openEnd)));
+    slice.content.descendants((node, pos) => {
+      const at = from + pos - slice.openStart;
+      if (node.type.name === 'image') next.step(new ReplaceStep(at, at, new Slice(Fragment.from(node), 0, 0)));
+    });
+  }
+  // Undo keeps its place in the history in the metadata.
+  Object.assign((next as unknown as { meta: object }).meta, (tr as unknown as { meta: object }).meta);
+  next.setTime(tr.time).setSelection(Selection.fromJSON(next.doc, tr.selection.toJSON()));
+  if (tr.storedMarks) next.setStoredMarks(tr.storedMarks);
+  return tr.scrolledIntoView ? next.scrollIntoView() : next;
+}
+
 /** Why the service would refuse an edit of this member, or null. Only what the edit changed is checked. */
 export function refusal(before: PMNode, after: PMNode, steps: readonly Step[]): 'size' | 'content' | null {
   let sent = 0;
   for (const step of steps) {
-    const size = bytes(JSON.stringify(step.toJSON()));
+    const size = stepSize(step);
     if (size > MAX_STEP) return 'size';
     sent += size;
   }

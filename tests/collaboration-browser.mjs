@@ -167,6 +167,42 @@ async function paste() {
   }
   console.log('PASS the service stores every paste, and both members go on editing: '+cases.length+' cases');
 
+  // Pictures that are too large for one request together come back with Undo, and from the version history.
+  {
+    const id=await start();
+    await type(owner,' photos');
+    for (let count=1;count<=2;count++) {
+      await (inFirefox?real:event)(cases.findIndex(([name])=>name==='a photo of many bytes'));
+      await owner.waitForFunction(count=>document.querySelectorAll('.fp-documents-host .fp-editor canvas[data-ready=true]').length===count,count,{timeout:20_000});
+    }
+    const pictures=async count=>{
+      for (let attempt=0;attempt<80;attempt++) {
+        const text=JSON.stringify((await call(peer,at(id))).data.content);
+        if ((text.match(/data:image\/png;base64,iVBOR/g) ?? []).length===count) return text.length;
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+      throw new Error(count+' pictures are not stored');
+    };
+    assert.ok(await pictures(2)>4_000_000);
+    await editor(owner).press('Control+a');
+    await owner.keyboard.press('Delete');
+    await pictures(0);
+    await owner.keyboard.press('Control+z');
+    await pictures(2);
+    await peer.waitForFunction(()=>document.querySelectorAll('.fp-documents-host .fp-editor canvas[data-ready=true]').length===2,undefined,{timeout:20_000});
+    await editor(owner).press('Control+a');
+    await owner.keyboard.press('Delete');
+    await pictures(0);
+    await opening(owner,id);
+    await owner.getByRole('button',{name:'Version history'}).click();
+    await owner.locator('.rev-main').first().click();
+    await owner.waitForFunction(()=>document.querySelectorAll('.preview-page canvas[data-ready=true]').length===2,undefined,{timeout:20_000});
+    await owner.getByRole('button',{name:/^Restore/}).first().click();
+    await pictures(2);
+    await saved(owner);
+    console.log('PASS large pictures come back together with Undo, and from the version history');
+  }
+
   // What a member types is refused in the dialog, or taken back with a notice.
   const id=await start();
   await owner.keyboard.press('Control+k');

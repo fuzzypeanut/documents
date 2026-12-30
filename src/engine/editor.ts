@@ -12,7 +12,7 @@ import { columnResizing, tableEditing, fixTables } from 'prosemirror-tables';
 import { Slice, type Node as PMNode } from 'prosemirror-model';
 import { picturesStored, storedPictures } from '../model/raster';
 import { schema } from '../model/schema';
-import { refusal, storedSlice } from '../model/stored';
+import { inSmallSteps, refusal, storedSlice } from '../model/stored';
 import { autoformat } from './inputRules';
 import { baseKeys, leaveWithEscape, structuralKeymap } from './keymap';
 import { findPlugin } from './find';
@@ -37,7 +37,7 @@ export interface EditorOptions {
   /** Pictures in pasted content that cannot be stored were left out. */
   onPicturesLeft?: (count: number) => void;
   /** An edit was not made because the service would refuse it. Without this, edits are not checked. */
-  onRefused?: (reason: 'size' | 'content') => void;
+  onRefused?: (reason: 'size' | 'content', undoing: boolean) => void;
   /** Gap between pages in px. */
   pageGap?: number;
 }
@@ -81,16 +81,19 @@ export class EditorController {
         image: (node, view, getPos) => new ImageView(node, view, getPos, opts.nativeImages),
       },
       dispatchTransaction: (transaction) => {
-        const tr = opts.reviewTransaction ? opts.reviewTransaction(this.view.state, transaction) : transaction;
+        let tr = opts.reviewTransaction ? opts.reviewTransaction(this.view.state, transaction) : transaction;
         if (!tr) return;
+        // Edits of others are stored already.
+        const checked = !!opts.onRefused && !tr.getMeta('collab$');
+        if (checked) tr = inSmallSteps(this.view.state, tr);
         const { state, transactions } = this.view.state.applyTransaction(tr);
-        // The last check before an edit is sent. Edits of others are stored already.
-        if (opts.onRefused && state.doc !== this.view.state.doc && !tr.getMeta('collab$')) {
+        // The last check before an edit is sent.
+        if (checked && state.doc !== this.view.state.doc) {
           const reason = refusal(this.view.state.doc, state.doc, transactions.flatMap(({ steps }) => steps));
           if (reason) {
             // Takes back what the browser has already drawn.
             this.view.updateState(this.view.state);
-            opts.onRefused(reason);
+            opts.onRefused!(reason, !!tr.getMeta('history$'));
             return;
           }
         }
