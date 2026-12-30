@@ -258,8 +258,12 @@ it('keeps a recovered draft until the member accepts that live content over the 
 it('keeps the place of the readers\' buttons when the source is gone', async () => {
   const sources = new ContentSources({ providers: async () => [], read: async () => answer('x'), pick: async () => null, open: async () => false });
   const view = new ContentView(S.node(CONTENT_NODE, { ...live }), sources, () => {}, () => {});
+  document.body.append(view.dom);
+  view.dom.querySelector('button')!.focus();
   await vi.waitFor(() => expect([...view.dom.querySelectorAll('button')].map((one) => [one.hidden, one.className])).toEqual([[false, 'is-gone'], [false, 'is-gone']]));
+  expect(document.activeElement).toBe(view.dom);
   view.destroy();
+  view.dom.remove();
 });
 
 it('keeps a fixed copy readable when its source is gone', async () => {

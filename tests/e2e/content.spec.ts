@@ -98,7 +98,7 @@ test('live content shows nothing without access and becomes fixed only as a new 
   expect(JSON.stringify(await elements(page))).not.toMatch(/Budget"|Row 1/);
   await page.evaluate(() => { (window as any).provider.access = false; });
   await page.getByRole('button', { name: 'Refresh' }).click();
-  await expect(page.locator('.fp-content')).toHaveText(/^Live content from Figures\./);
+  await expect(page.locator('.fp-content-note')).toHaveText(/^Live content from Figures\./);
   await expect(page.getByRole('cell')).toHaveCount(0);
   await page.evaluate(() => { (window as any).provider.access = true; });
   await page.getByRole('button', { name: 'Store a fixed copy' }).click();
@@ -182,6 +182,7 @@ test('the buttons of readers cover nothing, and the pages are the same with them
 test('a print from the menu of the browser says that it has live content', async ({ page }) => {
   await insert(page);
   await page.getByRole('radio', { name: 'Live content' }).check();
+  await page.getByRole('textbox', { name: /^Description/ }).fill('Our budget');
   await placed(page);
   await page.evaluate(() => {
     (window as any).fpDocs.mode = 'viewing';

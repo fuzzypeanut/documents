@@ -64,6 +64,11 @@ export class ContentView implements NodeView {
     refresh.textContent = 'Refresh';
     refresh.hidden = !element.live;
     open.textContent = 'Open in ' + element.source;
+    if (gone && this.actions.contains(document.activeElement)) {
+      // A hidden button cannot keep the focus.
+      this.dom.tabIndex = -1;
+      this.dom.focus({ preventScroll: true });
+    }
     for (const button of [refresh, open]) button.classList.toggle('is-gone', gone);
   }
 
