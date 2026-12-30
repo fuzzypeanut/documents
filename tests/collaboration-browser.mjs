@@ -328,24 +328,24 @@ async function paste() {
       }
       throw new Error(pictures+' pictures are not stored');
     };
-    for (const restoring of [false,true]) {
+    for (const [amount,restoring] of [[20,false],[20,true],[40,false],[40,true]]) {
       const id=(await call(owner,'/documents','POST',{title:'Many pictures',content:{type:'doc',
-        content:many.map(src=>({type:'paragraph',content:[{type:'image',attrs:{src}}]}))}})).data.id;
+        content:many.slice(0,amount).map(src=>({type:'paragraph',content:[{type:'image',attrs:{src}}]}))}})).data.id;
       await grant(owner,id,'editor');
       await opening(owner,id);
-      // The first edit gets a copy of the forty pictures. The next regular copy is five minutes later.
+      // The first edit gets a copy of these pictures. The next regular copy is five minutes later.
       await editor(owner).press('Control+End');
       await owner.keyboard.type('new');
       await saved(owner);
       await event(cases.findIndex(([name])=>name==='PNG'));
-      await stored(id,41);
+      await stored(id,amount+1);
       await owner.waitForTimeout(1000);
       if (restoring) {
         await owner.getByRole('button',{name:'Version history'}).click();
         await owner.locator('.rev-main').last().click();
         await owner.getByRole('button',{name:/^Restore/}).first().click();
         await saved(owner);
-        await stored(id,40);
+        await stored(id,amount);
       } else {
         await editor(owner).press('Control+a');
         await owner.keyboard.press('Delete');
@@ -355,15 +355,15 @@ async function paste() {
       const versions=(await call(owner,at(id)+'&history=true')).data.items;
       const counts=[];
       for (const {version} of versions) counts.push(count(await content(id,'&revision='+version)));
-      assert.ok(counts.includes(41),'the history has all pictures, and not only '+counts);
+      assert.ok(counts.includes(amount+1),'the history has all pictures, and not only '+counts);
       await opening(owner,id);
       await owner.getByRole('button',{name:'Version history'}).click();
-      await owner.locator('.rev-main').nth(counts.indexOf(41)).click();
-      await owner.waitForFunction(()=>document.querySelectorAll('.preview-page canvas[data-ready=true]').length===41,undefined,{timeout:60_000});
+      await owner.locator('.rev-main').nth(counts.indexOf(amount+1)).click();
+      await owner.waitForFunction(pictures=>document.querySelectorAll('.preview-page canvas[data-ready=true]').length===pictures,amount+1,{timeout:60_000});
       await owner.getByRole('button',{name:/^Restore/}).first().click();
-      await stored(id,41);
+      await stored(id,amount+1);
       await saved(owner);
-      console.log('PASS the history has forty-one pictures from before '+(restoring?'an earlier version was restored':'everything was deleted')+', and the page can close at once');
+      console.log('PASS the history has all '+(amount+1)+' pictures from before '+(restoring?'an earlier version was restored':'everything was deleted')+', and the page can close at once');
     }
   }
 
