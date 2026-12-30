@@ -1,15 +1,15 @@
-import { StyledParser, hasTable, pastedMarkup } from './paste';
+import { StyledParser, convertPictures, hasOtherPictures, hasTable, levels, pastedMarkup } from './paste';
 /**
  * EditorController: owns the ProseMirror view and exposes a small, framework-neutral API.
  * The Svelte UI talks to the editor only through this class and the commands in ./commands.
  */
-import { EditorState, type Command, type Plugin, type Transaction } from 'prosemirror-state';
+import { EditorState, TextSelection, type Command, type Plugin, type Transaction } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { history, undo, redo, undoDepth, redoDepth, closeHistory } from 'prosemirror-history';
 import { dropCursor } from 'prosemirror-dropcursor';
 import { gapCursor } from 'prosemirror-gapcursor';
 import { columnResizing, tableEditing, fixTables } from 'prosemirror-tables';
-import type { Node as PMNode } from 'prosemirror-model';
+import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { schema } from '../model/schema';
 import { autoformat } from './inputRules';
 import { baseKeys, leaveWithEscape, structuralKeymap } from './keymap';
@@ -32,9 +32,14 @@ export interface EditorOptions {
   /** Called for image files pasted or dropped; resolve with nothing to ignore. */
   onImageFiles?: (files: File[], pos: number | null) => void;
   onContextMenu?: (event: MouseEvent) => void;
+  /** Pictures in pasted content that cannot be stored were left out. */
+  onPicturesLeft?: (count: number) => void;
   /** Gap between pages in px. */
   pageGap?: number;
 }
+
+/** The service stores at most this many levels. */
+const MAX_LEVELS = 48;
 
 export function createEditorState(doc: PMNode, plugins: Plugin[]): EditorState {
   let state = EditorState.create({ doc, plugins });
@@ -82,20 +87,32 @@ export class EditorController {
       },
       transformPastedHTML: pastedMarkup,
       clipboardParser: StyledParser.for(schema),
+      transformPasted: (slice, view) => {
+        if (view.state.selection.$from.depth + levels(slice.content) <= MAX_LEVELS) return slice;
+        const lines = slice.content.textBetween(0, slice.content.size, '\n', (leaf) => (leaf.type.name === 'hard_break' ? '\n' : '')).split('\n');
+        return new Slice(Fragment.from(lines.map((line) => schema.node('paragraph', null, line ? schema.text(line) : undefined))), 1, 1);
+      },
       handlePaste: (view, event) => {
-        if (hasTable(event.clipboardData?.getData('text/html') ?? '')) return false;
+        const html = event.clipboardData?.getData('text/html') ?? '';
         const files = Array.from(event.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'));
-        if (files.length && opts.onImageFiles) {
+        if (files.length && opts.onImageFiles && !hasTable(html)) {
           opts.onImageFiles(files, null);
           return true;
         }
-        return false;
+        if (!opts.nativeImages || !hasOtherPictures(html)) return false;
+        void this.pasteMarkup(html);
+        return true;
       },
       handleDrop: (view, event) => {
+        const html = view.dragging ? '' : ((event as DragEvent).dataTransfer?.getData('text/html') ?? '');
         const files = Array.from((event as DragEvent).dataTransfer?.files ?? []).filter((f) => f.type.startsWith('image/'));
         if (files.length && opts.onImageFiles) {
           const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? null;
           opts.onImageFiles(files, pos);
+          return true;
+        }
+        if (opts.nativeImages && hasOtherPictures(html)) {
+          void this.pasteMarkup(html, view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos);
           return true;
         }
         return false;
@@ -128,6 +145,18 @@ export class EditorController {
         },
       },
     });
+  }
+
+  /** Pastes markup after its pictures have the form that the service stores. */
+  async pasteMarkup(html: string, pos?: number) {
+    let left = 0;
+    if (this.opts.nativeImages && hasOtherPictures(html)) ({ html, left } = await convertPictures(html));
+    if (this.view.isDestroyed || !this.view.editable) return;
+    const { doc, tr } = this.view.state;
+    if (pos !== undefined && pos <= doc.content.size) this.view.dispatch(tr.setSelection(TextSelection.near(doc.resolve(pos))));
+    this.view.focus();
+    this.view.pasteHTML(html);
+    if (left) this.opts.onPicturesLeft?.(left);
   }
 
   get state(): EditorState {

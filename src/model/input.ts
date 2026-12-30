@@ -8,8 +8,14 @@ export function imageSourceAllowed(source: unknown): source is string {
     /^data:image\/(?:(?:png|jpeg|gif|webp|avif|svg\+xml);base64,[a-z0-9+/]+=*|svg\+xml;utf8,[a-z0-9%!'()*._~-]+)$/i.test(source);
 }
 
+/** The address of a link as the service stores it. Null for others, such as an address that depends on the page it came from. */
+export function linkAddress(value: string | null): string | null {
+  const address = value?.trim().replace(/^[a-z]+:/i, scheme => scheme.toLowerCase()) ?? '';
+  return /^(?:#|https?:|mailto:|tel:)/.test(address) && !/[\x00-\x1f\x7f-\x9f]/.test(address) && new TextEncoder().encode(address).length <= 2048 ? address : null;
+}
+
 export function colorAllowed(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 80 && /^(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.,% /]+\)|hsla?\([\d.,% /]+\))$/i.test(value);
+  return typeof value === 'string' && value.length <= 80 && /^(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})|[a-z]+|rgba?\([\d.,% /]+\)|hsla?\([\d.,% /]+\))$/i.test(value);
 }
 
 function record(value: unknown): Record<string, unknown> {

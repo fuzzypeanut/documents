@@ -8,6 +8,7 @@ import { createCollabConnector } from '../engine/collab';
 import { isOutdated } from '../integration/native/collaboration';
 import { explained, IMPORT_TIMEOUT, isRefused, isTimeout } from '../integration/native/request';
 import { bitmap } from '../model/raster';
+import { leftPictures, storePictures } from '../engine/paste';
 import { DocumentConflict } from '../integration/native/documents';
 import { imageSourceAllowed } from '../model/input';
 /**
@@ -248,6 +249,7 @@ export class AppState {
         onLayout(l);
       },
       onImageFiles: (files, pos) => void this.insertImageFiles(files, pos),
+      onPicturesLeft: (count) => this.toast(leftPictures(count), 'error'),
       onContextMenu: (e) => {
         this.contextMenu = { x: e.clientX, y: e.clientY };
       },
@@ -917,6 +919,8 @@ export class AppState {
     const keepOriginal = ['docx','odt'].includes(format.id) ? {label:'Download original',run:()=>downloadOriginal(file)} : undefined;
     try {
       const result = await format.import(file, file.name);
+      const left = this.services.native ? await storePictures(result.content as Parameters<typeof storePictures>[0]) : 0;
+      if (left) result.warnings = [...(result.warnings ?? []), leftPictures(left)];
       // The open document stays editable during a long conversion.
       if (!await this.flushSave()) return this.toast(unsaved, 'error', keepOriginal);
       if (result.warnings?.length && !window.confirm(result.warnings.join("\n") + "\n\nContinue importing?")) {
@@ -1037,9 +1041,7 @@ export class AppState {
         for (const item of items) {
           const image = item.types.find((t) => t.startsWith('image/'));
           if (item.types.includes('text/html')) {
-            const html = await (await item.getType('text/html')).text();
-            view.focus();
-            view.pasteHTML(html);
+            await this.editor.pasteMarkup(await (await item.getType('text/html')).text());
             return;
           }
           if (image) {

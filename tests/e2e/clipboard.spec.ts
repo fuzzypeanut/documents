@@ -1,4 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { MOD, blank, docJSON } from './fixtures';
 
 /** SHELL_CSP of components/gateway/src/browser.rs in the platform: it leaves the style attributes of parsed markup empty. */
@@ -69,6 +71,22 @@ test('cells from LibreOffice, and a row with its own background', async ({ page 
   expect(three).toMatchObject({ text: '3', align: 'right', background: 'rgb(238, 238, 238)', marks: {} });
 });
 
+test('what LibreOffice puts on the clipboard', async ({ page }) => {
+  // Taken from the clipboard of LibreOffice 26.8.
+  const sample = (name: string) => readFileSync(join(process.cwd(), 'tests/e2e/samples', name), 'utf8');
+  await paste(page, sample('libreoffice-calc.html'), 'Budget 2027', true);
+  const calc = (await table(page))!;
+  expect(calc[0]).toMatchObject([{ text: 'Budget 2027', align: 'center', background: 'rgb(26, 115, 232)', span: [1, 2], marks: { bold: true, color: 'rgb(255, 255, 255)' } }]);
+  expect(calc[2][0]).toMatchObject({ text: 'Food', align: 'left', marks: { italic: true, underline: true, strike: true } });
+  expect(calc[2][1]).toMatchObject({ text: '300', align: 'right', background: 'rgb(183, 225, 205)', marks: { fontSize: 13.5 } });
+  await page.goto('about:blank');
+  await blank(page);
+  await paste(page, sample('libreoffice-writer.html'), 'Name');
+  expect((await table(page))!.map((row) => row.map((c) => [c.type, c.text.trim(), c.align, c.background]))).toEqual([
+    [['table_header', 'Name', 'center', 'rgb(255, 238, 170)'], ['table_header', 'Sum', 'right', 'rgb(255, 238, 170)']],
+    [['table_cell', 'Tea', null, null], ['table_cell', '2.50', 'right', null]], [['table_cell', 'Milk', null, null], ['table_cell', '1.20', 'right', null]]]);
+});
+
 test('a table copied in Documents is the same after pasting', async ({ page }) => {
   await paste(page, '<table><tr><th><p>Head</p></th><th><p style="text-align:right">Sum</p></th></tr><tr><td style="background-color:#ffeeaa"><p>one <strong>two</strong></p></td><td style="text-align:center"><p>a</p><p style="text-align:right">b</p></td></tr></table>');
   const first = await table(page);
@@ -88,6 +106,54 @@ test('formatted text keeps its formatting', async ({ page }) => {
   const [, paragraph] = ((await docJSON(page)) as Json).content!;
   expect(paragraph.attrs).toMatchObject({ align: 'center', indent: 36 });
   expect(paragraph.content![0].marks!.map((m) => m.type).sort()).toEqual(['bold', 'color', 'highlight']);
+});
+
+test('links and nesting that the service refuses stay as text', async ({ page }) => {
+  const links = ['../page.html', 'file:///C:/x.xlsx', 'ftp://example.test/a', 'HTTPS://example.test/B', 'mailto:a@example.test', '#part', 'https://example.test/' + 'a'.repeat(2100)];
+  await paste(page, '<p>start</p><p>' + links.map((href, i) => `<a href="${href}" title="${'t'.repeat(3000)}">link${i}</a> `).join('') + '</p><p>end</p>');
+  const [, paragraph] = ((await docJSON(page)) as Json).content!;
+  expect(textOf(paragraph)).toBe('link0 link1 link2 link3 link4 link5 link6');
+  const kept = paragraph.content!.flatMap((n) => (n.marks ?? []).map((m) => m.attrs));
+  expect(kept.map((a) => a.href)).toEqual(['https://example.test/B', 'mailto:a@example.test', '#part']);
+  expect(Math.max(...kept.map((a) => a.title.length))).toBeLessThanOrEqual(2048);
+
+  await page.keyboard.press('Enter');
+  await paste(page, '<ul><li>'.repeat(40) + 'deep' + '</li></ul>'.repeat(40));
+  const depth = (node: Json): number => 1 + Math.max(0, ...(node.content ?? []).map(depth));
+  const stored = (await docJSON(page)) as Json;
+  expect(depth(stored)).toBeLessThanOrEqual(49);
+  expect(textOf(stored)).toContain('deep');
+});
+
+test('pictures in pasted markup are stored as PNG, and others are left out with a notice', async ({ page }) => {
+  // As in the workspace. The standalone editor keeps pictures as they are.
+  await page.evaluate(() => { (window as any).fpDocs.editor.opts.nativeImages = true; });
+  const [jpeg, webp] = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    [canvas.width, canvas.height] = [30, 20];
+    canvas.getContext('2d')!.fillRect(0, 0, 30, 20);
+    return ['image/jpeg', 'image/webp'].map((type) => canvas.toDataURL(type));
+  });
+  expect([jpeg.slice(0, 15), webp.slice(0, 15)]).toEqual(['data:image/jpeg', 'data:image/webp']);
+  const svg = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64');
+  const huge = Buffer.from(PIXEL, 'base64');
+  huge.writeUInt32BE(7000, 16);
+  const pictures = [jpeg, webp, 'data:image/png;base64,' + PIXEL, svg, 'data:image/png;base64,' + huge.toString('base64'), 'data:image/jpeg;base64,AAAA'];
+  await paste(page, '<p>before ' + pictures.map((src) => `<img src="${src}" width="99999" alt="${'a'.repeat(3000)}" data-wrap="x">`).join('') + ' after</p>');
+  await expect(page.getByText('3 pictures were left out.', { exact: false })).toBeVisible();
+  const images = ((await docJSON(page)) as Json).content!.flatMap((p) => p.content ?? []).filter((n) => n.type === 'image').map((n) => n.attrs);
+  expect(images).toHaveLength(3);
+  for (const { src, alt, width, wrap } of images) {
+    expect(src).toMatch(/^data:image\/png;base64,iVBOR/);
+    expect([alt.length <= 2048, width, wrap]).toEqual([true, null, 'inline']);
+  }
+  await expect(page.locator('.fp-editor .fp-image canvas')).toHaveCount(3);
+});
+
+test('a table without text that holds a picture gives way to the picture', { tag: '@pictures' }, async ({ page }) => {
+  await paste(page, '<table><tr><td><img src="https://example.test/a.png"></td></tr></table>', '', true);
+  await expect(page.locator('.fp-editor .fp-image')).toHaveCount(1);
+  expect(await table(page)).toBeUndefined();
 });
 
 test('a picture is still pasted as a picture', { tag: '@pictures' }, async ({ page }) => {

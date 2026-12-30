@@ -1,4 +1,4 @@
-import { colorAllowed, imageSourceAllowed } from './input';
+import { colorAllowed, imageSourceAllowed, linkAddress } from './input';
 /**
  * The document schema. Pure data: no DOM access beyond toDOM/parseDOM specs, so it runs in Node tests.
  */
@@ -51,6 +51,11 @@ function parseParagraphAttrs(dom: HTMLElement, style: ParagraphStyleId): Paragra
     spaceBefore: parseLength(s.paddingTop),
     spaceAfter: parseLength(s.paddingBottom),
   };
+}
+
+/** At most 2048 bytes, as the service stores it. */
+function shortText(value: string | null): string | null {
+  return value === null ? null : value.replace(/\0/g, '').slice(0, 682);
 }
 
 function storedListStyle(dom: HTMLElement): string | null {
@@ -149,10 +154,14 @@ const nodes: Record<string, NodeSpec> = {
         getAttrs(dom: HTMLElement) {
           const img = dom as HTMLImageElement;
           if (!imageSourceAllowed(img.getAttribute('src'))) return false;
-          const w = parseFloat(img.style.width) || parseFloat(img.getAttribute('width') || '') || null;
-          const h = parseFloat(img.style.height) || parseFloat(img.getAttribute('height') || '') || null;
-          const wrap = img.getAttribute('data-wrap') || (img.style.float === 'left' ? 'left' : img.style.float === 'right' ? 'right' : 'inline');
-          return { src: img.getAttribute('src'), alt: img.getAttribute('alt') || '', title: img.getAttribute('title'), width: w, height: h, wrap };
+          const size = (value: string, attribute: string) => {
+            const n = parseFloat(value) || parseFloat(img.getAttribute(attribute) || '');
+            return n >= 1 && n <= 10_000 ? n : null;
+          };
+          const w = size(img.style.width, 'width');
+          const h = size(img.style.height, 'height');
+          const wrap = /^(?:inline|left|right|block)$/.exec(img.getAttribute('data-wrap') ?? '')?.[0] ?? (img.style.float === 'left' ? 'left' : img.style.float === 'right' ? 'right' : 'inline');
+          return { src: img.getAttribute('src'), alt: shortText(img.getAttribute('alt')) ?? '', title: shortText(img.getAttribute('title')), width: w, height: h, wrap };
         },
       },
     ],
@@ -266,8 +275,8 @@ const marks: Record<string, MarkSpec> = {
       {
         tag: 'a[href]',
         getAttrs: (dom: HTMLElement) => {
-          const href = dom.getAttribute('href') || '';
-          return UNSAFE_URL.test(href) ? false : { href, title: dom.getAttribute('title') };
+          const href = linkAddress(dom.getAttribute('href'));
+          return href ? { href, title: shortText(dom.getAttribute('title')) } : false;
         },
       },
     ],
