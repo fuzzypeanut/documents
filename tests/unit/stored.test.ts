@@ -7,7 +7,7 @@ import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { normalizeUrl } from '../../src/engine/commands';
 import { schema } from '../../src/model/schema';
 import { plainColor } from '../../src/model/input';
-import { inSmallSteps, refusal, storedSlice, valueStored } from '../../src/model/stored';
+import { inSmallSteps, MAX_PICTURE, refusal, storedSlice, valueStored } from '../../src/model/stored';
 
 const p = (...content: PMNode[]) => schema.node('paragraph', null, content);
 const linked = (href: string, title: string | null = null) => schema.text('text', [schema.mark('link', { href, title })]);
@@ -23,6 +23,11 @@ describe('what the service stores', () => {
     const examples = JSON.parse(readFileSync(join(process.cwd(), 'backend/stored-values.json'), 'utf8'));
     const differ = examples.filter(({ kind, key, value, repeat, stored }: any) => valueStored(kind, key, repeat ? value + 'é'.repeat(repeat) : value) !== stored);
     expect(differ).toEqual([]);
+  });
+
+  it('reads a picture of the largest size', () => {
+    const source = 'data:image/png;base64,' + btoa('\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x10\0\0\0\x0c\0').padEnd(MAX_PICTURE, 'A');
+    expect([valueStored('image', 'src', source), valueStored('image', 'src', source + '!'), valueStored('image', 'src', source.padEnd(MAX_PICTURE + 26, 'A'))]).toEqual([true, false, false]);
   });
 
   it('changes foreign content to what is stored', () => {

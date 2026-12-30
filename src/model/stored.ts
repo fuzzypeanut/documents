@@ -36,7 +36,7 @@ export function linkAddress(value: unknown): string | null {
 /** A PNG of at most 15 MiB, 6000 pixels on each side and 16 million pixels. */
 export function pictureStored(source: unknown): source is string {
   if (typeof source !== 'string' || source.length > MAX_PICTURE + 22) return false;
-  const [, data] = /^data:image\/png;base64,([A-Za-z0-9+/]{32,}={0,2})$/.exec(source) ?? [];
+  const [, data] = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(source) ?? [];
   if (!data || data.length % 4) return false;
   const head = atob(data.slice(0, 32));
   if (!head.startsWith('\x89PNG\r\n\x1a\n\0\0\0\rIHDR')) return false;
