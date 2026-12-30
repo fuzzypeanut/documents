@@ -4,6 +4,7 @@ import { NodeSelection, TextSelection } from 'prosemirror-state';
 import { ContentError, type Content, type ContentProblem } from '../../../sdk-typescript/src/content';
 import { EditorController } from '../../src/engine/editor';
 import { ContentSources } from '../../../sdk-typescript/src/content-sources';
+import { insertContent } from '../../src/engine/commands';
 import { ContentView } from '../../src/engine/contentView';
 import { CONTENT_NODE, type InsertedContent } from '../../src/model/content';
 import ContentDialog from '../../src/ui/dialogs/ContentDialog.svelte';
@@ -84,6 +85,13 @@ it('never replaces what is selected, what others wrote there, or an element befo
   (await insert())();
   editor!.view.dispatch(editor!.state.tr.insertText('after'));
   expect(shown()).toEqual(['Hel dearlo', '#', '#', '', '#', 'typed world', '#', 'after']);
+  // Marks at the cursor do not go to the element.
+  editor!.destroy();
+  open(doc(p('First'), S.node('paragraph', null, [S.text('Hello world', [S.mark('bold')])])));
+  editor!.run(insertContent({ ...live }, TextSelection.create(editor!.state.doc, 13)));
+  editor!.view.dispatch(editor!.state.tr.insertText('typed'));
+  expect(shown()).toEqual(['First', 'Hello', '#', 'typed world']);
+  expect(editor!.state.doc.child(2).marks).toEqual([]);
 });
 
 it('stores no value of the source in a live element', async () => {

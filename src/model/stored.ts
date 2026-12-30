@@ -6,6 +6,7 @@ import { Fragment, Slice, type Attrs, type Mark, type Node as PMNode } from 'pro
 import { Selection, type EditorState, type Transaction } from 'prosemirror-state';
 import { ReplaceStep, type Step } from 'prosemirror-transform';
 import { colorAllowed } from './input';
+import { CONTENT_NODE } from './content';
 import { PAPER_SIZES } from './page';
 import { schema } from './schema';
 
@@ -158,14 +159,18 @@ function nodeStored(node: PMNode, depth: number, from: number, to: number): bool
 
 const stepSize = (step: Step) => bytes(JSON.stringify(step.toJSON()));
 
+/** Content of other applications is a block, so an empty paragraph keeps its place and every step leaves a valid document. */
 function withoutPictures(content: Fragment): Fragment {
   const nodes: PMNode[] = [];
-  content.forEach(node => { if (node.type.name !== 'image') nodes.push(node.isText ? node : node.copy(withoutPictures(node.content))); });
+  content.forEach(node => {
+    if (node.type.name === CONTENT_NODE) nodes.push(schema.node('paragraph'));
+    else if (node.type.name !== 'image') nodes.push(node.isText ? node : node.copy(withoutPictures(node.content)));
+  });
   return Fragment.fromArray(nodes);
 }
 
 /**
- * The same edit with a step for each picture where one step would be too large for a request, as when several pictures are
+ * The same edit with a step for each picture and each content of another application where one step would be too large for a request, as when several pictures are
  * pasted together, or come back with Undo or an earlier version.
  */
 export function inSmallSteps(state: EditorState, tr: Transaction): Transaction {
@@ -180,7 +185,8 @@ export function inSmallSteps(state: EditorState, tr: Transaction): Transaction {
     next.step(new ReplaceStep(from, to, new Slice(withoutPictures(slice.content), slice.openStart, slice.openEnd)));
     slice.content.descendants((node, pos) => {
       const at = from + pos - slice.openStart;
-      if (node.type.name === 'image') next.step(new ReplaceStep(at, at, new Slice(Fragment.from(node), 0, 0)));
+      const place = node.type.name === 'image' ? 0 : node.type.name === CONTENT_NODE ? 2 : null;
+      if (place !== null) next.step(new ReplaceStep(at, at + place, new Slice(Fragment.from(node), 0, 0)));
     });
   }
   // Undo keeps its place in the history in the metadata.

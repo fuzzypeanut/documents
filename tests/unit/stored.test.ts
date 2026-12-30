@@ -5,6 +5,7 @@ import { EditorState } from 'prosemirror-state';
 import { history, undo, redo } from 'prosemirror-history';
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { normalizeUrl } from '../../src/engine/commands';
+import { CONTENT_NODE } from '../../src/model/content';
 import { schema } from '../../src/model/schema';
 import { plainColor } from '../../src/model/input';
 import { inSmallSteps, refusal, storedSlice, valueStored } from '../../src/model/stored';
@@ -80,6 +81,31 @@ describe('what the service stores', () => {
     undo(state, dispatch);
     expect(state.doc.eq(doc)).toBe(true);
     expect(undo(state)).toBe(false);
+  });
+
+  it('brings large content of other applications back in steps that each leave a valid document', () => {
+    const element = (letter: string) => schema.node(CONTENT_NODE, { provider: 'org.example.sheets', source: 'Sheets', reference: 'a-1', alt: 'Chart', name: 'Chart',
+      takenAt: '2026-12-30T10:00:00.000Z', picture: { png: letter.repeat(2_600_000), width: 1, height: 1, scale: 1 } });
+    const cell = schema.node('table_cell', null, [element('C')]);
+    const item = schema.node('list_item', null, [p(), element('D')]);
+    for (const doc of [schema.node('doc', null, [element('A'), element('B')]),
+      schema.node('doc', null, [p(schema.text('one')), element('A'), schema.node('table', null, [schema.node('table_row', null, [cell])]), schema.node('bullet_list', null, [item]), element('B'), p(schema.text('end'))])]) {
+      let state = EditorState.create({ doc, plugins: [history()] });
+      const apply = (tr: EditorState['tr']) => {
+        const fitted = inSmallSteps(state, tr);
+        expect(fitted.doc.eq(tr.doc)).toBe(true);
+        expect(refusal(state.doc, fitted.doc, fitted.steps)).toBeNull();
+        for (const step of [...fitted.docs, fitted.doc]) step.check();
+        state = state.apply(fitted);
+      };
+      apply(state.tr.replaceWith(0, doc.content.size, p()));
+      undo(state, apply);
+      expect(state.doc.eq(doc)).toBe(true);
+      redo(state, apply);
+      // Restoring an earlier version.
+      apply(state.tr.replaceWith(0, state.doc.content.size, doc.content));
+      expect(state.doc.eq(doc)).toBe(true);
+    }
   });
 
   it('writes the colors of styles as the exports need them', () => {

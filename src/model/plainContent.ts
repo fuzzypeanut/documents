@@ -1,7 +1,9 @@
 /** Turns content of other applications into ordinary tables and pictures, for files that do not know the element. */
 import { Fragment, type Node as PMNode } from 'prosemirror-model';
 import type { Content, ContentTable } from '../../../sdk-typescript/src/content';
-import { CONTENT_NODE, pictureSource, pictureWidth, type InsertedContent } from './content';
+import { CONTENT_NODE, countContents, MAX_CONTENTS, pictureSource, pictureWidth, type InsertedContent } from './content';
+import { docFromJSON, docToJSON, type DocContentJSON } from './document';
+import { pageGeometry, type PageSetup } from './page';
 import { schema } from './schema';
 
 function paragraphs(text: string, align: string | undefined, marks: string[]): PMNode[] {
@@ -39,4 +41,11 @@ export function withoutContent(doc: PMNode, maxWidth: number, read: (element: In
     return changed ? node.copy(Fragment.from(children)) : node;
   };
   return visit(doc);
+}
+
+/** A recovery draft can have more elements than a document may. Those over the limit become ordinary content. */
+export function withinLimit(content: unknown): { content: DocContentJSON; many: boolean } {
+  const doc = docFromJSON(content, Infinity);
+  const many = countContents(doc) > MAX_CONTENTS;
+  return { many, content: docToJSON(many ? withoutContent(doc, pageGeometry(doc.attrs.page as PageSetup).contentWidth, (element) => element.alt, MAX_CONTENTS) : doc) };
 }

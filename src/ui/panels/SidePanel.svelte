@@ -40,8 +40,12 @@
     if (app.rightPanel === 'history' && app.docId) void loadRevisions();
   });
 
+  let asked = 0;
   async function openPreview(info: RevisionInfo) {
+    const turn = ++asked;
     const rev = await app.services.revisions.get(info.id);
+    // Another version was opened since.
+    if (turn !== asked) return;
     // The newest state changed since the list was loaded.
     if (!rev) return loadRevisions();
     // Nodes, not HTML: the Shell's policy drops the style attributes of parsed HTML.
@@ -163,7 +167,7 @@
     {#if p.live}
       <p class="sub">Live content of other applications shows what it holds today, not what it held in this version.</p>
     {/if}
-    <div class="preview-page fp-editor" {@attach (page) => { page.append(p.content); return () => { for (const view of p.views) view.destroy(); }; }}></div>
+    <div class="preview-page fp-editor" {@attach (page) => { page.replaceChildren(p.content); return () => { for (const view of p.views) view.destroy(); }; }}></div>
     {#snippet actions()}
       <button type="button" class="fp-btn fp-btn-text" onclick={() => (preview = null)}>Close</button>
       <button

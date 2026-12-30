@@ -439,7 +439,7 @@ export function insertContent(attrs: InsertedContent, selection?: Selection): Co
       const { tr } = state;
       const { $to } = selection ?? tr.selection;
       const node = S.nodes[CONTENT_NODE].create(attrs);
-      if ($to.parent.isTextblock) tr.setSelection(TextSelection.create(tr.doc, $to.pos)).replaceSelectionWith(node);
+      if ($to.parent.isTextblock) tr.setSelection(TextSelection.create(tr.doc, $to.pos)).replaceSelectionWith(node, false);
       else tr.insert($to.pos, node);
       let end = 0;
       tr.mapping.maps.at(-1)?.forEach((_from, _to, from, to) => tr.doc.nodesBetween(from, to, (one, pos) => { if (one === node) end = pos + 1; }));

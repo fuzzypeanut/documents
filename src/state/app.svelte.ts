@@ -25,7 +25,7 @@ import { insertContent, selectedContent, setContent } from '../engine/commands';
 import type { ContentAction } from '../engine/contentView';
 import { ContentSources, isContent, problemText, readingText, type Reading } from '../../../sdk-typescript/src/content-sources';
 import { CONTENT_NODE, fixedCopy, type InsertedContent } from '../model/content';
-import { withoutContent } from '../model/plainContent';
+import { withinLimit, withoutContent } from '../model/plainContent';
 import type { Content, ContentProvider } from '../../../sdk-typescript/src/content';
 import { setCommentHighlights } from '../engine/comments';
 import { clearFind } from '../engine/find';
@@ -527,7 +527,7 @@ export class AppState {
     if (!draft || !['owner','editor'].includes(this.role) || !await this.flushSave()) return;
     try {
       await this.journal?.authorizeRecovery();
-      const stored=createStoredDocument('Recovered document',attributeImportedReview(draft.content,this.services.user.id));
+      const stored=createStoredDocument('Recovered document',attributeImportedReview(withinLimit(draft.content).content,this.services.user.id));
       const title=[...draft.title].slice(0,56).join('').trim();
       if (title) stored.title='Recovered: '+title;
       const id=await this.services.documents.save(stored);
