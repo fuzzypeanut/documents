@@ -1,5 +1,5 @@
 import { Transform } from 'prosemirror-transform';
-import type { Node as PMNode } from 'prosemirror-model';
+import type { Node as PMNode, ResolvedPos } from 'prosemirror-model';
 import { docFromJSON, docToJSON, newId, type CommentThread } from '../../model/document';
 import { schema } from '../../model/schema';
 import { notSupported } from './common';
@@ -16,10 +16,21 @@ export function marker(node: PMNode) {
   return match ? { edge: match[1] as Edge, id: match[2] } : undefined;
 }
 
+/** Marks a comment that has a place but no text. */
+export const commentPoint = (id: string) => [commentMarker('start', id), commentMarker('end', id)];
+
+/** The word before a place in a paragraph, or else the one after it. */
+function wordAt($at: ResolvedPos) {
+  const text = $at.parent.textBetween(0, $at.parent.content.size, undefined, ' '), offset = $at.parentOffset;
+  const before = /\S{1,100}\s*$/.exec(text.slice(0, offset)), after = /\S{1,100}/.exec(text.slice(offset));
+  const start = $at.start() + (before ? before.index : offset + (after?.index ?? 0));
+  return [start, start + (before ? before[0].trimEnd() : after?.[0] ?? '').length];
+}
+
 export type OfficeNote = { body: string; author: string; date: string; parent?: string; resolved?: boolean };
 
 export function readNotes(doc: PMNode, notes: Map<string, OfficeNote>) {
-  const ranges = new Map<string, { start?: number; end?: number }>();
+  const ranges = new Map<string, { start?: number; end?: number; point?: boolean }>();
   const transform = new Transform(doc);
   const removals: number[] = [];
   doc.descendants((node, position) => {
@@ -28,6 +39,8 @@ export function readNotes(doc: PMNode, notes: Map<string, OfficeNote>) {
     const range = ranges.get(point.id) ?? {};
     if (range[point.edge] !== undefined) notSupported('duplicate Office comment anchors');
     range[point.edge] = position;
+    // Both marks side by side.
+    range.point = range.start !== undefined && range.end === range.start + 1;
     ranges.set(point.id, range);
     removals.push(position);
   });
@@ -45,8 +58,7 @@ export function readNotes(doc: PMNode, notes: Map<string, OfficeNote>) {
     if (note.parent) continue;
     const range = ranges.get(id);
     if (!range || range.start === undefined || range.end === undefined) return notSupported('unanchored Office comments');
-    const from = transform.mapping.map(range.start);
-    const to = transform.mapping.map(range.end);
+    const [from, to] = range.point ? wordAt(transform.doc.resolve(transform.mapping.map(range.start))) : [transform.mapping.map(range.start), transform.mapping.map(range.end)];
     const quote = transform.doc.textBetween(from, to, ' ').trim();
     if (!quote || from >= to || new TextEncoder().encode(quote).length > 800) {
       return notSupported('an empty or oversized Office comment anchor');
@@ -61,7 +73,7 @@ export function readNotes(doc: PMNode, notes: Map<string, OfficeNote>) {
     const parent = roots.get(note.parent);
     if (!parent || parent.replies.length >= 40) return notSupported('nested, orphaned or excessive Office replies');
     const range = ranges.get(id);
-    if (range && (range.start === undefined || range.end === undefined ||
+    if (range && !range.point && (range.start === undefined || range.end === undefined ||
       transform.mapping.map(range.start) !== parent.anchor!.from || transform.mapping.map(range.end) !== parent.anchor!.to)) {
       return notSupported('a reply with a different anchor');
     }

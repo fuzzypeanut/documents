@@ -1,7 +1,7 @@
 import {grid} from './table';
 import { authorOf, reviewRenderer, dateOf, RESTYLED_FORMATTING } from './review';
 import { docFromJSON } from '../../model/document';
-import { commentMarker, marker, markNotes, readNotes, type OfficeNote } from './notes';
+import { commentMarker, commentPoint, marker, markNotes, readNotes, type OfficeNote } from './notes';
 import JSZip from 'jszip';
 import {Mark,type Node as PMNode} from 'prosemirror-model';
 import {schema} from '../../model/schema';
@@ -233,13 +233,14 @@ export const odtFormat:DocumentFormat={
           case 'text:line-break':result.push(schema.node('hard_break'));break;
           case 'text:soft-page-break':break;
           case 'office:annotation':{
-            const name=attribute(element,'name')??'';
+            // A comment without a name has a place but no range.
+            const given=attribute(element,'name'), name=given??'point-'+notes.size;
             if(!/^[\w.-]{1,100}$/.test(name)||notes.has(name)||notes.size>=100) return notSupported('invalid OpenDocument comments');
             const paragraphs=children(element,'p');
             if(children(element).some(el=>!['creator','date','p'].includes(el.localName))||paragraphs.some(p=>children(p).length))
               return notSupported('formatted or threaded OpenDocument comments');
             notes.set(name,{parent:attribute(element,'parent-name'),resolved:attribute(element,'resolved')==='true',body:paragraphs.map(p=>p.textContent??'').join('\n'),author:child(element,'creator')?.textContent??'',date:child(element,'date')?.textContent??''});
-            result.push(commentMarker('start',name));
+            result.push(...given===undefined?commentPoint(name):[commentMarker('start',name)]);
             break;
           }
           case 'office:annotation-end':{
@@ -313,6 +314,7 @@ export const odtFormat:DocumentFormat={
       return type?{list:{type:type as ListMembership['type'],listStyle,order:Number(order)}}:notSupported('an invalid previous list');
     }
     const numbered=new Map<string,number>();
+    const outline=new Map((styles?descendants(styles,'outline-level-style'):[]).map(part=>[Number(attribute(part,'level')),part]));
     let sectionCount=0;
     async function blocks(parent:Element,depth=0,definition:Element|null=null,listName?:string):Promise<PMNode[]> {
       const result:PMNode[]=[];
@@ -323,6 +325,7 @@ export const odtFormat:DocumentFormat={
             const name=attribute(el,'style-name');
             const level=el.localName==='h'?count(attribute(el,'outline-level'),6):undefined;
             const {attrs,chain,defs}=paragraphAttributes(name,level,depth,definition);
+            if (level && attribute(outline.get(level)??null,'num-format')) warnings.add('The numbers of headings are not kept.');
             const master=chain.map(definition=>attribute(definition,'master-page-name')).filter(Boolean).at(-1);
             const section=master && currentMaster!==master && result.length>0;
             if (master && parent===body) {

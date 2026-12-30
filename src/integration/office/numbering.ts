@@ -40,8 +40,11 @@ export function wordNumbering(numbering: Element | null, warnings: Set<string>) 
   const instances = byId('num', 'numId');
   const abstracts = byId('abstractNum', 'abstractNumId');
   const val = (node: Element | null, name: string) => attribute(child(node, name), 'val');
-  /** `count` is false for the previous state of a tracked change, which must not advance the numbers. */
-  return (id: string, levelText: string | undefined, count: boolean): WordList => {
+  /**
+   * `count` is false for the previous state of a tracked change, which must not advance the numbers.
+   * `heading` says whether a heading has its numbering from its style or from the paragraph.
+   */
+  return (id: string, levelText: string | undefined, count: boolean, heading?: 'style' | 'paragraph'): WordList | null => {
     const level = Number(levelText ?? 0);
     const instance = instances.get(id) ?? null;
     const abstractId = val(instance, 'abstractNumId');
@@ -54,14 +57,23 @@ export function wordNumbering(numbering: Element | null, warnings: Set<string>) 
     const indentation = child(child(definition, 'pPr'), 'ind');
     const left = Number(attribute(indentation, 'left') ?? attribute(indentation, 'start') ?? NaN) / 20;
     const place = { level, key: id, ...(Number.isFinite(left) && { indent: left }) };
+    // Writer gives every heading such a numbering, which shows nothing.
+    if (format === 'none') {
+      if (marker.trim()) warnings.add('Text that Word puts before a paragraph instead of a number is not kept.');
+      return null;
+    }
+    // A numbered heading is no list item. The text between headings would end the list at each of them.
+    const chapter = heading === 'style' || (heading && !!child(definition, 'pStyle'));
+    if (chapter) warnings.add('The numbers of headings are not kept.');
+    if (chapter && !FORMATS[format]) return null;
     if (format === 'bullet') {
       if (!knownBullet(marker)) warnings.add('Some Word bullet symbols are replaced with the editor bullets.');
       return { ...place, type: 'bullet_list', listStyle: bulletStyle(marker), order: 1 };
     }
     if (!FORMATS[format]) return notSupported('custom Word list numbering');
-    if (marker !== `%${level + 1}.`) warnings.add('Word list numbers keep their order. Their punctuation may differ.');
+    if (!chapter && marker !== `%${level + 1}.`) warnings.add('Word list numbers keep their order. Their punctuation may differ.');
     const shown = FORMATS[format];
-    if (shown === 'decimal' && at(DEFAULT_NUMBERS, level) !== 'decimal') warnings.add('Nested Word numbers use the editor numbering for that level.');
+    if (!chapter && shown === 'decimal' && at(DEFAULT_NUMBERS, level) !== 'decimal') warnings.add('Nested Word numbers use the editor numbering for that level.');
     const counter = abstractId + ':' + level;
     const restart = val(override, 'startOverride') ?? (child(override, 'lvl') ? val(definition, 'start') : undefined);
     let order = counters.get(counter) ?? Number(val(definition, 'start') ?? 1);
@@ -72,7 +84,7 @@ export function wordNumbering(numbering: Element | null, warnings: Set<string>) 
       counters.set(counter, order + 1);
       for (let deeper = level + 1; deeper < LEVELS; deeper++) counters.delete(abstractId + ':' + deeper);
     }
-    return { ...place, type: 'ordered_list', listStyle: numberStyle(shown, level), order };
+    return chapter ? null : { ...place, type: 'ordered_list', listStyle: numberStyle(shown, level), order };
   };
 }
 
@@ -97,15 +109,15 @@ export function listBuilder() {
     flush,
     add(list: WordList, content: PMNode[]): PMNode[] {
       const done: PMNode[] = [];
-      if (list.level > stack.length) return notSupported('a Word list that skips a level');
-      while (stack.length > list.level + 1) close();
-      const current = stack[list.level];
-      if (current && (current.key !== list.key || current.list.type !== list.type)) {
-        const root = close();
-        if (root) done.push(root);
-      }
-      if (!stack[list.level]) stack.push({ key: list.key, list, items: [] });
-      stack[list.level].items.push(content);
+      const end = () => { const root = close(); if (root) done.push(root); };
+      while (stack.length && stack.at(-1)!.list.level > list.level) end();
+      const current = stack.at(-1);
+      if (current?.list.level === list.level && (current.key !== list.key || current.list.type !== list.type)) end();
+      // Word can start a list at a deeper level, for example after a paragraph. It keeps its place and its markers.
+      const skipped = list.level - (stack.at(-1)?.list.level === list.level ? stack.length - 1 : stack.length);
+      if (stack.at(-1)?.list.level !== list.level) stack.push({ key: list.key, items: [], list: skipped && list.type === 'ordered_list' ?
+        { ...list, listStyle: numberStyle(displayedNumber(list.listStyle, list.level), list.level - skipped) } : list });
+      stack.at(-1)!.items.push(skipped ? content.map(node => 'indent' in node.attrs ? node.type.create({ ...node.attrs, indent: node.attrs.indent + skipped * LIST_STEP }, node.content) : node) : content);
       return done;
     },
   };
