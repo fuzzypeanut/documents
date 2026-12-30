@@ -1,6 +1,9 @@
 import { imageSourceAllowed } from './input';
 
-export async function bitmap(source: Blob | string): Promise<ImageBitmap | null> {
+/** The longest side of a picture that another application may give. */
+export const MAX_CONTENT_SIDE = 8192;
+
+export async function bitmap(source: Blob | string, side = 6000): Promise<ImageBitmap | null> {
   try {
     if (typeof source === 'string') {
       if (!imageSourceAllowed(source)) return null;
@@ -12,7 +15,7 @@ export async function bitmap(source: Blob | string): Promise<ImageBitmap | null>
     }
     // The browser decoder parses the file without loading a URL or issuing a fetch.
     const image = await createImageBitmap(source);
-    if (image.width <= 6000 && image.height <= 6000 && image.width * image.height <= 16_000_000) return image;
+    if (image.width <= side && image.height <= side && image.width * image.height <= 16_000_000) return image;
     image.close();
   } catch {
     return null;

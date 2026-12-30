@@ -4,6 +4,7 @@ import { colorAllowed, imageSourceAllowed, linkAddress } from './input';
  */
 import { Schema, type NodeSpec, type MarkSpec, type Attrs, type DOMOutputSpec } from 'prosemirror-model';
 import { tableNodes } from 'prosemirror-tables';
+import { CONTENT_NODE, contentAttrs, contentRule, contentSpec, tableText, type InsertedContent } from './content';
 import { DEFAULT_HEADER_FOOTER, DEFAULT_PAGE } from './page';
 import { FONTS, fontStack, styleDef, type ParagraphStyleId } from './styles';
 import { pxToPt, round } from './units';
@@ -196,6 +197,20 @@ const nodes: Record<string, NodeSpec> = {
     toDOM: node => ['div', { class: 'fp-page-break', 'data-page-break': 'true',
       'data-section': node.attrs.section ? 'true' : null,
       'data-format-change': node.attrs.formatChange ? 'section' : null, title: node.attrs.section ? 'Section break' : 'Page break' }],
+  },
+
+  /** A table or picture of another application. Closed: only its attributes change. */
+  [CONTENT_NODE]: {
+    group: 'block',
+    atom: true,
+    draggable: true,
+    attrs: contentAttrs,
+    leafText: (node) => {
+      const { table, alt } = node.attrs as InsertedContent;
+      return table ? tableText(table) : alt;
+    },
+    parseDOM: [contentRule],
+    toDOM: contentSpec,
   },
 
   bullet_list: {

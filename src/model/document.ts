@@ -2,17 +2,26 @@
  * The persisted document format and helpers to convert between it and ProseMirror nodes.
  */
 import { Node as PMNode } from 'prosemirror-model';
+import { CONTENT_NODE } from './content';
 import { validatePage, validateTree } from './input';
 import { schema } from './schema';
 import { DEFAULT_HEADER_FOOTER, DEFAULT_PAGE, type HeaderFooterSetup, type PageSetup } from './page';
 
 export const FORMAT_VERSION = 1;
+/** For documents with content of another application. An editor that does not know it refuses the file clearly. */
+export const CONTENT_FORMAT_VERSION = 2;
+
+export function formatVersionOf(doc: PMNode): number {
+  let version = FORMAT_VERSION;
+  doc.descendants((node) => { if (node.type.name === CONTENT_NODE) version = CONTENT_FORMAT_VERSION; });
+  return version;
+}
 
 /**
  * The schema version that an editor and the service must share to edit a document together. An editor drops
  * attributes it does not know, so raise this and SCHEMA_VERSION in backend/collaboration.rs with every schema change.
  */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /** ProseMirror JSON of the document node. */
 export type DocContentJSON = { type: 'doc'; attrs?: Record<string, unknown>; content?: unknown[] };

@@ -113,7 +113,8 @@ impl office::Provider for App {
             FROM document_comment WHERE organization=$1 AND document_id=$2)::bigint FROM document WHERE organization=$1 AND id=$2")
             .bind(&who.organization_id).bind(resource.id).fetch_one(&mut **tx).await?;
         let _memory = json::WORK.reserve(Some(who.sub), reading(size as usize)).await.map_err(Fault::from)?;
-        let data: String = sqlx::query_scalar("SELECT json_build_object('format','fuzzypeanut-document','formatVersion',1,
+        let data: String = sqlx::query_scalar("SELECT json_build_object('format','fuzzypeanut-document','formatVersion',
+            CASE WHEN jsonb_path_exists(content,'$.**.type ? (@ == \"inserted_content\")') THEN 2 ELSE 1 END,
             'title',$3::text,'content',content,'comments',(SELECT coalesce(json_agg(data ORDER BY position),'[]')
                 FROM document_comment WHERE organization=$1 AND document_id=$2))::text FROM document WHERE organization=$1 AND id=$2")
             .bind(&who.organization_id).bind(resource.id).bind(&resource.title).fetch_one(&mut **tx).await?;

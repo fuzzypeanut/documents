@@ -205,7 +205,7 @@ async function sharedEditor(service = {}) {
   await page.evaluate(async service => {
     const {mount} = await import('/main.js');
     const id = crypto.randomUUID();
-    window.service = {schemaVersion:1, ...service}; window.writes = [];
+    window.service = {schemaVersion:2, ...service}; window.writes = [];
     const fail = (status, code) => { throw Object.assign(new Error(code), {status, code}); };
     await mount(document.querySelector('main'), {
       organization:'example', location:'/document/' + id, user:{actorId:'one'}, navigate:()=>true,
@@ -243,7 +243,7 @@ async function leaving(page, leave) {
 async function outdated() {
   // A reader learns it from the next update, without losing anything.
   const idle = await sharedEditor();
-  await serve(idle.page, {schemaVersion:2});
+  await serve(idle.page, {schemaVersion:3});
   await idle.reload.waitFor();
   await locked(idle.page);
   assert.equal(await idle.page.getByRole('button', {name:'Download a copy'}).count(), 0);
@@ -253,7 +253,7 @@ async function outdated() {
   await busy.editor.click();
   await busy.page.keyboard.insertText('Unsent');
   await busy.reload.waitFor();
-  assert.equal(await busy.page.evaluate(() => window.writes[0].schemaVersion), 1);
+  assert.equal(await busy.page.evaluate(() => window.writes[0].schemaVersion), 2);
   const message = busy.page.getByText(/Download a copy to keep your unsent changes, then reload/);
   await message.waitFor();
   await message.waitFor({state:'detached'});

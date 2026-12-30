@@ -7,6 +7,7 @@
  */
 import type { Step } from 'prosemirror-transform';
 import type { Node as PMNode } from 'prosemirror-model';
+import type { Content, ContentProvider } from '../../../sdk-typescript/src/content';
 import type { CommentThread, DocContentJSON, DocumentSummary, StoredDocument } from '../model/document';
 
 export interface UserRef {
@@ -166,6 +167,19 @@ export interface DocumentFormat {
   export?(input: ExportInput): Promise<Blob>;
 }
 
+/* ------------------------------------------ content of other applications */
+
+/** Content that other applications provide (PRD 0101). The host knows none of them by name. */
+export interface ContentHost {
+  providers(): Promise<ContentProvider[]>;
+  /** The newest content with this member's access. Rejects with a ContentError. */
+  read(provider: string, reference: string): Promise<Content>;
+  /** Shows the provider's picker. Null if the member closes it. Only after a click or key press. */
+  pick(provider: string): Promise<{ reference: string; name: string; live: boolean } | null>;
+  /** Leaves the editor for the source. Only after a click or key press. False if it is not available. */
+  open(provider: string, reference: string): Promise<boolean>;
+}
+
 /* --------------------------------------------------------------- services */
 
 /** Everything the editor needs from its host. */
@@ -188,6 +202,8 @@ export interface DocumentServices {
   initialDocument?: string;
   documentLocation?(id: string): void;
   libraryLocation?(): void;
+  /** Absent if the host offers no content of other applications. */
+  content?: ContentHost;
   /** Absent = single-user editing. */
   collaboration?: CollabAuthority;
 }

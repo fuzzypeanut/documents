@@ -8,7 +8,7 @@ export interface TextStats {
 
 /** Plain text of a slice of the document; blocks are separated by newlines. */
 export function plainText(doc: PMNode, from = 0, to = doc.content.size): string {
-  return doc.textBetween(from, to, '\n', (leaf) => (leaf.type.name === 'hard_break' ? '\n' : ''));
+  return doc.textBetween(from, to, '\n', (leaf) => (leaf.type.name === 'hard_break' ? '\n' : leaf.type.spec.leafText?.(leaf) ?? ''));
 }
 
 const WORD_RE = /[\p{L}\p{N}]+(?:['’\-.][\p{L}\p{N}]+)*/gu;

@@ -172,14 +172,14 @@ def test():
     col_id=str(uuid4())
     col_path=f"collaboration/{doc_id}"
     version=request(path=col_path,params={"version":1})["version"]
-    request("POST",path=col_path,fields={"schemaVersion":1,"version":version,"clientId":col_id,"steps":[change(forged_mark)]},expected=400)
-    request("POST",path=col_path,fields={"schemaVersion":1,"version":version,"clientId":col_id,"steps":[change(review_mark)]},who=other,expected=404)
-    for outdated in ({},{"schemaVersion":0},{"schemaVersion":2}):
+    request("POST",path=col_path,fields={"schemaVersion":2,"version":version,"clientId":col_id,"steps":[change(forged_mark)]},expected=400)
+    request("POST",path=col_path,fields={"schemaVersion":2,"version":version,"clientId":col_id,"steps":[change(review_mark)]},who=other,expected=404)
+    for outdated in ({},{"schemaVersion":1},{"schemaVersion":3}):
         refused=request("POST",path=col_path,fields={"version":version,"clientId":col_id,"steps":[change(review_mark)],**outdated},expected=409)
         assert refused["code"] == "EDITOR_OUTDATED"
     pulled=request(path=col_path,params={"version":version})
-    assert (pulled["version"], pulled["schemaVersion"]) == (version, 1)
-    accepted=request("POST",path=col_path,fields={"schemaVersion":1,"version":version,"clientId":col_id,"steps":[change(review_mark)]})
+    assert (pulled["version"], pulled["schemaVersion"]) == (version, 2)
+    accepted=request("POST",path=col_path,fields={"schemaVersion":2,"version":version,"clientId":col_id,"steps":[change(review_mark)]})
     assert accepted["accepted"]
     assert request(id=doc_id)["content"]["content"][0]["content"][0]["marks"]==[review_mark]
     sharing=f"sharing/{doc_id}"
@@ -200,9 +200,9 @@ def test():
         request("PUT",path=sharing,fields={"recipient":other,"role":role})
         assert request(path=col_path,params={"version":version},who=other)["role"] == role
         request(path=draft_path,who=other,expected=403)
-        request("POST",path=col_path,fields={"schemaVersion":1,"version":version,"clientId":peer_client,"steps":[decision]},who=other,expected=403)
+        request("POST",path=col_path,fields={"schemaVersion":2,"version":version,"clientId":peer_client,"steps":[decision]},who=other,expected=403)
     request("PUT",path=sharing,fields={"recipient":other,"role":"editor"})
-    accepted_by_peer=request("POST",path=col_path,fields={"schemaVersion":1,"version":version,"clientId":peer_client,"steps":[decision,change(peer_mark)]},who=other)
+    accepted_by_peer=request("POST",path=col_path,fields={"schemaVersion":2,"version":version,"clientId":peer_client,"steps":[decision,change(peer_mark)]},who=other)
     assert accepted_by_peer["accepted"]
     assert request(path=draft_path,who=other)["key"] != draft
     result=request(path=col_path,params={"version":version})
@@ -210,7 +210,7 @@ def test():
     assert request(id=doc_id)["content"]["content"][0]["content"][0]["marks"]==[peer_mark]
     request("PUT",path=sharing,fields={"recipient":other,"role":"revoked"})
     request(path=col_path,params={"version":accepted_by_peer["version"]},who=other,expected=404)
-    request("POST",path=col_path,fields={"schemaVersion":1,"version":accepted_by_peer["version"],"clientId":peer_client,"steps":[change(peer_mark)]},who=other,expected=404)
+    request("POST",path=col_path,fields={"schemaVersion":2,"version":accepted_by_peer["version"],"clientId":peer_client,"steps":[change(peer_mark)]},who=other,expected=404)
     print("PASS actor-bound suggestions, editor decisions, read-only roles, and withdrawal")
     doomed = request("POST", fields=payload, expected=201)["id"]
     request("DELETE", doomed, revision=1)
@@ -228,7 +228,7 @@ def versions(id):
 def push(id, *steps, who=actor, expected=200, client={}):
     path = "collaboration/" + id
     position = request(id=id, who=who)["collaborationVersion"]
-    fields = dict(schemaVersion=1, version=position, clientId=client.setdefault(who, str(uuid4())), steps=steps)
+    fields = dict(schemaVersion=2, version=position, clientId=client.setdefault(who, str(uuid4())), steps=steps)
     return request("POST", path=path, fields=fields, who=who, expected=expected)
 
 def typed(words, *marks):
@@ -577,7 +577,7 @@ def bounds():
     def fill(head, item, tail, size):
         return (head + item * ((size - len(head) - len(tail)) // len(item)) + tail).encode()
     small = request("POST", fields={"title":"Small","content":{"type":"doc","content":[text("One")]}}, expected=201)["id"]
-    step = '{"version":0,"clientId":"%s","schemaVersion":1,"steps":[{"stepType":"replace","from":1,"to":1,"slice":{"content":[' % uuid4()
+    step = '{"version":0,"clientId":"%s","schemaVersion":2,"steps":[{"stepType":"replace","from":1,"to":1,"slice":{"content":[' % uuid4()
     for item in ['{"a":1},', '[],', '{"type":"text","text":"a"},']:
         push = ("POST", "collaboration/" + small, fill(step, item, '1]}}]}', 3_999_000))
         together("edits with many values", [push] * 3, {400, 413}, set())
@@ -614,7 +614,7 @@ def bounds():
     assert status == 201, answer
     assert request(id=json.loads(answer)["id"])["content"]["content"][0]["attrs"]["indent"] == 1e-300
     step = {"stepType":"replace","from":1,"to":1,"slice":{"content":[{"type":"text","text":"a"}]}}
-    push = json.dumps(dict(version=0, clientId=str(uuid4()), schemaVersion=1, steps=[{**step,"ignored":"number"}]))
+    push = json.dumps(dict(version=0, clientId=str(uuid4()), schemaVersion=2, steps=[{**step,"ignored":"number"}]))
     assert send("POST", "collaboration/" + small, push.replace('"number"', "0e-16000").encode())[0] == 400
     assert send("POST", "collaboration/" + small, push.replace('"number"', "1e-300").encode())[0] == 200
     assert len(request(path="collaboration/" + small, params={"version":0})["steps"]) == 1

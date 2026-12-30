@@ -11,6 +11,8 @@ import { liftListItem, sinkListItem, wrapInList } from 'prosemirror-schema-list'
 import { schema, type Align, type ParagraphAttrs } from '../model/schema';
 import { FONT_SIZES, INDENT_STEP, MAX_FONT_SIZE, MIN_FONT_SIZE, styleDef, type ParagraphStyleId } from '../model/styles';
 import type { HeaderFooterSetup, PageSetup } from '../model/page';
+import { contentLimits } from '../../../sdk-typescript/src/content';
+import { CONTENT_NODE, countContents, type InsertedContent } from '../model/content';
 
 const S = schema;
 void setBlockType;
@@ -423,6 +425,39 @@ export function selectedImage(state: EditorState): { node: PMNode; pos: number }
   const sel = state.selection;
   if (sel instanceof NodeSelection && sel.node.type === S.nodes.image) return { node: sel.node, pos: sel.from };
   return null;
+}
+
+export function insertContent(attrs: InsertedContent): Command {
+  return (state, dispatch) => {
+    if (countContents(state.doc) >= contentLimits.elements) return false;
+    if (dispatch) {
+      const tr = state.tr.replaceSelectionWith(S.nodes[CONTENT_NODE].create(attrs));
+      // It stays selected, so that its commands are at hand.
+      let at = -1;
+      tr.mapping.maps.at(-1)?.forEach((_from, _to, start, end) => tr.doc.nodesBetween(start, end, (node, pos) => { if (node.type.name === CONTENT_NODE && pos >= start) at = pos; }));
+      if (at >= 0) tr.setSelection(NodeSelection.create(tr.doc, at));
+      dispatch(tr.scrollIntoView());
+    }
+    return true;
+  };
+}
+
+/** Replaces the values of the element with this position and reference, as one change. */
+export function setContent(pos: number, reference: string, attrs: InsertedContent): Command {
+  return (state, dispatch) => {
+    const node = pos <= state.doc.content.size ? state.doc.nodeAt(pos) : null;
+    if (node?.type.name !== CONTENT_NODE || node.attrs.reference !== reference) return false;
+    if (dispatch) {
+      const tr = state.tr.setNodeMarkup(pos, undefined, attrs);
+      dispatch(tr.setSelection(NodeSelection.create(tr.doc, pos)));
+    }
+    return true;
+  };
+}
+
+export function selectedContent(state: EditorState): { element: InsertedContent; pos: number } | null {
+  const sel = state.selection;
+  return sel instanceof NodeSelection && sel.node.type.name === CONTENT_NODE ? { element: sel.node.attrs as InsertedContent, pos: sel.from } : null;
 }
 
 export function insertText(text: string): Command {

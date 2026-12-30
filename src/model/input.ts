@@ -1,3 +1,4 @@
+import { CONTENT_NODE, MAX_CONTENTS, insertedContent } from './content';
 import { PARAGRAPH_PROPERTIES } from './formatting';
 import { PAPER_SIZES, validateMargins, type PageSetup } from './page';
 
@@ -63,6 +64,7 @@ function validatePrior(type: string, value: unknown) {
 export function validateTree(value: unknown): void {
   let count = 0;
   let bytes = 0;
+  let contents = 0;
   function visit(item: unknown, depth: number, marks = false) {
     if (++count > 100_000 || depth > 48) throw new Error('Document is too complex.');
     const node = fields(item, marks ? ['type', 'attrs'] : ['type', 'attrs', 'text', 'content', 'marks']);
@@ -70,7 +72,11 @@ export function validateTree(value: unknown): void {
     if (node.text !== undefined) {
       if (typeof node.text !== 'string' || (bytes += node.text.length) > MAX_IMPORT_BYTES) throw new Error('Invalid document text.');
     }
-    if (node.attrs !== undefined) {
+    if (node.type === CONTENT_NODE) {
+      const element = insertedContent(node.attrs);
+      if (!element || ++contents > MAX_CONTENTS) throw new Error('Invalid content of another application.');
+      if ((bytes += JSON.stringify(element).length) > MAX_IMPORT_BYTES) throw new Error('Document is too large.');
+    } else if (node.attrs !== undefined) {
       for (const [key, attr] of Object.entries(record(node.attrs))) {
         if (node.type === 'page_break' && key === 'section') {
           if (attr !== null) validatePage(attr as PageSetup);

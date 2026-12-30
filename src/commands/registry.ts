@@ -56,6 +56,7 @@ function def(c: CommandDef) {
 const editable = (app: AppState) => !!app.ed && !app.readOnly;
 const inTable = (app: AppState) => editable(app) && !!app.ed && isInTable(app.ed);
 const imageSelected = (app: AppState) => editable(app) && !!app.ed && !!C.selectedImage(app.ed);
+const contentSelected = (app: AppState) => app.ed && app.services.content ? C.selectedContent(app.ed)?.element : undefined;
 const hasSelection = (app: AppState) => !!app.ed && !app.ed.selection.empty;
 const ed = (c: import('prosemirror-state').Command) => (app: AppState) => void app.run(c);
 
@@ -380,6 +381,30 @@ def({
       data: { title: 'Alt text', label: 'Describe the image for people using screen readers', value: sel.node.attrs.alt, confirm: 'OK', onSubmit: (v: string) => app.run(C.setImageAttrs({ alt: v })) },
     };
   },
+});
+
+/* --------------------------------------------- content of other applications */
+def({
+  id: 'content.refresh',
+  label: 'Refresh',
+  group: 'Inserted content',
+  enabled: (app) => { const element = contentSelected(app); return !!element && (element.live || !app.readOnly) && app.contents.available(element.provider) !== false; },
+  run: (app) => void app.refreshContent(),
+});
+def({
+  id: 'content.open',
+  label: 'Open source',
+  group: 'Inserted content',
+  enabled: (app) => { const element = contentSelected(app); return !!element && app.contents.available(element.provider) !== false; },
+  run: (app) => void app.openSource(),
+});
+def({ id: 'content.edit', label: 'Description and size…', group: 'Inserted content', enabled: (app) => editable(app) && !!C.selectedContent(app.ed!), run: (app) => app.editContent() });
+def({
+  id: 'content.fix',
+  label: 'Store a fixed copy…',
+  group: 'Inserted content',
+  enabled: (app) => { const element = contentSelected(app); return editable(app) && !!element?.live && app.contents.available(element.provider) !== false; },
+  run: (app) => void app.refreshContent(true),
 });
 
 /* ----------------------------------------------------------------- Tools */

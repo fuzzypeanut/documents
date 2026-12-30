@@ -8,13 +8,14 @@ import { draftsWritten, LocalDraftJournal } from './integration/native/drafts';
 import { NativeCollaboration } from './integration/native/collaboration';
 import { NativeDocumentRepository, NativeRevisionService } from './integration/native/documents';
 import { timedRequest } from './integration/native/request';
+import { contentHost, type ContentContext } from './integration/native/content';
 import type { Role } from './integration/types';
 import { builtInFormats } from './integration/local/formats';
 import { paragraphStyleRules } from './model/styles';
 
 declare const documentsStyles: string;
 
-interface Context {
+interface Context extends ContentContext {
   user: { actorId: string };
   organization: string;
   location: string;
@@ -68,6 +69,7 @@ export async function mount(target: HTMLElement, context: Context) {
         native: true, user, preferences, documents: new NativeDocumentRepository(request),
         comments: new NativeComments(request, user.id),
         collaboration: new NativeCollaboration(request),
+        content: contentHost(context),
         localDraft: (id,onError) => new LocalDraftJournal(request,context.organization,user.id,id,onError),
         revisions: new NativeRevisionService(request, user), formats: builtInFormats(),
         initialDocument: route[1],

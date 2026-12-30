@@ -8,6 +8,7 @@
   import FindBar from './ui/panels/FindBar.svelte';
   import MenuList from './ui/controls/MenuList.svelte';
   import LinkDialog from './ui/dialogs/LinkDialog.svelte';
+  import ContentDialog from './ui/dialogs/ContentDialog.svelte';
   import IndentsDialog from './ui/dialogs/IndentsDialog.svelte';
   import PageSetupDialog from './ui/dialogs/PageSetupDialog.svelte';
   import OpenDialog from './ui/dialogs/OpenDialog.svelte';
@@ -17,7 +18,7 @@
   import SimpleDialogs from './ui/dialogs/SimpleDialogs.svelte';
   import CommandDialogs from './ui/dialogs/CommandDialogs.svelte';
   import { X, Printer } from './ui/icons';
-  import { AppState } from './state/app.svelte';
+  import { AppState, type ContentRequest } from './state/app.svelte';
   import { globalKeyHandler } from './commands/registry';
   import { contextMenuItems } from './commands/menus';
   import { paragraphStyleRules } from './model/styles';
@@ -154,6 +155,8 @@
       <PageSetupDialog {app} onclose={closeDialog} />
     {:else if app.dialog.kind === 'indents' && app.ed}
       <IndentsDialog {app} onclose={closeDialog} />
+    {:else if app.dialog.kind === 'content'}
+      <ContentDialog request={app.dialog.data!.request as ContentRequest} onclose={closeDialog} />
     {:else if app.dialog.kind === 'open'}
       <OpenDialog {app} onclose={closeDialog} />
     {:else if app.dialog.kind === 'share'}

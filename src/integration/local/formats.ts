@@ -8,7 +8,7 @@ import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
 import { StyledParser } from '../../engine/paste';
 import { colorAllowed, inertMarkup, MAX_IMPORT_BYTES } from '../../model/input';
 import { schema } from '../../model/schema';
-import { docFromJSON, docToJSON, emptyDoc, type DocumentBundle, FORMAT_VERSION } from '../../model/document';
+import { docFromJSON, docToJSON, emptyDoc, type DocumentBundle, CONTENT_FORMAT_VERSION, FORMAT_VERSION, formatVersionOf } from '../../model/document';
 import { pageDimensionsPt, type PageSetup } from '../../model/page';
 import { styleDef, paragraphStyleRules } from '../../model/styles';
 import type { DocumentFormat, ExportInput, ImportResult } from '../types';
@@ -36,12 +36,12 @@ export const nativeFormat: DocumentFormat = {
   accept: ['application/json', '.json'],
   async import(file, fileName) {
     const data = JSON.parse(await readText(file)) as DocumentBundle;
-    if (data.format !== 'fuzzypeanut-document' || data.formatVersion !== FORMAT_VERSION) throw new Error('This file is not a FuzzyPeanut document.');
+    if (data.format !== 'fuzzypeanut-document' || ![FORMAT_VERSION, CONTENT_FORMAT_VERSION].includes(data.formatVersion)) throw new Error('This file is not a FuzzyPeanut document.');
     const doc = docFromJSON(data.content);
     return { title: data.title || baseName(fileName), content: docToJSON(doc), comments: data.comments ?? [] };
   },
   async export({ title, doc, comments }) {
-    const bundle: DocumentBundle = { format: 'fuzzypeanut-document', formatVersion: FORMAT_VERSION, title, content: docToJSON(doc), comments };
+    const bundle: DocumentBundle = { format: 'fuzzypeanut-document', formatVersion: formatVersionOf(doc), title, content: docToJSON(doc), comments };
     return new Blob([JSON.stringify(bundle, null, 2)], { type: this.mimeType });
   },
 };

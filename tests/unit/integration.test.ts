@@ -206,7 +206,7 @@ describe('untrusted document boundaries', () => {
     const bundle = { format: 'fuzzypeanut-document', formatVersion: 1, title: 'Draft',
       content: { type: 'doc', attrs: { page: { color: 'invalid;color' } }, content: [{ type: 'paragraph' }] } };
     await expect(nativeFormat.import!(new Blob([JSON.stringify(bundle)]), 'draft.fpdoc')).rejects.toThrow('Invalid page setup');
-    await expect(nativeFormat.import!(new Blob([JSON.stringify({ ...bundle, formatVersion: 2 })]), 'draft.fpdoc')).rejects.toThrow();
+    await expect(nativeFormat.import!(new Blob([JSON.stringify({ ...bundle, formatVersion: 3 })]), 'draft.fpdoc')).rejects.toThrow();
   });
 
   it('removes remote images from HTML imports and rejects remote native images', async () => {

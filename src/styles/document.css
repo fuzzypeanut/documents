@@ -240,6 +240,31 @@
   cursor: col-resize;
 }
 
+/* Content of other applications */
+.fp-editor .fp-content {
+  margin: 4pt 0;
+}
+.fp-editor .fp-content > table,
+.fp-editor .fp-content > canvas {
+  display: table;
+  max-width: 100%;
+}
+.fp-editor .fp-content > canvas {
+  display: block;
+  height: auto;
+}
+.fp-editor .fp-content td,
+.fp-editor .fp-content th {
+  padding: 2pt 4pt;
+  overflow-wrap: anywhere;
+}
+.fp-editor .fp-content-note {
+  margin: 2pt 0 0;
+  font: 9pt Arial, sans-serif;
+  color: #5f6368;
+  overflow-wrap: anywhere;
+}
+
 /* Images */
 .fp-editor .fp-image {
   position: relative;

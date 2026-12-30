@@ -115,7 +115,87 @@ fn format_change(kind: &str, value: &Tree) -> bool {
             else { attribute("reviewChange", key, field) })
 }
 
+/// Text for people on one line.
+fn label(value: &Tree) -> bool {
+    value.as_str().is_some_and(|text| !text.trim().is_empty() && text.chars().take(201).count() <= 200 && !text.chars().any(|c|
+        c.is_control() || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')))
+}
+
+/// The editor stops at 50. Several members can add one at the same time, and none of them may get stuck.
+const MAX_CONTENTS: usize = 60;
+const MAX_CONTENT_TABLE: usize = 1024 * 1024;
+const MAX_CONTENT_PICTURE: usize = 2 * 1024 * 1024;
+
+/// Every place of the table is covered once, as contracts/services/fp.content.provider says.
+fn content_table(value: &Tree) -> bool {
+    let whole = |value: Option<&Tree>, most: usize| value.map_or(Some(1), Tree::as_u64).map(|n| n as usize).filter(|n| (1..=most).contains(n));
+    if !value.as_object().is_some_and(|fields| fields.len() == 2) { return false; }
+    let (Some(columns), Some(rows)) = (value.get("columns").and_then(|n| whole(Some(n), 50)), value["rows"].as_array()) else { return false; };
+    if !(1..=200).contains(&rows.len()) { return false; }
+    let mut covered = vec![0_usize; columns];
+    for (index, row) in rows.iter().enumerate() {
+        let Some(cells) = row.as_array() else { return false; };
+        let mut column = 0;
+        for cell in cells {
+            if !cell.as_object().is_some_and(|fields| allowed_fields(fields, &["text","header","align","bold","italic","colspan","rowspan"]))
+                || !cell["text"].as_str().is_some_and(|text| text.len() <= 4 * 32_767 && !text.chars().any(|c| c.is_control() && c != '\n'))
+                || !(cell["header"].is_null() || choice(&cell["header"], &["column","row"]))
+                || !(cell["align"].is_null() || choice(&cell["align"], &["left","center","right"]))
+                || !["bold","italic"].into_iter().all(|key| cell[key].is_null() || cell[key].is_boolean()) { return false; }
+            while covered.get(column).is_some_and(|rows| *rows > 0) { column += 1; }
+            let (Some(across), Some(down)) = (whole(cell.get("colspan"), columns - column), whole(cell.get("rowspan"), rows.len() - index)) else { return false; };
+            for place in &mut covered[column..column + across] {
+                if *place > 0 { return false; }
+                *place = down;
+            }
+            column += across;
+        }
+        if covered.contains(&0) { return false; }
+        for place in &mut covered { *place -= 1; }
+    }
+    serde_json::to_vec(value).is_ok_and(|text| text.len() <= MAX_CONTENT_TABLE)
+}
+
+fn content_picture(value: &Tree) -> bool {
+    if !value.as_object().is_some_and(|fields| fields.len() == 4) || !number(&value["scale"], 1.0, 4.0) { return false; }
+    let (Some(png), Some(width), Some(height)) = (value["png"].as_str(), value["width"].as_u64(), value["height"].as_u64()) else { return false; };
+    if png.len() > MAX_CONTENT_PICTURE.div_ceil(3) * 4 { return false; }
+    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).is_ok_and(|file| {
+        let size = |at: usize| file.get(at..at + 4).map(|bytes| u64::from(u32::from_be_bytes(bytes.try_into().expect("four bytes"))));
+        file.len() <= MAX_CONTENT_PICTURE && file.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")
+            && (size(16), size(20)) == (Some(width), Some(height))
+            && (1..=8192).contains(&width) && (1..=8192).contains(&height) && width * height <= 16_000_000
+    })
+}
+
+/// Content of another application (PRD 0101). A fixed element has one copy. A live one has no value of its source.
+/// src/model/content.ts checks the same rules.
+fn inserted_content(value: &Tree) -> bool {
+    let reference = |text: &str| (1..=512).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:~-".contains(&b));
+    let provider = |text: &str| (1..=128).contains(&text.len()) && text.as_bytes()[0].is_ascii_alphanumeric()
+        && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b));
+    value.as_object().is_some_and(|fields| fields.len() == 13)
+        && value["interface"] == "fp.content.provider" && value["major"] == 1_i64
+        && value["provider"].as_str().is_some_and(provider) && label(&value["source"])
+        && value["reference"].as_str().is_some_and(reference)
+        && value["alt"].as_str().is_some_and(|text| !text.trim().is_empty() && text.chars().take(1001).count() <= 1000
+            && !text.chars().any(|c| c.is_control() && c != '\n'))
+        && (value["width"].is_null() || number(&value["width"], 40.0, 2000.0))
+        && match (value["live"].as_bool(), value["outdated"].as_bool()) {
+            (Some(true), Some(false)) => ["name","takenAt","table","picture"].into_iter().all(|key| value[key].is_null()),
+            (Some(false), Some(_)) => label(&value["name"])
+                && value["takenAt"].as_str().is_some_and(|text| text.len() == 24 && chrono::DateTime::parse_from_rfc3339(text).is_ok())
+                && if value["picture"].is_null() { content_table(&value["table"]) } else { value["table"].is_null() && content_picture(&value["picture"]) },
+            _ => false,
+        }
+}
+
+fn contents(node: &Tree) -> usize {
+    usize::from(node["type"] == "inserted_content") + node["content"].as_array().map_or(0, |nodes| nodes.iter().map(contents).sum())
+}
+
 fn attributes(kind: &str, value: &Tree) -> bool {
+    if kind == "inserted_content" { return inserted_content(value); }
     value.as_object().is_some_and(|obj| obj.iter().all(|(key, value)| attribute(kind, key, value)))
 }
 
@@ -171,7 +251,7 @@ fn attribute(kind: &str, key: &str, value: &Tree) -> bool {
     }
 }
 
-const BLOCKS: &[&str] = &["paragraph","horizontal_rule","bullet_list","ordered_list","table","page_break"];
+const BLOCKS: &[&str] = &["paragraph","horizontal_rule","bullet_list","ordered_list","table","page_break","inserted_content"];
 const INLINE: &[&str] = &["text","hard_break","image"];
 const MARKS: &[&str] = &["link","bold","italic","underline","strike","superscript","subscript","fontFamily","fontSize","color","highlight","reviewChange"];
 
@@ -183,6 +263,7 @@ fn nodes(value: &Tree, allowed: &[&str], depth: usize, count: &mut usize) -> boo
     if !allowed.contains(&kind) || !allowed_fields(object, &["type","attrs","content","marks","text"])
         || value.get("attrs").is_some_and(|value| !attributes(kind, value)) { return false; }
     if kind == "page_break" && value["attrs"]["section"].is_null() && !value["attrs"]["formatChange"].is_null() { return false; }
+    if kind == "inserted_content" && value.get("attrs").is_none() { return false; }
     if kind == "image" && value["attrs"]["src"].is_null() || kind == "link" && value["attrs"]["href"].is_null() {
         return false;
     }
@@ -208,7 +289,7 @@ fn nodes(value: &Tree, allowed: &[&str], depth: usize, count: &mut usize) -> boo
         _ => &[],
     };
     match value.get("content") {
-        None => matches!(kind, "paragraph" | "horizontal_rule" | "page_break" | "hard_break" | "image"),
+        None => matches!(kind, "paragraph" | "horizontal_rule" | "page_break" | "hard_break" | "image" | "inserted_content"),
         Some(content) => content.as_array().is_some_and(|items| !children.is_empty()
             && (kind == "paragraph" || !items.is_empty())
             && (kind != "table" || !items.iter().any(|row| !row["attrs"]["rowChange"].is_null()) ||
@@ -230,7 +311,7 @@ fn nodes(value: &Tree, allowed: &[&str], depth: usize, count: &mut usize) -> boo
 pub(super) fn mentions_review(source: &str) -> bool { source.contains("\"actor\"") }
 
 pub(super) fn document(value: &Tree) -> bool {
-    nodes(value, &["doc"], 0, &mut 0)
+    nodes(value, &["doc"], 0, &mut 0) && contents(value) <= MAX_CONTENTS
 }
 
 // Review authorship is bound to the verified request actor. A collaborator may
@@ -310,6 +391,44 @@ mod tests {
             assert!(!accepts(&change(&wrong)), "{wrong}");
         }
         assert!(!accepts(r#"{"kind":"formatting"}"#));
+    }
+
+    #[test]
+    fn content_of_another_application_has_one_copy_or_none() {
+        let element = |changes: &str| {
+            let mut fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"interface":"fp.content.provider","major":1,
+                "provider":"org.example.sheets","source":"Sheets","reference":"a-1","live":false,"alt":"Costs","width":null,"name":"Costs, A1",
+                "takenAt":"2026-12-30T10:00:00.000Z","outdated":false,"table":{"columns":2,"rows":[[{"text":"a"},{"text":"b"}]]},"picture":null}"#).unwrap();
+            let changes: serde_json::Map<String, serde_json::Value> = serde_json::from_str(changes).unwrap();
+            fields.extend(changes);
+            serde_json::Value::Object(fields)
+        };
+        let valid = |elements: Vec<serde_json::Value>| {
+            let nodes: Vec<_> = elements.into_iter().map(|attrs| serde_json::json!({"type":"inserted_content","attrs":attrs})).collect();
+            document(&Tree::parse(serde_json::json!({"type":"doc","content":nodes}).to_string().as_bytes()).unwrap())
+        };
+        let live = r#"{"live":true,"name":null,"takenAt":null,"table":null}"#;
+        let png = |width: u32| {
+            let file = [&b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..], &width.to_be_bytes(), &20_u32.to_be_bytes(), b"rest"].concat();
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, file)
+        };
+        let picture = |fields: &str, width| format!(r#"{{"table":null,"picture":{{"png":"{}",{fields}}}}}"#, png(width));
+        assert!(valid(vec![element("{}"), element(live), element(&picture(r#""width":30,"height":20,"scale":2"#, 30))]));
+        assert!(valid(vec![element(r#"{"table":{"columns":2,"rows":[[{"text":"a","rowspan":2},{"text":"b"}],[{"text":"c\nd","header":"row","align":"right","bold":true}]]}}"#)]));
+        assert!(valid(vec![element(live); 60]) && !valid(vec![element(live); 61]));
+        for wrong in [r#"{"live":true}"#, r#"{"live":true,"name":null,"takenAt":null}"#, r#"{"table":null}"#, r#"{"other":1}"#, r#"{"major":2}"#,
+            r#"{"interface":"fp.other"}"#, r#"{"provider":"Org"}"#, r#"{"provider":""}"#, r#"{"reference":"a/b"}"#, r#"{"reference":""}"#, r#"{"alt":" "}"#,
+            "{\"name\":\"a\u{202e}b\"}", r#"{"name":null}"#, r#"{"width":10}"#, r#"{"takenAt":"yesterday"}"#, r#"{"outdated":null}"#,
+            r#"{"table":{"columns":2,"rows":[[{"text":"a"}]]}}"#, r#"{"table":{"columns":2,"rows":[[{"text":"a","colspan":3}]]}}"#,
+            r#"{"table":{"columns":2,"rows":[[{"text":"a","rowspan":2},{"text":"b"}]]}}"#, r#"{"table":{"columns":51,"rows":[[]]}}"#,
+            r#"{"table":{"columns":2,"rows":[]}}"#, r#"{"table":{"columns":2,"rows":[[{"text":"a","html":"b"},{"text":"b"}]]}}"#,
+            r#"{"table":{"columns":2,"rows":[[{"text":"a","rowspan":2},{"text":"b"}],[{"text":"c","colspan":2}]]}}"#] {
+            assert!(!valid(vec![element(wrong)]), "{wrong}");
+        }
+        for (fields, width) in [(r#""width":31,"height":20,"scale":1"#, 30), (r#""width":30,"height":20,"scale":9"#, 30), (r#""width":30,"height":20"#, 30),
+            (r#""width":9000,"height":20,"scale":1"#, 9000)] { assert!(!valid(vec![element(&picture(fields, width))]), "{fields}"); }
+        assert!(!document(&Tree::parse(br#"{"type":"doc","content":[{"type":"inserted_content"}]}"#).unwrap()));
+        assert!(!document(&Tree::parse(br#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"inserted_content"}]}]}"#).unwrap()));
     }
 
     #[test]

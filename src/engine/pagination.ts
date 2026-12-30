@@ -13,6 +13,7 @@
 import { Plugin, PluginKey, type EditorState } from 'prosemirror-state';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import type { Node as PMNode } from 'prosemirror-model';
+import { CONTENT_NODE } from '../model/content';
 import { pageGeometry, type PageGeometry, type PageSetup } from '../model/page';
 
 export interface PaginationState {
@@ -39,7 +40,14 @@ interface Unit {
   kind: UnitKind;
   columns?: number;
   lastRow?: number;
+  /** A row in the table of a closed element, which has no position of its own. The first one stands for the start of the element. */
+  row?: HTMLTableRowElement;
+  dom?: HTMLElement;
+  end?: HTMLElement;
 }
+
+/** A page gap inside the table of a closed element. Decorations cannot go there. */
+interface RowGap { row: HTMLTableRowElement; height: number; columns: number; headers: HTMLElement[] }
 
 const CONTAINERS = new Set(['bullet_list', 'ordered_list', 'list_item']);
 
@@ -104,6 +112,50 @@ function rowSpacer(height: number, columns: number): HTMLElement {
   return row;
 }
 
+/** A copy of a header row on the next page. */
+function continuedRow(header: HTMLElement): HTMLElement {
+  const copy = header.cloneNode(true) as HTMLElement;
+  copy.classList.add('fp-table-continued');
+  copy.setAttribute('aria-hidden','true');
+  copy.contentEditable = 'false';
+  copy.inert = true;
+  copy.querySelectorAll('[id]').forEach(el=>el.removeAttribute('id'));
+  return copy;
+}
+
+function removeRowGaps(root: HTMLElement) {
+  for (const row of root.querySelectorAll('.fp-content-table .fp-table-page-spacer, .fp-content-table .fp-table-continued')) row.remove();
+}
+
+/** The groups of rows of a long table in a closed element that can start a page. */
+function contentRows(unit: Unit, view: EditorView, contentHeight: number, scale: number, repeatAt: Map<number | HTMLElement, { headers: HTMLElement[]; height: number }>): Unit[] {
+  const dom = view.nodeDOM(unit.pos) as HTMLElement | null;
+  const body = dom?.querySelector<HTMLTableElement>('.fp-content-table');
+  if (!dom || !body || dom.getBoundingClientRect().height / scale <= contentHeight) return [unit];
+  const rows = [...body.rows];
+  const units: Unit[] = [];
+  const headers: HTMLElement[] = [];
+  let through = -1, columns = 0;
+  for (const cell of rows[0].cells) columns += cell.colSpan;
+  rows.forEach((row, index) => {
+    const cells = [...row.cells];
+    if (index > through) units.push({ pos: unit.pos, node: unit.node, kind: 'row', columns, row, dom: row, end: row });
+    else units[units.length - 1].end = row;
+    for (const cell of cells) through = Math.max(through, index + cell.rowSpan - 1);
+    if (headers.length === index && units.length === index + 1 && through === index && cells.length && cells.every((cell) => cell.scope === 'col')) headers.push(row);
+  });
+  const height = headers.reduce((sum, row) => sum + row.getBoundingClientRect().height / scale, 0);
+  if (headers.length && headers.length < units.length && height < contentHeight / 2) {
+    // The headers stay with the first rows below them.
+    const [, ...rest] = units.splice(0, headers.length + 1);
+    units.unshift({ ...unit, kind: 'row', dom, end: (rest.at(-1) ?? unit).end });
+    for (const { row } of units.slice(1)) repeatAt.set(row!, { headers, height });
+  } else units[0] = { ...unit, kind: 'row', dom, end: units[0].end };
+  // The line below the table stays with the last rows.
+  units[units.length - 1].end = dom;
+  return units;
+}
+
 interface LineBox {
   top: number;
   bottom: number;
@@ -158,6 +210,7 @@ function lineStartPos(view: EditorView, blockPos: number, node: PMNode, afterY: 
 
 export interface LayoutResult {
   decorations: Decoration[];
+  rowGaps: RowGap[];
   pageCount: number;
   pageStarts: number[];
   geometry?: PageGeometry[];
@@ -183,16 +236,21 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
   const TOL = 1.5;
 
   const decorations: Decoration[] = [];
+  const rowGaps: RowGap[] = [];
+  /** The row of a closed element that is being placed. */
+  let row: HTMLTableRowElement | undefined;
   const pageStarts = [0];
   let page = 0;
   let shift = 0;
   let forceNext = false;
 
-  const repeatAt = new Map<number, {headers: HTMLElement[], height: number}>();
+  const repeatAt = new Map<number | HTMLElement, {headers: HTMLElement[], height: number}>();
   const addSpacer = (anchor: number, height: number, inline: boolean, columns?: number) => {
     height = Math.max(0, height);
     const key = `pg${columns ?? (inline ? 'i' : 'b')}-${Math.round(height)}`;
-    decorations.push(
+    const repeat = repeatAt.get(row ?? anchor);
+    if (row) rowGaps.push({ row, height, columns: columns!, headers: repeat?.headers ?? [] });
+    else decorations.push(
       Decoration.widget(anchor, () => columns ? rowSpacer(height, columns) : inline ? inlineSpacer(height) : blockSpacer(height), {
         side: -10000,
         key,
@@ -203,18 +261,9 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
     shift += height;
     // Repeat leading header rows only in the rendered view. Negative sides put
     // them between the page gap and the first editable row of the new page.
-    const repeat = repeatAt.get(anchor);
     if (repeat) {
-      repeat.headers.forEach((header,index) => {
-        decorations.push(Decoration.widget(anchor, () => {
-          const copy = header.cloneNode(true) as HTMLElement;
-          copy.classList.add('fp-table-continued');
-          copy.setAttribute('aria-hidden','true');
-          copy.contentEditable = 'false';
-          copy.inert = true;
-          copy.querySelectorAll('[id]').forEach(el=>el.removeAttribute('id'));
-          return copy;
-        }, {side:index-repeat.headers.length, ignoreSelection:true, marks:[]}));
+      if (!row) repeat.headers.forEach((header,index) => {
+        decorations.push(Decoration.widget(anchor, () => continuedRow(header), {side:index-repeat.headers.length, ignoreSelection:true, marks:[]}));
       });
       shift += repeat.height;
     }
@@ -232,7 +281,7 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
     }
     if (top - pageTop > current.contentHeight - TOL) {
       addSpacer(anchor, nextTop() - top, false, columns);
-      return pageTop + (repeatAt.get(anchor)?.height ?? 0);
+      return pageTop + (repeatAt.get(row ?? anchor)?.height ?? 0);
     }
     return top;
   };
@@ -240,6 +289,7 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
   let section = g;
   const units = layoutUnits(doc).flatMap(unit => {
     if (unit.kind === 'break' && unit.node.attrs.section) section = pageGeometry(unit.node.attrs.section);
+    if (unit.node.type.name === CONTENT_NODE) return contentRows(unit, view, section.contentHeight, scale, repeatAt);
     if (unit.kind !== 'table') return [unit];
     const table = view.nodeDOM(unit.pos) as HTMLElement | null;
     if (!table || table.getBoundingClientRect().height / scale <= section.contentHeight) return [unit];
@@ -287,11 +337,12 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
     return rows;
   });
   for (const unit of units) {
-    const dom = view.nodeDOM(unit.pos) as HTMLElement | null;
+    row = unit.row;
+    const dom = unit.dom ?? view.nodeDOM(unit.pos) as HTMLElement | null;
     if (!dom || dom.nodeType !== 1) continue;
     const rect = dom.getBoundingClientRect();
     let top = toY(rect.top) + shift;
-    const end = unit.lastRow === undefined ? null : view.nodeDOM(unit.lastRow) as HTMLElement | null;
+    const end = unit.end ?? (unit.lastRow === undefined ? null : view.nodeDOM(unit.lastRow) as HTMLElement | null);
     let bottom = toY(end?.getBoundingClientRect().bottom ?? rect.bottom) + shift;
     // Floating images extend beyond their paragraph's normal flow box.
     if (unit.kind === 'text' && unit.node.childCount) {
@@ -300,8 +351,8 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
       }
     }
     const anchor = spacerAnchor(doc, unit.pos);
-    const repeat = repeatAt.get(anchor);
-    if (repeat && repeat.height + bottom - top > next.contentHeight) repeatAt.delete(anchor);
+    const repeat = repeatAt.get(row ?? anchor);
+    if (repeat && repeat.height + bottom - top > next.contentHeight) repeatAt.delete(row ?? anchor);
 
     if (forceNext) {
       forceNext = false;
@@ -374,7 +425,7 @@ export function computeLayout(view: EditorView, g: PageGeometry, gap: number): L
     }
   }
 
-  return { decorations, pageCount: page + 1, pageStarts, geometry };
+  return { decorations, rowGaps, pageCount: page + 1, pageStarts, geometry };
 }
 
 export function createPagination(options: PaginationOptions) {
@@ -403,7 +454,9 @@ export function createPagination(options: PaginationOptions) {
       const decorations = DecorationSet.create(view.state.doc, dimensions.slice());
       view.dispatch(view.state.tr.setMeta(paginationKey, {...current, decorations}).setMeta('addToHistory', false));
     }
+    removeRowGaps(view.dom);
     const result = computeLayout(view, g, options.gap);
+    for (const { row, height, columns, headers } of result.rowGaps) row.before(rowSpacer(height, columns), ...headers.map(continuedRow));
     const decorations = DecorationSet.create(view.state.doc, [...dimensions,...result.decorations]);
     view.dispatch(
       view.state.tr

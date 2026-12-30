@@ -1,7 +1,7 @@
 /** Menu bar and context-menu structure. Items reference commands in the registry. */
 import type { AppState } from '../state/app.svelte';
 import { isInTable } from 'prosemirror-tables';
-import { selectedImage, linkRangeAt } from '../engine/commands';
+import { selectedContent, selectedImage, linkRangeAt } from '../engine/commands';
 import { CELL_COLORS } from './registry';
 
 export type MenuItem =
@@ -88,6 +88,11 @@ export const MENUS: TopMenu[] = [
     items: [
       { label: 'Image', submenu: [{ cmd: 'insert.imageUpload' }] },
       { label: 'Table', submenu: [{ special: 'tableGrid' }], enabled: (app) => !app.readOnly },
+      {
+        label: 'From another application',
+        enabled: (app) => !app.readOnly && !!app.contentProviders?.length,
+        submenu: (app) => (app.contentProviders ?? []).map((provider) => ({ label: provider.name, action: (a: AppState) => void a.insertFrom(provider) })),
+      },
       '-',
       { cmd: 'insert.link' },
       { cmd: 'insert.comment' },
@@ -175,6 +180,7 @@ export const MENUS: TopMenu[] = [
         enabled: (app) => !!app.ed && !!selectedImage(app.ed),
         submenu: [{ cmd: 'image.wrap.inline' }, { cmd: 'image.wrap.left' }, { cmd: 'image.wrap.right' }, { cmd: 'image.wrap.block' }, '-', { cmd: 'image.resetSize' }, { cmd: 'image.alt' }],
       },
+      { label: 'Inserted content', enabled: (app) => !!app.ed && !!selectedContent(app.ed), submenu: contentItems },
       '-',
       { cmd: 'format.clear' },
     ],
@@ -188,6 +194,11 @@ export const MENUS: TopMenu[] = [
     items: [{ cmd: 'tools.palette' }, { cmd: 'help.shortcuts' }, '-', { cmd: 'help.about' }],
   },
 ];
+
+function contentItems(app: AppState): MenuItem[] {
+  const element = app.ed && selectedContent(app.ed)?.element;
+  return element ? [{ cmd: 'content.refresh' }, { cmd: 'content.open', label: 'Open in ' + element.source }, { cmd: 'content.edit' }, ...(element.live ? [{ cmd: 'content.fix' }] : [])] : [];
+}
 
 function tableItems(): MenuItem[] {
   return [
@@ -214,6 +225,7 @@ export function contextMenuItems(app: AppState): MenuItem[] {
   if (st && selectedImage(st)) {
     items.push({ cmd: 'image.wrap.inline' }, { cmd: 'image.wrap.left' }, { cmd: 'image.wrap.right' }, { cmd: 'image.wrap.block' }, { cmd: 'image.resetSize' }, { cmd: 'image.alt' }, '-');
   }
+  if (st && selectedContent(st)) items.push(...contentItems(app), '-');
   if (st && isInTable(st)) items.push(...tableItems(), '-');
   items.push({ cmd: 'insert.comment' });
   if (st && st.selection.empty && linkRangeAt(st, st.selection.from)) items.push({ label: 'Edit link…', action: (a) => (a.dialog = { kind: 'link' }) });

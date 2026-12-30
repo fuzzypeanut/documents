@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { DOMSerializer } from 'prosemirror-model';
+  import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
   import type { AppState } from '../../state/app.svelte';
   import type { RevisionInfo } from '../../integration/types';
   import { docFromJSON } from '../../model/document';
   import { schema } from '../../model/schema';
+  import { CONTENT_NODE, type InsertedContent } from '../../model/content';
+  import { ContentView } from '../../engine/contentView';
   import CommentCard from './CommentCard.svelte';
   import Modal from '../controls/Modal.svelte';
   import { X, Pencil } from '../icons';
@@ -23,7 +25,7 @@
   let loadingRevs = $state(false);
   let paused = $state(false);
   let namedOnly = $state(false);
-  let preview: { rev: RevisionInfo; html: string; title: string } | null = $state(null);
+  let preview: { rev: RevisionInfo; html: string; title: string; contents: PMNode[] } | null = $state(null);
 
   async function loadRevisions() {
     loadingRevs = true;
@@ -46,7 +48,19 @@
     const doc = docFromJSON(rev.content);
     const div = document.createElement('div');
     div.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(doc.content));
-    preview = { rev: info, html: div.innerHTML, title: rev.title };
+    const contents: PMNode[] = [];
+    doc.descendants((node) => { if (node.type.name === CONTENT_NODE) contents.push(node); });
+    preview = { rev: info, html: div.innerHTML, title: rev.title, contents };
+  }
+
+  /** Draws content of other applications as the editor does. */
+  function drawContents(page: HTMLElement, contents: PMNode[]) {
+    const views = [...page.querySelectorAll('[data-fp-content]')].map((place, i) => {
+      const view = new ContentView(contents[i], app.contents, () => {});
+      place.replaceWith(view.dom);
+      return view;
+    });
+    return { destroy() { for (const view of views) view.destroy(); } };
   }
 
   async function rename(info: RevisionInfo) {
@@ -153,7 +167,10 @@
   {@const p = preview}
   <Modal title={p.rev.name ?? dateTime(p.rev.createdAt)} onclose={() => (preview = null)} width={860}>
     <p class="sub">{p.title} — saved {dateTime(p.rev.createdAt)} by {p.rev.author.name}</p>
-    <div class="preview-page fp-editor">
+    {#if p.contents.some((node) => (node.attrs as InsertedContent).live)}
+      <p class="sub">Live content of other applications shows what it holds today, not what it held in this version.</p>
+    {/if}
+    <div class="preview-page fp-editor" use:drawContents={p.contents}>
       {@html p.html}
     </div>
     {#snippet actions()}

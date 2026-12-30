@@ -21,6 +21,11 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { EditorController } from '../engine/editor';
 import type { PaginationState } from '../engine/pagination';
 import { addCommentMark, commentIdsAt, insertImage, removeCommentMark, replaceDocument, setMark, setParagraphAttrs } from '../engine/commands';
+import { insertContent, selectedContent, setContent } from '../engine/commands';
+import { ContentSources, isContent, problemText, readingText, type Reading } from '../engine/contentSources';
+import { CONTENT_NODE, fixedCopy, type InsertedContent } from '../model/content';
+import { withoutContent } from '../model/plainContent';
+import type { Content, ContentProvider } from '../../../sdk-typescript/src/content';
 import { setCommentHighlights } from '../engine/comments';
 import { clearFind } from '../engine/find';
 import {
@@ -52,11 +57,26 @@ export type DialogKind =
   | 'palette'
   | 'prompt'
   | 'confirm'
+  | 'content'
   | 'specialChars';
 
 export interface DialogState {
   kind: DialogKind;
   data?: Record<string, unknown>;
+}
+
+/** What the dialog for content of another application asks for. */
+export interface ContentRequest {
+  mode: 'insert' | 'refresh' | 'fix' | 'edit';
+  source: string;
+  /** The content that a fixed copy gets. */
+  content?: Content;
+  /** Whether the member can choose live content. */
+  live: boolean;
+  alt: string;
+  width: number | null;
+  submit(answer: { live: boolean; alt: string; width: number | null }): void;
+  cancel(): void;
 }
 
 export type Theme = 'system' | 'light' | 'dark';
@@ -156,6 +176,10 @@ export class AppState {
   /** Whether comment cards are shown beside the page (set by the canvas; false on narrow screens). */
   inlineComments = $state(true);
 
+  /** The content of other applications in this document, and what is offered. Undefined while that is unknown. */
+  readonly contents: ContentSources;
+  contentProviders: readonly ContentProvider[] | undefined = $state.raw(undefined);
+
   toasts: Toast[] = $state([]);
   private toastSeq = 0;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -186,6 +210,9 @@ export class AppState {
 
   constructor(services: DocumentServices) {
     this.services = services;
+    this.contents = new ContentSources(services.content);
+    this.contents.subscribe(() => { this.contentProviders = this.contents.offered; });
+    void this.contents.find();
     const prefs = loadPrefs(services.preferences);
     this.theme = prefs.theme;
     this.zoom = prefs.zoom;
@@ -237,6 +264,7 @@ export class AppState {
       editable: () => !this.readOnly,
       spellcheck: this.spellcheck,
       nativeImages: this.services.native,
+      contents: this.contents,
       reviewTransaction: (state, transaction) => {
         const reviewed = reviewTransaction(state, transaction, this.mode, this.services.user.id);
         if (!reviewed) this.toast(this.mode === 'suggesting' ? unsupportedSuggestion :
@@ -249,6 +277,7 @@ export class AppState {
         onLayout(l);
       },
       onImageFiles: (files, pos) => void this.insertImageFiles(files, pos),
+      onTooManyContents: () => this.toast('Nothing was pasted. A document can have at most 50 tables and pictures from other applications.', 'error'),
       onPicturesLeft: (count) => this.toast(leftPictures(count), 'error'),
       onContextMenu: (e) => {
         this.contextMenu = { x: e.clientX, y: e.clientY };
@@ -874,8 +903,10 @@ export class AppState {
       this.toast('This format cannot preserve tracked changes. Use DOCX, ODT or a FuzzyPeanut document.', 'error');
       return;
     }
+    if (format.id !== 'fpdoc' && !this.confirmLiveContent()) return;
     try {
-      const blob = await format.export({ title: this.title, doc: this.editor.state.doc, comments: this.comments });
+      const doc = format.id === 'fpdoc' ? this.editor.state.doc : await this.plainDocument();
+      const blob = await format.export({ title: this.title, doc, comments: this.comments });
       this.download(blob,this.title,format.extension);
     } catch (error) {
       this.toast(error instanceof Error ? error.message : 'The document could not be exported.', 'error');
@@ -1020,6 +1051,124 @@ export class AppState {
       this.editor.view.dispatch(tr);
     }
     this.run(insertImage({ src, alt, width: w || null, height: h || null }));
+  }
+
+  /* ------------------------------------------ content of other applications */
+
+  private askContent(request: ContentRequest) {
+    this.dialog = { kind: 'content', data: { request } };
+  }
+
+  async insertFrom(provider: ContentProvider) {
+    const { editor } = this;
+    const host = this.services.content;
+    if (!editor || !host || this.readOnly) return;
+    const place = editor.hold();
+    const stop = (text?: string) => {
+      place();
+      if (text) this.toast(text, 'error');
+      else editor.focus();
+    };
+    let choice: Awaited<ReturnType<typeof host.pick>>;
+    try {
+      choice = await host.pick(provider.pluginId);
+    } catch {
+      return stop(`${provider.name} could not be opened. Try again.`);
+    }
+    if (!choice) return stop();
+    const { reference, live } = choice;
+    const content = await this.contents.read({ provider: provider.pluginId, reference });
+    if (!isContent(content)) return stop('Nothing was inserted. ' + problemText(content));
+    // A tall picture still fits on a page.
+    const page = pageGeometry(editor.state.doc.attrs.page as PageSetup);
+    const size = content.kind === 'picture' ? content.picture : undefined;
+    const natural = size && size.width / size.scale;
+    const most = size && Math.min(page.contentWidth, ((page.contentHeight - 40) * size.width) / size.height);
+    this.askContent({
+      mode: 'insert', source: provider.name, content, live, alt: content.alt, width: natural && most && natural > most ? Math.max(40, Math.floor(most)) : null,
+      cancel: () => stop(),
+      submit: ({ live, alt, width }) => {
+        const at = place();
+        if (!at) return this.toast('Nothing was inserted, because the document can no longer be changed here.', 'error');
+        const element = { interface: 'fp.content.provider', major: 1, provider: provider.pluginId, source: provider.name, reference, alt, width } as const;
+        const attrs: InsertedContent = live ? { ...element, live, name: null, takenAt: null, outdated: false, table: null, picture: null } : { ...element, ...fixedCopy(content) };
+        editor.view.dispatch(editor.state.tr.setSelection(at));
+        if (!this.run(insertContent(attrs))) this.toast('Nothing was inserted. A document can have at most 50 tables and pictures from other applications.', 'error');
+      },
+    });
+  }
+
+  /** Changes the selected element after the member has answered. Others can edit in the meantime. */
+  private changeContent(mode: 'refresh' | 'fix' | 'edit', element: InsertedContent, content?: Content) {
+    const { editor } = this;
+    if (!editor) return;
+    const place = editor.hold();
+    this.askContent({
+      mode, source: element.source, content, live: false, alt: element.alt, width: element.width,
+      cancel: () => { place(); editor.focus(); },
+      submit: ({ alt, width }) => {
+        const at = place()?.from;
+        const attrs = { ...element, alt, width, ...(content && fixedCopy(content)) };
+        if (at === undefined || !this.run(setContent(at, element.reference, attrs))) this.toast('Nothing was changed, because the content is no longer there.', 'error');
+        else if (mode !== 'edit') this.toast(mode === 'refresh' ? 'Content refreshed.' : 'A fixed copy was stored.');
+      },
+    });
+  }
+
+  editContent() {
+    const element = this.ed && selectedContent(this.ed)?.element;
+    if (element && !this.readOnly) this.changeContent('edit', element);
+  }
+
+  /** Reads the selected content again. A fixed copy changes only after the member has seen who can read it. */
+  async refreshContent(fix = false) {
+    const element = this.ed && selectedContent(this.ed)?.element;
+    if (!element) return;
+    if (element.live && !fix) {
+      const reading = await this.contents.refresh(element);
+      return this.toast(isContent(reading) ? 'Content refreshed.' : problemText(reading), isContent(reading) ? 'info' : 'error');
+    }
+    if (this.readOnly) return;
+    const content = await this.contents.read(element);
+    if (!isContent(content)) return this.toast('The content was not refreshed. ' + problemText(content), 'error');
+    // Another element can be selected by now.
+    if (this.ed && selectedContent(this.ed)?.element === element) this.changeContent(fix ? 'fix' : 'refresh', element, content);
+  }
+
+  async openSource() {
+    const element = this.ed && selectedContent(this.ed)?.element;
+    if (!element || !this.services.content || !await this.flushSave()) return;
+    try {
+      if (!await this.services.content.open(element.provider, element.reference)) this.toast('The source is not available.', 'error');
+    } catch {
+      // Saving took so long that the browser no longer counts the click.
+      this.toast('Everything is saved. Open the source again.', 'info', { label: 'Open', run: () => void this.openSource() });
+    }
+  }
+
+  private liveContent(): InsertedContent[] {
+    const live: InsertedContent[] = [];
+    this.editor?.state.doc.descendants((node) => { if (node.type.name === CONTENT_NODE && node.attrs.live) live.push(node.attrs as InsertedContent); });
+    return live;
+  }
+
+  /** A file or a print shows live content as this member sees it now, to everybody who gets it. */
+  private confirmLiveContent(): boolean {
+    return !this.liveContent().length ||
+      window.confirm('This document has live content of other applications. The result contains it as you see it now, and everybody who gets the result can read it. Continue?');
+  }
+
+  /** The document for a file of another program. */
+  private async plainDocument(): Promise<PMNode> {
+    const readings = new Map<string, Reading>();
+    const key = (element: InsertedContent) => element.provider + ' ' + element.reference;
+    const live = new Map(this.liveContent().map((element) => [key(element), element]));
+    await Promise.all([...live].map(async ([id, element]) => { readings.set(id, await this.contents.refresh(element)); }));
+    const { doc } = this.editor!.state;
+    return withoutContent(doc, pageGeometry(doc.attrs.page as PageSetup).contentWidth, (element) => {
+      const reading = readings.get(key(element)) ?? 'FAILED';
+      return isContent(reading) ? reading : readingText(element.source, reading);
+    });
   }
 
   /* ----------------------------------------------------------- clipboard */
@@ -1326,6 +1475,11 @@ export class AppState {
       return;
     }
     if (!window.confirm('PDF download uses standard fonts. For the closest match to the editor or full Unicode, use File → Print and select Save as PDF. Continue?')) return;
+    if (!this.confirmLiveContent()) return;
+    if (this.liveContent().some((element) => this.contents.reading(element) === 'LOADING')) {
+      this.toast('Some content is still loading. Try again when it is visible.', 'error');
+      return;
+    }
     this.headerFooterEdit = null;
     flushSync();
     try {
@@ -1339,6 +1493,7 @@ export class AppState {
 
   /** Opens the browser's print dialog; layout is adjusted in beginPrint/endPrint (also used for the browser's own Print menu). */
   print() {
+    if (!this.confirmLiveContent()) return;
     this.beginPrint();
     window.print();
     // Some browsers return before printing finishes and fire afterprint later; endPrint is idempotent.

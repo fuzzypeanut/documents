@@ -52,7 +52,9 @@ manifest = {
     "platform": ">=1.0.0 <2.0.0", "sdks": {"rust": ">=0.1.0 <0.2.0", "typescript": ">=0.1.0 <0.2.0"},
     "dependencies": [{"id":"org.fuzzypeanut.files","range":">=1.0.0-dev.16 <2.0.0","optional":False}],
     "capabilities": {"provided": [{"id":plugin+".resources","version":"1.0.0","route":"personal",
-        "contract":{"path":"/office-resources.openapi.json","digest":stage(Path(__file__).with_name("office-resources.openapi.json"))}}], "consumed": []},
+        "contract":{"path":"/office-resources.openapi.json","digest":stage(Path(__file__).with_name("office-resources.openapi.json"))}}], "consumed": [
+        {"id":"fp.content.provider","range":">=1.0.0 <2.0.0","providers":"many","optional":True,
+        "contract":{"path":"/fp.content.provider-1.0.0.openapi.json","digest":stage(Path(__file__).with_name("fp.content.provider-1.0.0.openapi.json"))}}]},
     "settings": [
         {
             "id": "org.fuzzypeanut.documents.page-setup",

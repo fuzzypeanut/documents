@@ -3,7 +3,7 @@ import { StyledParser, convertPictures, hasOtherPictures, hasTable, levels, past
  * EditorController: owns the ProseMirror view and exposes a small, framework-neutral API.
  * The Svelte UI talks to the editor only through this class and the commands in ./commands.
  */
-import { EditorState, TextSelection, type SelectionBookmark, type Command, type Plugin, type Transaction } from 'prosemirror-state';
+import { EditorState, TextSelection, type Selection, type SelectionBookmark, type Command, type Plugin, type Transaction } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { history, undo, redo, undoDepth, redoDepth, closeHistory } from 'prosemirror-history';
 import { dropCursor } from 'prosemirror-dropcursor';
@@ -17,6 +17,10 @@ import { findPlugin } from './find';
 import { commentsPlugin } from './comments';
 import { createPagination, paginationKey, type PaginationState } from './pagination';
 import { ImageView } from './imageView';
+import { ContentView } from './contentView';
+import { ContentSources } from './contentSources';
+import { CONTENT_NODE, countContents } from '../model/content';
+import { contentLimits } from '../../../sdk-typescript/src/content';
 import { toggleChecked } from './commands';
 
 export interface EditorOptions {
@@ -34,6 +38,10 @@ export interface EditorOptions {
   onContextMenu?: (event: MouseEvent) => void;
   /** Pictures in pasted content that cannot be stored were left out. */
   onPicturesLeft?: (count: number) => void;
+  /** Nothing was pasted, because the document would have too much content of other applications. */
+  onTooManyContents?: () => void;
+  /** What other applications offer for content in this document. */
+  contents?: ContentSources;
   /** Gap between pages in px. */
   pageGap?: number;
 }
@@ -72,6 +80,7 @@ export class EditorController {
       commentsPlugin(),
       this.pagination.plugin,
     ];
+    const contents = opts.contents ?? new ContentSources();
     this.view = new EditorView(mount, {
       state: createEditorState(opts.doc, this.plugins),
       editable: () => (opts.editable ? opts.editable() : true),
@@ -79,10 +88,16 @@ export class EditorController {
         'aria-description': 'Tab indents or moves to the next table cell. To leave the text, press Escape and then Tab.' },
       nodeViews: {
         image: (node, view, getPos) => new ImageView(node, view, getPos, opts.nativeImages),
+        [CONTENT_NODE]: (node) => new ContentView(node, contents, () => this.pagination.schedule()),
       },
       dispatchTransaction: (transaction) => {
         const tr = opts.reviewTransaction ? opts.reviewTransaction(this.view.state, transaction) : transaction;
         if (!tr) return;
+        // Too many elements would keep the service from storing the document.
+        if (['paste', 'drop'].includes(tr.getMeta('uiEvent')) && countContents(tr.doc) > contentLimits.elements && countContents(tr.doc) > countContents(this.view.state.doc)) {
+          opts.onTooManyContents?.();
+          return;
+        }
         const state = this.view.state.apply(tr);
         for (const target of this.pasting) target.at = target.at.map(tr.mapping);
         this.view.updateState(state);
@@ -150,6 +165,13 @@ export class EditorController {
     });
   }
 
+  /** Remembers where to insert something that is not there yet. The returned function gives the place once, or null if it is gone. */
+  hold(): () => Selection | null {
+    const target = { at: this.view.state.selection.getBookmark() };
+    this.pasting.add(target);
+    return () => this.pasting.delete(target) && !this.view.isDestroyed && this.view.editable ? target.at.resolve(this.view.state.doc) : null;
+  }
+
   /** Pastes markup after its pictures have the form that the service stores. It goes where the member pasted it, whatever is selected by then. */
   async pasteMarkup(html: string, pos?: number) {
     const { doc, selection } = this.view.state;
@@ -192,6 +214,7 @@ export class EditorController {
   /** Replaces the document and clears the undo history (used when opening a different document). */
   setDocument(doc: PMNode, plugins: Plugin[] = []) {
     this.pasting.clear();
+    this.opts.contents?.clear();
     this.view.updateState(createEditorState(doc, [...plugins, ...this.plugins]));
     this.opts.onTransaction?.(this.view.state.tr, this.view.state);
   }

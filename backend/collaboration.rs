@@ -3,7 +3,7 @@ use axum::extract::Path as RoutePath;
 use std::time::{Duration, Instant};
 
 // Matches SCHEMA_VERSION in src/model/document.ts. The step authority test compares them.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const MAX_STEPS: usize = 32;
 const RETAINED_STEPS: i64 = 2048;
 const MAX_STEP_BYTES: usize = 4_000_000;
@@ -155,6 +155,9 @@ pub(super) async fn pull(
     Ok(answer)
 }
 
+/// Whether a step puts in or renews content of another application, for the audit. Quotes in text have a backslash.
+fn brings_content(step: &str) -> bool { step.contains(r#""inserted_content""#) }
+
 pub(super) async fn push(
     State(app): State<Arc<App>>, RoutePath(id): RoutePath<Uuid>, headers: HeaderMap, body: Bytes,
 ) -> Result<Json<Value>, Fault> {
@@ -214,6 +217,7 @@ pub(super) async fn push(
     // It grew since its memory was reserved. The editor sends the same request again.
     if content.len() > size { return Err(UNAVAILABLE); }
     let (count, author, (replaced, large)) = (push.steps.len() as i64, who.sub, replaced(&push.steps));
+    let action = if push.steps.iter().any(|step| brings_content(step.get())) { "insert_content" } else { "collaborate" };
     let steps = format!("[{}]", push.steps.iter().map(|step| step.get()).collect::<Vec<_>>().join(","));
     let ((content, (review_valid, review_undo)), steps) = tokio::task::spawn_blocking(move ||
         apply(&content, &steps, author).map(|result| (result, steps))).await.map_err(|_| UNAVAILABLE)??;
@@ -253,8 +257,8 @@ pub(super) async fn push(
         .bind(tenant).bind(id).execute(&mut *tx).await?;
     let result = json!({"accepted":true,"version":version,"revision":revision});
     sqlx::query("INSERT INTO document_mutation (organization,actor,request_id,document_id,action,request_digest,status,result)
-                 VALUES ($1,$2,$3,$4,'collaborate',$5,200,$6)")
-        .bind(tenant).bind(who.sub).bind(request).bind(id).bind(digest.as_slice()).bind(&result)
+                 VALUES ($1,$2,$3,$4,$7,$5,200,$6)")
+        .bind(tenant).bind(who.sub).bind(request).bind(id).bind(digest.as_slice()).bind(&result).bind(action)
         .execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(result))

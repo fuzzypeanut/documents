@@ -366,7 +366,7 @@ try {
     const imageState=await call(owner,at(id));
     assert.match(JSON.stringify(imageState.data.content),/data:image\/png;base64,/);
     const invalid=await call(owner,stream(id),'POST',{
-      schemaVersion:1,clientId:'10000000-0000-4000-8000-000000000024',version:imageState.data.collaborationVersion,
+      schemaVersion:2,clientId:'10000000-0000-4000-8000-000000000024',version:imageState.data.collaborationVersion,
       steps:[{stepType:'unknown'}],
     });
     assert.equal(invalid.status,400);
@@ -378,7 +378,7 @@ try {
     const current=await call(owner,at(id));
     assert.equal(current.status,200);
     const denied=await call(peer,stream(id),'POST',{
-      schemaVersion:1,clientId:'10000000-0000-4000-8000-000000000023',version:current.data.collaborationVersion,
+      schemaVersion:2,clientId:'10000000-0000-4000-8000-000000000023',version:current.data.collaborationVersion,
       steps:[{stepType:'replace',from:1,to:1,slice:{content:[{type:'text',text:'Denied'}]}}],
     });
     assert.equal(denied.status,403);

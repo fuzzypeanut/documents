@@ -131,7 +131,7 @@ describe('the document schema version', () => {
     });
     expect([SCHEMA_VERSION, ...shape]).toMatchInlineSnapshot(`
       [
-        1,
+        2,
         "doc page headerFooter formatChange content=(block+)",
         "paragraph formatChange breakChange style align indent firstIndent rightIndent lineHeight spaceBefore spaceAfter content=(inline*) group=(block)",
         "text group=(inline)",
@@ -139,6 +139,7 @@ describe('the document schema version', () => {
         "image src alt title width height wrap group=(inline)",
         "horizontal_rule group=(block)",
         "page_break section formatChange group=(block)",
+        "inserted_content interface major provider source reference live alt width name takenAt outdated table picture group=(block)",
         "bullet_list listStyle content=(list_item+) group=(block)",
         "ordered_list order listStyle content=(list_item+) group=(block)",
         "list_item checked content=(paragraph block*)",

@@ -105,7 +105,7 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
     for (let current = walker.nextNode(); current; current = walker.nextNode()) {
       const text = current as Text;
       const parent = text.parentElement;
-      if (!parent || parent.closest('[contenteditable=false]') && !parent.closest('.fp-hf')) continue;
+      if (!parent || parent.closest('[contenteditable=false]:not(.fp-content)') && !parent.closest('.fp-hf')) continue;
       if (!text.data.trim()) continue;
       if (/[^\x09\x0a\x0d\x20-\x7e\xa0-\xff\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026\u20ac]/u.test(text.data)) throw new Error(unsupported);
       const style = getComputedStyle(parent);

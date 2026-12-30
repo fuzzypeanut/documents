@@ -8,7 +8,7 @@
   import { execute } from '../commands/registry';
   import { pageGeometry, fillHeaderFooter, headerFooterFor, type HeaderFooterSetup, type PageSetup } from '../model/page';
   import { docStats } from '../model/stats';
-  import { linkRangeAt, removeLink, selectedImage } from '../engine/commands';
+  import { linkRangeAt, removeLink, selectedContent, selectedImage } from '../engine/commands';
   import { pageOfPos } from '../engine/pagination';
   import type { AppState } from '../state/app.svelte';
   import * as I from './icons';
@@ -230,6 +230,18 @@
     return { x: r.left, y: r.bottom + 8, wrap: sel.node.attrs.wrap as string };
   });
 
+  const contentInfo = $derived.by(() => {
+    void scrollTick;
+    void layoutTick;
+    const st = app.ed;
+    const sel = st && app.editor && !app.printPreview ? selectedContent(st) : null;
+    const r = sel && (app.editor!.view.nodeDOM(sel.pos) as HTMLElement | null)?.getBoundingClientRect();
+    if (!sel || !r) return null;
+    // The end of long content is out of sight.
+    const below = scroller?.getBoundingClientRect().bottom ?? r.bottom;
+    return { x: r.left, y: Math.min(r.bottom + 8, below - 60), element: sel.element };
+  });
+
   const stats = $derived.by(() => {
     if (!app.showWordCount || !app.ed) return null;
     const st = app.ed;
@@ -355,6 +367,24 @@
       <button type="button" class="chip" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'image.resetSize')}>Reset size</button>
       <button type="button" class="chip" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'image.alt')}>Alt text</button>
       <button type="button" class="fp-icon-btn" title="Delete image" aria-label="Delete image" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'edit.delete')}><I.Trash2 size={16} /></button>
+    </div>
+  {/if}
+
+  {#if contentInfo}
+    <div class="fp-floating imgbar" style:left="{contentInfo.x}px" style:top="{contentInfo.y}px" role="toolbar" aria-label="Inserted content">
+      {#if app.services.content && (contentInfo.element.live || !app.readOnly)}
+        <button type="button" class="chip" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'content.refresh')}>Refresh</button>
+      {/if}
+      {#if app.services.content}
+        <button type="button" class="chip" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'content.open')}>Open in {contentInfo.element.source}</button>
+      {/if}
+      {#if !app.readOnly}
+        <button type="button" class="chip" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'content.edit')}>Description and size</button>
+        {#if contentInfo.element.live && app.services.content}
+          <button type="button" class="chip" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'content.fix')}>Store a fixed copy</button>
+        {/if}
+        <button type="button" class="fp-icon-btn" title="Delete content" aria-label="Delete content" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'edit.delete')}><I.Trash2 size={16} /></button>
+      {/if}
     </div>
   {/if}
 
