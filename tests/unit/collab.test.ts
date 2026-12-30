@@ -126,3 +126,21 @@ it.each([['small pictures', 10, false], ['large pictures', 2_500_000, false], ['
   expect(last.replace(/[^a-zABC ]/g, '')).toBe('start AC mid B end');
   for (const [text, count] of [['.', 3], [':', 3], ['+', 3], ['[', 1], ['<', 1], ['>', 1], [']', 1]] as const) expect(last.split(text)).toHaveLength(count + 1);
 });
+
+it('takes back the deletion of large pictures next to each other in steps that fit in a request', () => {
+  const picture = schema.node('image', { src: 'data:image/png;base64,' + 'A'.repeat(2_500_000) });
+  const doc = schema.node('doc', null, [schema.node('paragraph', null, [picture, picture, picture])]);
+  let state = EditorState.create({ doc, plugins: [collab({ clientID: 'one' }), history()] });
+  const dispatch = (tr: Transaction) => {
+    const fitted = inSmallSteps(state, tr);
+    expect(Math.max(...fitted.steps.map(step => JSON.stringify(step.toJSON()).length))).toBeLessThan(3_900_000);
+    state = state.apply(fitted);
+  };
+  dispatch(state.tr.delete(1, 4));
+  for (let round = 0; round < 2; round++) {
+    undo(state, dispatch);
+    expect(state.doc.eq(doc)).toBe(true);
+    redo(state, dispatch);
+    expect(state.doc.childCount + state.doc.firstChild!.childCount).toBe(1);
+  }
+});
