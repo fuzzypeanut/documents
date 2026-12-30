@@ -5,6 +5,7 @@
 import { Fragment, Slice, type Attrs, type Mark, type Node as PMNode } from 'prosemirror-model';
 import { Selection, type EditorState, type Transaction } from 'prosemirror-state';
 import { ReplaceStep, type Step } from 'prosemirror-transform';
+import { STORED_PIXELS, STORED_SIDE } from './convert';
 import { colorAllowed } from './input';
 import { PAPER_SIZES } from './page';
 import { schema } from './schema';
@@ -41,7 +42,7 @@ export function pictureStored(source: unknown): source is string {
   const head = atob(data.slice(0, 32));
   if (!head.startsWith('\x89PNG\r\n\x1a\n\0\0\0\rIHDR')) return false;
   const [width, height] = [16, 20].map(at => [0, 1, 2, 3].reduce((sum, i) => sum * 256 + head.charCodeAt(at + i), 0));
-  return width >= 1 && height >= 1 && width <= 6000 && height <= 6000 && width * height <= 16_000_000;
+  return width >= 1 && height >= 1 && width <= STORED_SIDE && height <= STORED_SIDE && width * height <= STORED_PIXELS;
 }
 
 const color: Rule = value => colorAllowed(value) && !/^[A-Z]+\(/.test(value);

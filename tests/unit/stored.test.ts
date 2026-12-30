@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditorState } from 'prosemirror-state';
 import { history, undo, redo } from 'prosemirror-history';
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { normalizeUrl } from '../../src/engine/commands';
+import { docFromJSON, docToJSON } from '../../src/model/document';
 import { schema } from '../../src/model/schema';
-import { plainColor } from '../../src/model/input';
+import { imageSourceAllowed, plainColor } from '../../src/model/input';
+import { BLURRED_PICTURES, pictureShare, SMALLER_PICTURES, storedImport } from '../../src/model/raster';
 import { inSmallSteps, MAX_PICTURE, refusal, storedSlice, valueStored } from '../../src/model/stored';
 
 const p = (...content: PMNode[]) => schema.node('paragraph', null, content);
@@ -18,7 +20,53 @@ const refused = (before: PMNode, change: (state: EditorState) => EditorState['tr
   return refusal(before, tr.doc, tr.steps);
 };
 
+describe('an imported document in one request', () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  /** A PNG with 2 characters for each pixel. */
+  const png = (width: number, height: number) => 'data:image/png;base64,' + btoa('\x89PNG\r\n\x1a\n\0\0\0\rIHDR' +
+    [width, height].map(size => String.fromCharCode(size >> 24, size >> 16 & 255, size >> 8 & 255, size & 255)).join('')).padEnd(Math.ceil(width * height / 2) * 4, 'A');
+  const read = (source: string) => { const head = atob(source.slice(22, 54)); return [16, 20].map(at => head.charCodeAt(at + 2) * 256 + head.charCodeAt(at + 3)); };
+  const imported = async (pictures: [number, number][], text = 'x') => {
+    vi.stubGlobal('createImageBitmap', async (blob: Blob) => {
+      const source = await new Promise<string>(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result as string); reader.readAsDataURL(blob); });
+      const [width, height] = read(source);
+      return { width, height, close() {} };
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} } as any);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(function (this: HTMLCanvasElement) { return png(this.width, this.height); });
+    const doc = schema.node('doc', null, [p(schema.text(text), ...pictures.map(([width, height]) => schema.node('image', { src: png(width, height), width: 600, height: 450 })))]);
+    const { content, warnings } = await storedImport(docToJSON(doc), [], ['A note.', SMALLER_PICTURES]);
+    const sizes: number[] = [], page: number[] = [];
+    docFromJSON(content).descendants(node => { if (node.type.name === 'image') { sizes.push(read(node.attrs.src)[0]); page.push(node.attrs.width); } });
+    return { bytes: JSON.stringify(content).length, sizes, page, warnings };
+  };
+
+  it('makes large pictures smaller, keeps small ones, and says when they may look blurred', async () => {
+    const few = await imported([[1200, 900], [1200, 900], [64, 64]]);
+    expect(few.bytes).toBeLessThan(4_000_000);
+    expect(few.sizes[2]).toBe(64);
+    expect(few.sizes[0]).toBeGreaterThan(1000);
+    expect(few.warnings).toEqual(['A note.', SMALLER_PICTURES]);
+    const many = await imported(Array(10).fill([1200, 900]));
+    expect(many.bytes).toBeLessThan(4_000_000);
+    expect(many.bytes).toBeGreaterThan(3_000_000);
+    expect(new Set(many.page)).toEqual(new Set([600]));
+    expect(many.warnings).toEqual(['A note.', BLURRED_PICTURES]);
+  });
+
+  it('refuses what cannot fit, and names the limit', async () => {
+    await expect(imported([[1200, 900]], 'x'.repeat(4_000_000))).rejects.toThrow('About 4 MB');
+  });
+});
+
 describe('what the service stores', () => {
+  it('allows the same picture addresses as one expression for all of them', () => {
+    const whole = /^data:image\/(?:(?:png|jpeg|gif|webp|avif|svg\+xml);base64,[a-z0-9+/]+=*|svg\+xml;utf8,[a-z0-9%!'()*._~-]+)$/i;
+    const heads = ['data:image/png;base64,', 'DATA:image/JPEG;Base64,', 'data:image/svg+xml;base64,', 'data:image/svg+xml;utf8,', 'data:image/bmp;base64,', 'data:text/html;base64,', ' data:image/png;base64,', 'https://a.test/', ''];
+    const tails = ['', 'QUJD', 'aZ09+/==', 'QUJD=x', 'QU JD', 'QUJD\n', '=', "%3Csvg'()*._~-", '<svg>', 'QUJDK', 'ſ'];
+    for (const head of heads) for (const tail of tails) expect([head + tail, imageSourceAllowed(head + tail)]).toEqual([head + tail, whole.test(head + tail)]);
+  });
+
   it('has the same answer as the service for every shared example', () => {
     const examples = JSON.parse(readFileSync(join(process.cwd(), 'backend/stored-values.json'), 'utf8'));
     const differ = examples.filter(({ kind, key, value, repeat, stored }: any) => valueStored(kind, key, repeat ? value + 'é'.repeat(repeat) : value) !== stored);
@@ -85,6 +133,14 @@ describe('what the service stores', () => {
     undo(state, dispatch);
     expect(state.doc.eq(doc)).toBe(true);
     expect(undo(state)).toBe(false);
+  });
+
+  it('divides the room of a request among the pictures, and small ones stay as they are', () => {
+    expect(pictureShare([3000], 4000)).toBe(0);
+    expect(pictureShare([3000, 3000], 4000)).toBe(2000);
+    expect(pictureShare([100, 3000, 200, 3000], 4300)).toBe(2000);
+    expect(pictureShare(Array(10).fill(2000), 4000)).toBe(400);
+    expect(pictureShare([], -5)).toBe(0);
   });
 
   it('writes the colors of styles as the exports need them', () => {
