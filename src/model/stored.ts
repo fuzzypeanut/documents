@@ -161,7 +161,13 @@ const stepSize = (step: Step) => bytes(JSON.stringify(step.toJSON()));
 
 const isPicture = (node: PMNode) => node.type.name === 'image' || node.type.name === CONTENT_NODE;
 
-/** What an edit without its pictures holds, valid also where content of other applications was the only block. */
+/**
+ * Stands between two steps in the place of content of other applications that is the only block of a document or a table cell,
+ * because every step must leave a valid document. Nobody can type in a line, so the next step replaces no text of others.
+ */
+const standIn = () => schema.node('horizontal_rule');
+
+/** What an edit without its pictures holds. */
 function withoutPictures(content: Fragment): Fragment {
   const nodes: PMNode[] = [];
   let removed = false;
@@ -169,7 +175,7 @@ function withoutPictures(content: Fragment): Fragment {
     if (node.type.name === CONTENT_NODE) removed = true;
     else if (node.type.name !== 'image') nodes.push(node.isText ? node : node.copy(withoutPictures(node.content)));
   });
-  return Fragment.fromArray(removed && !nodes.length ? [schema.node('paragraph')] : nodes);
+  return Fragment.fromArray(removed && !nodes.length ? [standIn()] : nodes);
 }
 
 /**
@@ -192,9 +198,8 @@ export function inSmallSteps(state: EditorState, tr: Transaction): Transaction {
     const pictures: number[] = [];
     next.doc.nodesBetween(from, to, (node, pos) => { if (isPicture(node)) pictures.push(pos); });
     for (const pos of pictures.reverse()) {
-      // The only block of a table cell or a document leaves an empty paragraph, because every step must leave a valid document.
       const { parent } = next.doc.resolve(pos);
-      const left = parent.childCount === 1 && !parent.inlineContent ? Fragment.from(schema.node('paragraph')) : Fragment.empty;
+      const left = parent.childCount === 1 && !parent.inlineContent ? Fragment.from(standIn()) : Fragment.empty;
       next.step(new ReplaceStep(pos, pos + 1, new Slice(left, 0, 0)));
       to += left.size - 1;
     }
@@ -205,7 +210,7 @@ export function inSmallSteps(state: EditorState, tr: Transaction): Transaction {
       const { content } = parent ?? slice;
       let only = node.type.name === CONTENT_NODE && index === 0;
       if (only) content.forEach(other => { only &&= other.type.name === CONTENT_NODE; });
-      next.step(new ReplaceStep(at, at + (only ? 2 : 0), new Slice(Fragment.from(node), 0, 0)));
+      next.step(new ReplaceStep(at, at + (only ? 1 : 0), new Slice(Fragment.from(node), 0, 0)));
     });
   });
   Object.assign((next as unknown as { meta: object }).meta, (tr as unknown as { meta: object }).meta);

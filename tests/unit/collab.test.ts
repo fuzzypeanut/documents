@@ -144,3 +144,46 @@ it('takes back the deletion of large pictures next to each other in steps that f
     expect(state.doc.childCount + state.doc.firstChild!.childCount).toBe(1);
   }
 });
+
+it('keeps what another member writes while large content that is alone in its place comes back in several requests', () => {
+  const content = (id: string) => schema.node(CONTENT_NODE, { provider: 'org.example.sheets', source: 'Sheets', reference: 'a-1', alt: 'Chart', name: 'Chart',
+    takenAt: '2026-12-30T10:00:00.000Z', picture: { png: id.repeat(2_500_000), width: 1, height: 1, scale: 1 } });
+  const row = schema.node('table_row', null, ['A', 'B'].map(id => schema.node('table_cell', null, [content(id)])));
+  const start = schema.node('doc', null, [schema.node('table', null, [row])]);
+  let one = EditorState.create({ doc: start, plugins: [collab({ clientID: 'one' }), history()] });
+  let two = EditorState.create({ doc: start, plugins: [collab({ clientID: 'two' })] });
+  const edit = (tr: Transaction) => { one = one.apply(inSmallSteps(one, tr)); };
+  const text = (doc: PMNode) => { let all = ''; doc.descendants(node => { if (node.isText) all += node.text; }); return all; };
+  let written = '', requests = 0;
+  const store = () => {
+    for (; sendableSteps(one); requests++) {
+      const step = sendableSteps(one)!.steps[0];
+      [one, two] = [one, two].map(state => state.apply(receiveTransaction(state, [step], ['one']))) as [EditorState, EditorState];
+      // The other member writes in every paragraph and above every line that there is between two requests.
+      const places: [number, string][] = [];
+      two.doc.descendants((node, pos) => { if (node.isTextblock) places.push([pos + 1, 'text']); else if (node.type.name === 'horizontal_rule') places.push([pos, 'line']); });
+      for (const [at, place] of places.reverse()) {
+        two = two.apply(place === 'text' ? two.tr.insertText('x', at) : two.tr.insert(at, schema.node('paragraph', null, [schema.text('x')])));
+        written += 'x';
+      }
+      const steps = sendableSteps(two)?.steps ?? [];
+      if (steps.length) [one, two] = [one, two].map(state => state.apply(receiveTransaction(state, steps, steps.map(() => 'two')))) as [EditorState, EditorState];
+      expect(text(two.doc)).toBe(written);
+    }
+  };
+  edit(one.tr.replaceWith(0, start.content.size, schema.node('paragraph')));
+  while (sendableSteps(one)) {
+    const steps = sendableSteps(one)!.steps;
+    [one, two] = [one, two].map(state => state.apply(receiveTransaction(state, steps, steps.map(() => 'one')))) as [EditorState, EditorState];
+  }
+  undo(one, edit);
+  store();
+  expect(requests).toBeGreaterThan(2);
+  expect(one.doc.eq(two.doc)).toBe(true);
+  const found: string[] = [];
+  one.doc.descendants(node => { if (node.type.name === CONTENT_NODE) found.push(node.attrs.picture.png.at(-1)); });
+  expect(found).toEqual(['A', 'B']);
+  expect(written.length).toBeGreaterThan(1);
+  expect(text(one.doc)).toBe(written);
+  one.doc.check();
+});
