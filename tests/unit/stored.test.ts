@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { EditorState } from 'prosemirror-state';
+import { collab } from 'prosemirror-collab';
 import { history, undo, redo } from 'prosemirror-history';
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { normalizeUrl } from '../../src/engine/commands';
@@ -88,7 +89,7 @@ describe('what the service stores', () => {
       : schema.node(type, { provider: 'org.example.sheets', source: 'Sheets', reference: 'a-1', alt: 'Chart', name: 'Chart',
         takenAt: '2026-12-30T10:00:00.000Z', picture: { png: letter.repeat(2_600_000), width: 1, height: 1, scale: 1 } }));
     const at = type === 'image' ? 1 : 0;
-    let state = EditorState.create({ doc: schema.node('doc', null, [p(schema.text('end'))]), plugins: [history()] });
+    let state = EditorState.create({ doc: schema.node('doc', null, [p(schema.text('end'))]), plugins: [history(), collab()] });
     const apply = (tr: EditorState['tr']) => {
       const fitted = inSmallSteps(state, tr);
       expect(refusal(state.doc, fitted.doc, fitted.steps)).toBeNull();
@@ -116,7 +117,7 @@ describe('what the service stores', () => {
     const item = schema.node('list_item', null, [p(), element('D')]);
     for (const doc of [schema.node('doc', null, [element('A'), element('B')]),
       schema.node('doc', null, [p(schema.text('one')), element('A'), schema.node('table', null, [schema.node('table_row', null, [cell])]), schema.node('bullet_list', null, [item]), element('B'), p(schema.text('end'))])]) {
-      let state = EditorState.create({ doc, plugins: [history()] });
+      let state = EditorState.create({ doc, plugins: [history(), collab()] });
       const apply = (tr: EditorState['tr']) => {
         const fitted = inSmallSteps(state, tr);
         expect(fitted.doc.eq(tr.doc)).toBe(true);

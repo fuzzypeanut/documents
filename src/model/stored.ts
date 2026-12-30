@@ -4,7 +4,7 @@
  */
 import { Fragment, Slice, type Attrs, type Mark, type Node as PMNode } from 'prosemirror-model';
 import { Selection, type EditorState, type Transaction } from 'prosemirror-state';
-import { AttrStep, ReplaceStep, type Step } from 'prosemirror-transform';
+import { ReplaceStep, type Step } from 'prosemirror-transform';
 import { colorAllowed } from './input';
 import { CONTENT_NODE } from './content';
 import { PAPER_SIZES } from './page';
@@ -160,10 +160,6 @@ function nodeStored(node: PMNode, depth: number, from: number, to: number): bool
 const stepSize = (step: Step) => bytes(JSON.stringify(step.toJSON()));
 
 const isPicture = (node: PMNode) => node.type.name === 'image' || node.type.name === CONTENT_NODE;
-function pictureAt(doc: PMNode, pos: number): boolean {
-  const node = doc.nodeAt(pos);
-  return !!node && isPicture(node);
-}
 
 /** What an edit without its pictures holds, valid also where content of other applications was the only block. */
 function withoutPictures(content: Fragment): Fragment {
@@ -184,15 +180,10 @@ function withoutPictures(content: Fragment): Fragment {
 export function inSmallSteps(state: EditorState, tr: Transaction): Transaction {
   if (tr.getMeta('history$')) return tr;
   const large = tr.steps.map((step, i) => step instanceof ReplaceStep && (stepSize(step) > MAX_STEP || (step.to > step.from && stepSize(step.invert(tr.docs[i])) > MAX_STEP)));
-  // Backspace deletes one after the other, which is one Undo.
-  const alone = tr.steps.map((step, i) => step instanceof ReplaceStep && step.to - step.from === 1 && !step.slice.size && pictureAt(tr.docs[i], step.from) && stepSize(step.invert(tr.docs[i])) > 100_000);
-  if (!large.includes(true) && !alone.includes(true)) return tr;
+  if (!large.includes(true)) return tr;
   const next = state.tr;
-  // The history joins steps that touch. This one changes nothing and stands between two pictures, so that they stay apart.
-  const apart = (pos: number) => next.step(new AttrStep(pos, 'alt', next.doc.nodeAt(pos)!.attrs.alt));
   tr.steps.forEach((step, i) => {
     if (!large[i]) {
-      if (alone[i]) apart((step as ReplaceStep).from);
       next.step(step);
       return;
     }
@@ -201,7 +192,6 @@ export function inSmallSteps(state: EditorState, tr: Transaction): Transaction {
     const pictures: number[] = [];
     next.doc.nodesBetween(from, to, (node, pos) => { if (isPicture(node)) pictures.push(pos); });
     for (const pos of pictures.reverse()) {
-      apart(pos);
       // The only block of a table cell or a document leaves an empty paragraph, because every step must leave a valid document.
       const { parent } = next.doc.resolve(pos);
       const left = parent.childCount === 1 && !parent.inlineContent ? Fragment.from(schema.node('paragraph')) : Fragment.empty;
@@ -216,7 +206,6 @@ export function inSmallSteps(state: EditorState, tr: Transaction): Transaction {
       let only = node.type.name === CONTENT_NODE && index === 0;
       if (only) content.forEach(other => { only &&= other.type.name === CONTENT_NODE; });
       next.step(new ReplaceStep(at, at + (only ? 2 : 0), new Slice(Fragment.from(node), 0, 0)));
-      apart(at);
     });
   });
   Object.assign((next as unknown as { meta: object }).meta, (tr as unknown as { meta: object }).meta);
