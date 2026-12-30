@@ -2,37 +2,13 @@
  * Prepares HTML from the clipboard: cells from Spreadsheets, Excel or LibreOffice, tables from Word, pages. The markup is
  * foreign, so `inertMarkup` removes what could run or load first. What remains is written so that the schema finds it.
  */
-import { DOMParser as PMDOMParser, type Fragment, type ParseOptions, type Schema } from 'prosemirror-model';
 import { colorAllowed, inertMarkup } from '../model/input';
-import { bitmap } from '../model/raster';
 
 /** A stored cell can cover at most this many rows or columns. */
 const MAX_SPAN = 100;
 /** Points of `<font size>`. */
 const FONT_SIZES = [7.5, 10, 12, 13.5, 18, 24, 36];
 const BLOCKS = 'p,div,ul,ol,li,h1,h2,h3,h4,h5,h6,pre,blockquote,table,hr';
-
-/**
- * The workspace's content security policy leaves the style of parsed markup empty. Set from here, the same declarations are
- * allowed, and without them the parser finds no formatting.
- */
-function applyStyles(root: ParentNode) {
-  for (const el of root.querySelectorAll<HTMLElement>('[style]')) if (!el.style.length) el.style.cssText = el.getAttribute('style')!;
-}
-
-export class StyledParser extends PMDOMParser {
-  static for(schema: Schema) {
-    return new StyledParser(schema, PMDOMParser.fromSchema(schema).rules);
-  }
-  parse(dom: Node, options?: ParseOptions) {
-    applyStyles(dom as unknown as ParentNode);
-    return super.parse(dom, options);
-  }
-  parseSlice(dom: Node, options?: ParseOptions) {
-    applyStyles(dom as unknown as ParentNode);
-    return super.parseSlice(dom, options);
-  }
-}
 
 /** The formatting that Excel gives rows and cells through classes. */
 function cellRules(html: string): Map<string, string> {
@@ -153,90 +129,4 @@ export function pastedMarkup(html: string): string {
 export function hasTable(html: string): boolean {
   if (!/<table[\s>]/i.test(html)) return false;
   try { return [...inertMarkup(html).querySelectorAll('table')].some(table => table.textContent?.trim()); } catch { return false; }
-}
-
-/** Whether the service stores the picture as it is: a PNG of at most 15 MiB and 16 million pixels. */
-function storable(source: string): boolean {
-  const [, data] = /^data:image\/png;base64,([a-z0-9+/]+=*)$/i.exec(source) ?? [];
-  if (!data || data.length > 20 * 1024 * 1024 || data.length < 32 || !source.startsWith('data:image/png;base64,')) return false;
-  const head = atob(data.slice(0, 32));
-  if (!head.startsWith('\x89PNG\r\n\x1a\n\0\0\0\rIHDR')) return false;
-  const number = (at: number) => [0, 1, 2, 3].reduce((n, i) => n * 256 + head.charCodeAt(at + i), 0);
-  const [width, height] = [number(16), number(20)];
-  return width >= 1 && height >= 1 && width <= 6000 && height <= 6000 && width * height <= 16_000_000;
-}
-
-/** Whether a picture in the markup must be converted before the service can store it. */
-export function hasOtherPictures(html: string): boolean {
-  if (!/<img[\s/]/i.test(html)) return false;
-  try { return [...inertMarkup(html).querySelectorAll('img')].some(image => !storable(image.getAttribute('src')!)); } catch { return false; }
-}
-
-/** The picture as PNG, or null if it cannot be read or is too large. */
-export async function storedPicture(source: string): Promise<string | null> {
-  if (storable(source)) return source;
-  const [, type, data] = /^data:(image\/[a-z]+);base64,([a-z0-9+/]+=*)$/i.exec(source) ?? [];
-  if (!data) return null;
-  let bytes: Uint8Array<ArrayBuffer>;
-  try { bytes = Uint8Array.from(atob(data), byte => byte.charCodeAt(0)); } catch { return null; }
-  const image = await bitmap(new Blob([bytes], { type: type.toLowerCase() }));
-  if (!image) return null;
-  try {
-    const canvas = document.createElement('canvas');
-    canvas.width = image.width;
-    canvas.height = image.height;
-    canvas.getContext('2d')!.drawImage(image, 0, 0);
-    const png = canvas.toDataURL('image/png');
-    return storable(png) ? png : null;
-  } finally { image.close(); }
-}
-
-/** The markup with every picture as the service stores it, and how many had to be left out. */
-export async function convertPictures(html: string): Promise<{ html: string; left: number }> {
-  // The formatting in classes must survive until the markup is pasted.
-  const template = document.createElement('template');
-  template.innerHTML = html;
-  let left = 0;
-  for (const image of template.content.querySelectorAll('img')) {
-    const source = image.getAttribute('src') ?? '';
-    const png = await storedPicture(source);
-    if (png) image.setAttribute('src', png);
-    else {
-      if (source.startsWith('data:')) left++;
-      image.remove();
-    }
-  }
-  return { html: template.innerHTML, left };
-}
-
-export const leftPictures = (count: number) =>
-  (count === 1 ? 'A picture was' : count + ' pictures were') + ' left out. Documents stores PNG, JPEG, WebP, GIF and AVIF within the supported size.';
-
-/** The same for the pictures of an imported file. Those that cannot be stored are taken out. */
-export async function storePictures(content: DocJSON): Promise<number> {
-  let left = 0;
-  const visit = async (node: DocJSON) => {
-    const kept: DocJSON[] = [];
-    for (const child of node.content ?? []) {
-      if (child.type === 'image') {
-        const png = await storedPicture(String(child.attrs?.src ?? ''));
-        if (!png) { left++; continue; }
-        child.attrs = { ...child.attrs, src: png };
-      }
-      await visit(child);
-      kept.push(child);
-    }
-    if (node.content) node.content = kept;
-  };
-  await visit(content);
-  return left;
-}
-
-interface DocJSON { type?: string; attrs?: Record<string, unknown>; content?: DocJSON[] }
-
-/** Levels from a node to its deepest text or mark. */
-export function levels(content: Fragment): number {
-  let most = 0;
-  content.forEach(node => { most = Math.max(most, 1 + Math.max(node.marks.length ? 1 : 0, levels(node.content))); });
-  return most;
 }

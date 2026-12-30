@@ -28,7 +28,7 @@
   <label class="fp-editor-field"
     ><span>Link</span><input class="fp-editor-input" bind:value={href} placeholder="Paste a link or type an email address" type="text" inputmode="url" /></label
   >
-  {#if href && !valid}<p class="err">That address can't be used as a link.</p>{/if}
+  {#if href.trim() && !valid}<p class="err" role="alert">Enter a full web address (https://…), an email address or tel: with a number, of at most 2,048 characters.</p>{/if}
   {#snippet actions()}
     {#if existing}
       <button

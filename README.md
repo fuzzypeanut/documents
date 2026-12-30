@@ -201,6 +201,10 @@ A migration creates a random 32-byte draft protection key in each installation's
 
 Run `node tests/collaboration-browser.mjs {group|draft|measure}` in the signed browser fixture for group role changes and withdrawal, same-browser account isolation and recovery, and sustained browser-to-peer convergence. The group is `documents-review`, or the one that `/state/group.json` names with `id` and `name`; `opensApplication` says that it also opens Documents to its members. In `group` mode the test writes `/state/withdraw-ready` and gives an administrator 20 seconds to remove the second account from the group and write `/state/withdraw-done`.
 
+Run `node tests/collaboration-browser.mjs paste` in the same fixture to send pasted and typed content to the real service. With `DOCUMENTS_BROWSER=firefox` it runs in Firefox. `DOCUMENTS_ORGANIZATION` names another organization than `owner-documents`.
+
+The rules for values in a document are in `backend/validation.rs` for the service and in `src/model/stored.ts` for the editor. The tests of both read `backend/stored-values.json`. The editor changes pasted and imported content to these rules, and does not make an edit that the service would refuse.
+
 ## Files and Mail
 
 Documents requires Files 1.0.0-dev.16 or later 1.x. The Registry refuses to install it with `DEPENDENCY_MISSING` until a compatible Files is active, and Files can't be removed while Documents is installed. The signed manifest contributes `open-editor` to the `org.fuzzypeanut.files.office-editors` extension point, so Files offers Documents to members who may use it (platform [PRD 0043](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/prds/Done/0043-office-editors-require-files.md)). Content, versions and grants stay in Documents. Files stores only references.
@@ -219,7 +223,9 @@ Insert → From another application lists the applications that provide tables o
 - A fixed copy, the default, is part of the document. Everybody who can read the document can read it. Refresh takes a new copy with the access of the member who refreshes.
 - Live content stores only the reference and the member's own description. Each reader gets the newest content with their own access. Earlier versions of the document show today's content too, and say so. Values that are on the screen stay there until the reader refreshes or opens the document again. After that, a reader who lost access sees none.
 
-The element is `inserted_content` (`src/model/content.ts`, checked again in `backend/validation.rs`). A `.fpdoc` file with such an element has format version 2, which earlier releases refuse. DOCX, ODT, HTML, Markdown, text and PDF files get an ordinary table or picture without the reference. The audit records a change that puts in or renews such content as `insert_content`, and an imported document as `import`. The source records when it refuses content to a member, because only it knows, and a browser could leave it out.
+The element is `inserted_content` (`src/model/content.ts`, checked again in `backend/validation.rs`). A `.fpdoc` file with such an element has format version 2, which earlier releases refuse. DOCX, ODT, HTML, Markdown, text and PDF files get an ordinary table or picture without the reference. A document can have 60 such elements. A member adds them up to 50, which leaves room for others who add some at the same time. Undo stops at 50 too. A recovery draft opens with any number, and on import the ones over the limit become ordinary tables and pictures.
+
+The audit records a change that puts in or renews such content as `insert_content`, and an imported document as `import`. The source records when it refuses content to a member, because only it knows, and a browser could leave it out.
 
 Pull requests use the platform revision in `compat/suite.json`. Weekly and manually dispatched CI test the same application against the newest platform `v*` tag's contracts and deployment fixtures (main until the first tag). The SDK and design system stay pinned. These checks do not authorize a release or change the suite manifest.
 

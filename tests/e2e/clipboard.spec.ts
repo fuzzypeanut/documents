@@ -48,7 +48,7 @@ test('cells from Spreadsheets keep their formatting', async ({ page }) => {
     '<tr><td colspan="2" style="font-weight:bold;color:#ffffff;background-color:#1a73e8;text-align:center">Budget</td></tr>' +
     '<tr><td style="font-style:italic;text-decoration:underline line-through;font-size:14pt;font-family:Georgia">Rent &amp; more<br>second line</td><td style="text-align:right">1,200.00</td></tr></table>');
   const rows = (await table(page))!;
-  expect(rows[0]).toEqual([{ type: 'table_cell', text: 'Budget', align: 'center', background: 'rgb(26, 115, 232)', span: [1, 2], marks: { bold: true, color: 'rgb(255, 255, 255)' } }]);
+  expect(rows[0]).toEqual([{ type: 'table_cell', text: 'Budget', align: 'center', background: '#1a73e8', span: [1, 2], marks: { bold: true, color: '#ffffff' } }]);
   expect(rows[1][0]).toMatchObject({ text: 'Rent & more\nsecond line', marks: { italic: true, underline: true, strike: true, fontSize: 14, fontFamily: 'Georgia' } });
   expect(rows[1][1]).toMatchObject({ text: '1,200.00', align: 'right', marks: {} });
 });
@@ -58,7 +58,7 @@ test('cells from Excel become a table, not the picture that Excel adds', async (
     'td\n\t{color:black;font-size:11.0pt;font-weight:400;font-family:Calibri, sans-serif;text-align:general;}\n.xl65\n\t{font-weight:700;background:#FFFF00;text-align:center;}\n-->\n</style></head><body>' +
     "<table border=0 width=128><col width=64 span=2 style='width:48pt'><tr height=20><td class=xl65 width=64>Item</td><td class=xl65>Price</td></tr><tr><td>Tea</td><td align=right>2.5</td></tr></table></body></html>", 'Item\tPrice', true);
   const rows = (await table(page))!;
-  expect(rows[0][0]).toMatchObject({ text: 'Item', align: 'center', background: 'rgb(255, 255, 0)', marks: { bold: true, fontSize: 11, fontFamily: 'Calibri' } });
+  expect(rows[0][0]).toMatchObject({ text: 'Item', align: 'center', background: '#ffff00', marks: { bold: true, fontSize: 11, fontFamily: 'Calibri' } });
   expect(rows[0][0].marks).not.toHaveProperty('highlight');
   expect(rows[1][1]).toMatchObject({ text: '2.5', align: 'right', background: null });
   await expect(page.locator('.fp-editor .fp-image')).toHaveCount(0);
@@ -67,8 +67,8 @@ test('cells from Excel become a table, not the picture that Excel adds', async (
 test('cells from LibreOffice, and a row with its own background', async ({ page }) => {
   await paste(page, '<table cellspacing="0" border="0"><tr bgcolor="#EEEEEE"><td height="17" align="left" bgcolor="#FFE994"><b><font color="#C9211E">Red</font></b></td><td align="right" sdval="3">3</td></tr></table>', 'Red\t3', true);
   const [[red, three]] = (await table(page))!;
-  expect(red).toMatchObject({ text: 'Red', align: 'left', background: 'rgb(255, 233, 148)', marks: { bold: true, color: 'rgb(201, 33, 30)' } });
-  expect(three).toMatchObject({ text: '3', align: 'right', background: 'rgb(238, 238, 238)', marks: {} });
+  expect(red).toMatchObject({ text: 'Red', align: 'left', background: '#ffe994', marks: { bold: true, color: '#c9211e' } });
+  expect(three).toMatchObject({ text: '3', align: 'right', background: '#eeeeee', marks: {} });
 });
 
 test('what LibreOffice puts on the clipboard', async ({ page }) => {
@@ -76,14 +76,14 @@ test('what LibreOffice puts on the clipboard', async ({ page }) => {
   const sample = (name: string) => readFileSync(join(process.cwd(), 'tests/e2e/samples', name), 'utf8');
   await paste(page, sample('libreoffice-calc.html'), 'Budget 2027', true);
   const calc = (await table(page))!;
-  expect(calc[0]).toMatchObject([{ text: 'Budget 2027', align: 'center', background: 'rgb(26, 115, 232)', span: [1, 2], marks: { bold: true, color: 'rgb(255, 255, 255)' } }]);
+  expect(calc[0]).toMatchObject([{ text: 'Budget 2027', align: 'center', background: '#1a73e8', span: [1, 2], marks: { bold: true, color: '#ffffff' } }]);
   expect(calc[2][0]).toMatchObject({ text: 'Food', align: 'left', marks: { italic: true, underline: true, strike: true } });
-  expect(calc[2][1]).toMatchObject({ text: '300', align: 'right', background: 'rgb(183, 225, 205)', marks: { fontSize: 13.5 } });
+  expect(calc[2][1]).toMatchObject({ text: '300', align: 'right', background: '#b7e1cd', marks: { fontSize: 13.5 } });
   await page.goto('about:blank');
   await blank(page);
   await paste(page, sample('libreoffice-writer.html'), 'Name');
   expect((await table(page))!.map((row) => row.map((c) => [c.type, c.text.trim(), c.align, c.background]))).toEqual([
-    [['table_header', 'Name', 'center', 'rgb(255, 238, 170)'], ['table_header', 'Sum', 'right', 'rgb(255, 238, 170)']],
+    [['table_header', 'Name', 'center', '#ffeeaa'], ['table_header', 'Sum', 'right', '#ffeeaa']],
     [['table_cell', 'Tea', null, null], ['table_cell', '2.50', 'right', null]], [['table_cell', 'Milk', null, null], ['table_cell', '1.20', 'right', null]]]);
 });
 
@@ -160,7 +160,7 @@ test('a picture goes where it was pasted, also when the member goes on meanwhile
     const { state } = editor.view;
     const at = (from: number, to = from) => editor.view.dispatch(editor.view.state.tr.setSelection(state.selection.constructor.create(editor.view.state.doc, from, to)));
     at(4);
-    void editor.pasteMarkup('<img src="' + canvas.toDataURL('image/jpeg') + '">');
+    editor.view.pasteHTML('<img src="' + canvas.toDataURL('image/jpeg') + '">');
     if (then === 'open') return editor.setDocument(state.doc);
     editor.view.dispatch(editor.view.state.tr.insertText('zero ', 1));
     at(1, editor.view.state.doc.content.size - 1);

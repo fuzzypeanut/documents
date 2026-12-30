@@ -1,11 +1,10 @@
 <script lang="ts">
-  import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
   import type { AppState } from '../../state/app.svelte';
   import type { RevisionInfo } from '../../integration/types';
   import { docFromJSON } from '../../model/document';
-  import { schema } from '../../model/schema';
   import { CONTENT_NODE, type InsertedContent } from '../../model/content';
   import { ContentView } from '../../engine/contentView';
+  import { renderContent } from '../../engine/imageView';
   import CommentCard from './CommentCard.svelte';
   import Modal from '../controls/Modal.svelte';
   import { X, Pencil } from '../icons';
@@ -25,7 +24,7 @@
   let loadingRevs = $state(false);
   let paused = $state(false);
   let namedOnly = $state(false);
-  let preview: { rev: RevisionInfo; html: string; title: string; contents: PMNode[] } | null = $state(null);
+  let preview: { rev: RevisionInfo; content: DocumentFragment; title: string; views: ContentView[]; live: boolean } | null = $state.raw(null);
 
   async function loadRevisions() {
     loadingRevs = true;
@@ -45,22 +44,16 @@
     const rev = await app.services.revisions.get(info.id);
     // The newest state changed since the list was loaded.
     if (!rev) return loadRevisions();
-    const doc = docFromJSON(rev.content);
-    const div = document.createElement('div');
-    div.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(doc.content));
-    const contents: PMNode[] = [];
-    doc.descendants((node) => { if (node.type.name === CONTENT_NODE) contents.push(node); });
-    preview = { rev: info, html: div.innerHTML, title: rev.title, contents };
-  }
-
-  /** Draws content of other applications as the editor does. */
-  function drawContents(page: HTMLElement, contents: PMNode[]) {
-    const views = [...page.querySelectorAll('[data-fp-content]')].map((place, i) => {
-      const view = new ContentView(contents[i], app.contents, () => {});
-      place.replaceWith(view.dom);
-      return view;
-    });
-    return { destroy() { for (const view of views) view.destroy(); } };
+    // Nodes, not HTML: the Shell's policy drops the style attributes of parsed HTML.
+    const views: ContentView[] = [];
+    let live = false;
+    const content = renderContent(docFromJSON(rev.content), app.services.native, { [CONTENT_NODE]: (node) => {
+      live ||= (node.attrs as InsertedContent).live;
+      const view = new ContentView(node, app.contents, () => {});
+      views.push(view);
+      return view.dom;
+    } });
+    preview = { rev: info, content, title: rev.title, views, live };
   }
 
   async function rename(info: RevisionInfo) {
@@ -167,12 +160,10 @@
   {@const p = preview}
   <Modal title={p.rev.name ?? dateTime(p.rev.createdAt)} onclose={() => (preview = null)} width={860}>
     <p class="sub">{p.title} — saved {dateTime(p.rev.createdAt)} by {p.rev.author.name}</p>
-    {#if p.contents.some((node) => (node.attrs as InsertedContent).live)}
+    {#if p.live}
       <p class="sub">Live content of other applications shows what it holds today, not what it held in this version.</p>
     {/if}
-    <div class="preview-page fp-editor" use:drawContents={p.contents}>
-      {@html p.html}
-    </div>
+    <div class="preview-page fp-editor" {@attach (page) => { page.append(p.content); return () => { for (const view of p.views) view.destroy(); }; }}></div>
     {#snippet actions()}
       <button type="button" class="fp-btn fp-btn-text" onclick={() => (preview = null)}>Close</button>
       <button

@@ -7,6 +7,8 @@ import { ContentSources } from '../../../sdk-typescript/src/content-sources';
 import { ContentView } from '../../src/engine/contentView';
 import { CONTENT_NODE, type InsertedContent } from '../../src/model/content';
 import ContentDialog from '../../src/ui/dialogs/ContentDialog.svelte';
+import { docFromJSON, docToJSON } from '../../src/model/document';
+import { nativeFormat } from '../../src/integration/local/formats';
 import { AppState, type ContentRequest } from '../../src/state/app.svelte';
 import { S, doc, p } from './helpers';
 
@@ -135,6 +137,25 @@ it('stops at 50 elements, also for pasted ones', async () => {
   editor!.view.dispatch(editor!.state.tr.insert(0, S.node(CONTENT_NODE, { ...live })).setMeta('uiEvent', 'paste'));
   expect(editor!.state.doc.childCount).toBe(51);
   expect(app.toasts.length).toBe(1);
+});
+
+it('takes nothing back that goes over the limit, and a draft with too many elements still opens', async () => {
+  const many = (count: number) => Array.from({ length: count }, (_, i) => S.node(CONTENT_NODE, i % 2 ? { ...live } : { ...live, alt: 'Costs', live: false, name: 'Costs, A1', takenAt: '2026-12-30T10:00:00.000Z', table: { columns: 1, rows: [[{ text: '5' }]] } }));
+  open(doc(p('a'), ...many(30)));
+  // One member deletes 30, others add 30, and the first one takes the deletion back.
+  editor!.run((state, dispatch) => { dispatch!(state.tr.delete(3, state.doc.content.size)); return true; }, false);
+  editor!.view.dispatch(editor!.state.tr.insert(editor!.state.doc.content.size, many(30)).setMeta('collab$', {}).setMeta('addToHistory', false));
+  const { doc: before } = editor!.state;
+  editor!.undo();
+  expect(editor!.state.doc).toBe(before);
+  expect(editor!.canUndo()).toBe(true);
+  const draft = docToJSON(doc(p('a'), ...many(70)));
+  expect(() => docFromJSON(draft)).toThrow();
+  const file = await nativeFormat.export!({ title: 'Draft', doc: docFromJSON(draft, Infinity), comments: [] });
+  const opened = await nativeFormat.import!(new File([await file.text()], 'Draft.fpdoc'), 'Draft.fpdoc');
+  expect(opened.warnings).toHaveLength(1);
+  const kinds = docFromJSON(opened.content).content.content.map((node) => node.type.name);
+  expect([kinds.filter((kind) => kind === CONTENT_NODE).length, kinds.filter((kind) => kind === 'table').length, kinds.length]).toEqual([60, 5, 71]);
 });
 
 it('makes live content fixed only as a new choice', async () => {

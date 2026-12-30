@@ -15,7 +15,7 @@ export function autoformat() {
       wrappingInputRule(/^\s*([-*])\s$/, S.nodes.bullet_list, { listStyle: 'disc' }),
       wrappingInputRule(/^\s*\[\s?\]\s$/, S.nodes.bullet_list, { listStyle: 'check' }),
       wrappingInputRule(
-        /^(\d+)[.)]\s$/,
+        /^(\d{1,5})[.)]\s$/,
         S.nodes.ordered_list,
         (match) => ({ order: +match[1], listStyle: 'decimal' }),
         (match, node) => node.childCount + node.attrs.order === +match[1],

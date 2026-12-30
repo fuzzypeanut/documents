@@ -5,10 +5,14 @@ import {docxFormat} from '../office/docx';
  * DOCX/ODT/PDF converters can be added by the host by implementing DocumentFormat.
  */
 import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
-import { StyledParser } from '../../engine/paste';
+import { styledParser } from '../../engine/styles';
 import { colorAllowed, inertMarkup, MAX_IMPORT_BYTES } from '../../model/input';
 import { schema } from '../../model/schema';
+import { storedContent } from '../../model/stored';
 import { docFromJSON, docToJSON, emptyDoc, type DocumentBundle, CONTENT_FORMAT_VERSION, FORMAT_VERSION, formatVersionOf } from '../../model/document';
+import { countContents, MAX_CONTENTS } from '../../model/content';
+import { withoutContent } from '../../model/plainContent';
+import { pageGeometry } from '../../model/page';
 import { pageDimensionsPt, type PageSetup } from '../../model/page';
 import { styleDef, paragraphStyleRules } from '../../model/styles';
 import type { DocumentFormat, ExportInput, ImportResult } from '../types';
@@ -37,8 +41,12 @@ export const nativeFormat: DocumentFormat = {
   async import(file, fileName) {
     const data = JSON.parse(await readText(file)) as DocumentBundle;
     if (data.format !== 'fuzzypeanut-document' || ![FORMAT_VERSION, CONTENT_FORMAT_VERSION].includes(data.formatVersion)) throw new Error('This file is not a FuzzyPeanut document.');
-    const doc = docFromJSON(data.content);
-    return { title: data.title || baseName(fileName), content: docToJSON(doc), comments: data.comments ?? [] };
+    // A recovery draft can have more elements than a document may.
+    const whole = docFromJSON(data.content, Infinity);
+    const many = countContents(whole) > MAX_CONTENTS;
+    const doc = many ? withoutContent(whole, pageGeometry(whole.attrs.page as PageSetup).contentWidth, (element) => element.alt, MAX_CONTENTS) : whole;
+    return { title: data.title || baseName(fileName), content: docToJSON(doc), comments: data.comments ?? [],
+      ...(many ? { warnings: [`A document can have at most ${MAX_CONTENTS} tables and pictures from other applications. The others become ordinary tables and pictures. Live content among them becomes its description.`] } : {}) };
   },
   async export({ title, doc, comments }) {
     const bundle: DocumentBundle = { format: 'fuzzypeanut-document', formatVersion: formatVersionOf(doc), title, content: docToJSON(doc), comments };
@@ -80,8 +88,8 @@ export const htmlFormat: DocumentFormat = {
     const parsed = inertMarkup(html);
     const title = parsed.querySelector('title')?.textContent || baseName(fileName);
     parsed.querySelector('title')?.remove();
-    const doc = StyledParser.for(schema).parse(parsed);
-    const fixed = schema.node('doc', emptyDoc().attrs, doc.content.size ? doc.content : emptyDoc().content);
+    const doc = styledParser.parse(parsed);
+    const fixed = schema.node('doc', emptyDoc().attrs, doc.content.size ? storedContent(doc.content) : emptyDoc().content);
     return { title, content: docToJSON(fixed) };
   },
   async export({ title, doc }: ExportInput) {

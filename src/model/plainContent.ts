@@ -13,10 +13,10 @@ function tableNode(table: ContentTable): PMNode {
     schema.node(header ? 'table_header' : 'table_cell', { colspan, rowspan }, paragraphs(text, align, [...(bold ? ['bold'] : []), ...(italic ? ['italic'] : [])]))))));
 }
 
-/** `read` gives the content of a live element that this member sees now, or the text that stands in its place. */
-export function withoutContent(doc: PMNode, maxWidth: number, read: (element: InsertedContent) => Content | string): PMNode {
+/** `read` gives the content of a live element that this member sees now, or the text that stands in its place. The first `keep` elements stay. */
+export function withoutContent(doc: PMNode, maxWidth: number, read: (element: InsertedContent) => Content | string, keep = 0): PMNode {
   const plain = (node: PMNode): PMNode => {
-    if (node.type.name !== CONTENT_NODE) return node;
+    if (node.type.name !== CONTENT_NODE || keep-- > 0) return node;
     const element = node.attrs as InsertedContent;
     const shown = element.live ? read(element) : element;
     if (typeof shown === 'string') return schema.node('paragraph', null, schema.text(shown));

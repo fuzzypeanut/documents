@@ -1,4 +1,4 @@
-import { colorAllowed, imageSourceAllowed, linkAddress } from './input';
+import { imageSourceAllowed, plainColor } from './input';
 /**
  * The document schema. Pure data: no DOM access beyond toDOM/parseDOM specs, so it runs in Node tests.
  */
@@ -27,15 +27,32 @@ export interface ParagraphAttrs {
 /** Script-capable URL schemes are never stored or rendered as links. */
 export const UNSAFE_URL = /^\s*(javascript|vbscript|data):/i;
 
+function colorAttrs(value: string) {
+  const color = plainColor(value);
+  return color ? { color } : false;
+}
+
 const HEADING_TAGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const;
 
-/** In pt. Null for a length that a stored document may not have. */
 function parseLength(value: string | null | undefined): number | null {
-  const m = /^(-?[\d.]+)\s*(pt|px|in|cm|mm|em)?$/.exec(value?.trim() ?? '');
+  if (!value) return null;
+  const m = /^(-?[\d.]+)\s*(pt|px|in|cm|mm|em)?$/.exec(value.trim());
   if (!m) return null;
   const n = parseFloat(m[1]);
-  const pt = round({ px: pxToPt(n), in: n * 72, cm: (n * 72) / 2.54, mm: (n * 72) / 25.4, em: n * 11 }[m[2] ?? ''] ?? n);
-  return Math.abs(pt) <= 2000 ? pt : null;
+  switch (m[2]) {
+    case 'px':
+      return round(pxToPt(n));
+    case 'in':
+      return round(n * 72);
+    case 'cm':
+      return round((n * 72) / 2.54);
+    case 'mm':
+      return round((n * 72) / 25.4);
+    case 'em':
+      return round(n * 11);
+    default:
+      return round(n);
+  }
 }
 
 function parseParagraphAttrs(dom: HTMLElement, style: ParagraphStyleId): ParagraphAttrs {
@@ -48,23 +65,10 @@ function parseParagraphAttrs(dom: HTMLElement, style: ParagraphStyleId): Paragra
     indent: parseLength(s.marginLeft) ?? 0,
     firstIndent: parseLength(s.textIndent) ?? 0,
     rightIndent: parseLength(s.marginRight) ?? 0,
-    lineHeight: lh >= 0.5 && lh <= 10 && !/px|pt|%/.test(s.lineHeight) ? lh : null,
+    lineHeight: Number.isFinite(lh) && lh > 0 && lh < 10 && !/px|pt|%/.test(s.lineHeight) ? lh : null,
     spaceBefore: parseLength(s.paddingTop),
     spaceAfter: parseLength(s.paddingBottom),
   };
-}
-
-/** At most 2048 bytes, as the service stores it. */
-function shortText(value: string | null): string | null {
-  if (value === null) return null;
-  const short = value.replace(/\0/g, '').slice(0, 682);
-  // The cut may have left the first half of a character.
-  const last = short.charCodeAt(short.length - 1);
-  return last >= 0xd800 && last < 0xdc00 ? short.slice(0, -1) : short;
-}
-
-function storedListStyle(dom: HTMLElement): string | null {
-  return /^[a-z\d-]{1,32}$/i.exec(dom.getAttribute('data-style') ?? '')?.[0] ?? null;
 }
 
 export function paragraphCss(attrs: Attrs): string {
@@ -159,14 +163,10 @@ const nodes: Record<string, NodeSpec> = {
         getAttrs(dom: HTMLElement) {
           const img = dom as HTMLImageElement;
           if (!imageSourceAllowed(img.getAttribute('src'))) return false;
-          const size = (value: string, attribute: string) => {
-            const n = parseFloat(value) || parseFloat(img.getAttribute(attribute) || '');
-            return n >= 1 && n <= 10_000 ? n : null;
-          };
-          const w = size(img.style.width, 'width');
-          const h = size(img.style.height, 'height');
-          const wrap = /^(?:inline|left|right|block)$/.exec(img.getAttribute('data-wrap') ?? '')?.[0] ?? (img.style.float === 'left' ? 'left' : img.style.float === 'right' ? 'right' : 'inline');
-          return { src: img.getAttribute('src'), alt: shortText(img.getAttribute('alt')) ?? '', title: shortText(img.getAttribute('title')), width: w, height: h, wrap };
+          const w = parseFloat(img.style.width) || parseFloat(img.getAttribute('width') || '') || null;
+          const h = parseFloat(img.style.height) || parseFloat(img.getAttribute('height') || '') || null;
+          const wrap = img.getAttribute('data-wrap') || (img.style.float === 'left' ? 'left' : img.style.float === 'right' ? 'right' : 'inline');
+          return { src: img.getAttribute('src'), alt: img.getAttribute('alt') || '', title: img.getAttribute('title'), width: w, height: h, wrap };
         },
       },
     ],
@@ -221,7 +221,7 @@ const nodes: Record<string, NodeSpec> = {
       {
         tag: 'ul',
         getAttrs: (dom: HTMLElement) => ({
-          listStyle: storedListStyle(dom) ?? (dom.getAttribute('data-type') === 'checklist' ? 'check' : 'disc'),
+          listStyle: dom.getAttribute('data-style') || (dom.getAttribute('data-type') === 'checklist' ? 'check' : 'disc'),
         }),
       },
     ],
@@ -236,8 +236,8 @@ const nodes: Record<string, NodeSpec> = {
       {
         tag: 'ol',
         getAttrs: (dom: HTMLElement) => ({
-          order: /^\d{1,5}$/.test(dom.getAttribute('start') ?? '') ? Number(dom.getAttribute('start')) : 1,
-          listStyle: storedListStyle(dom) ?? 'decimal',
+          order: dom.hasAttribute('start') ? Number(dom.getAttribute('start')) || 1 : 1,
+          listStyle: dom.getAttribute('data-style') || 'decimal',
         }),
       },
     ],
@@ -268,10 +268,7 @@ const nodes: Record<string, NodeSpec> = {
       },
       background: {
         default: null,
-        getFromDOM: (dom) => {
-          const value = dom.getAttribute('data-background') || (dom as HTMLElement).style.backgroundColor;
-          return colorAllowed(value) ? value : null;
-        },
+        getFromDOM: (dom) => plainColor((dom as HTMLElement).dataset.background || (dom as HTMLElement).style.backgroundColor),
         setDOMAttr(value, attrs) {
           if (value) attrs.style = ((attrs.style as string) || '') + `background-color:${value};`;
         },
@@ -294,8 +291,8 @@ const marks: Record<string, MarkSpec> = {
       {
         tag: 'a[href]',
         getAttrs: (dom: HTMLElement) => {
-          const href = linkAddress(dom.getAttribute('href'));
-          return href ? { href, title: shortText(dom.getAttribute('title')) } : false;
+          const href = dom.getAttribute('href') || '';
+          return UNSAFE_URL.test(href) ? false : { href, title: dom.getAttribute('title') };
         },
       },
     ],
@@ -349,8 +346,7 @@ const marks: Record<string, MarkSpec> = {
         style: 'font-family',
         getAttrs(value: string) {
           const first = value.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
-          // The service stores no other names.
-          if (!/^[\p{L}\p{N} ._-]+$/u.test(first) || new TextEncoder().encode(first).length > 128) return false;
+          if (!first || /^(?:inherit|initial|unset|revert)$/.test(first)) return false;
           const known = FONTS.find((f) => f.name.toLowerCase() === first.toLowerCase());
           return { family: known ? known.name : first };
         },
@@ -365,7 +361,7 @@ const marks: Record<string, MarkSpec> = {
         style: 'font-size',
         getAttrs(value: string) {
           const pt = parseLength(value);
-          return pt && pt >= 1 && pt <= 400 ? { size: pt } : false;
+          return pt && pt > 0 && pt < 1000 ? { size: pt } : false;
         },
       },
     ],
@@ -373,17 +369,14 @@ const marks: Record<string, MarkSpec> = {
   },
   color: {
     attrs: { color: { validate: 'string' } },
-    parseDOM: [{ style: 'color', getAttrs: (value: string) => (colorAllowed(value) ? { color: value } : false) }],
+    parseDOM: [{ style: 'color', getAttrs: colorAttrs }],
     toDOM: (mark) => ['span', { style: `color:${mark.attrs.color}` }, 0],
   },
   highlight: {
     attrs: { color: { validate: 'string' } },
     parseDOM: [
-      { tag: 'mark', getAttrs: (dom: HTMLElement) => ({ color: colorAllowed(dom.style.backgroundColor) ? dom.style.backgroundColor : '#fff475' }) },
-      {
-        style: 'background-color',
-        getAttrs: (value: string) => (colorAllowed(value) && !/transparent|rgba\(0, 0, 0, 0\)|^inherit|^initial/.test(value) ? { color: value } : false),
-      },
+      { tag: 'mark', getAttrs: (dom: HTMLElement) => ({ color: plainColor(dom.style.backgroundColor) ?? '#fff475' }) },
+      { style: 'background-color', getAttrs: colorAttrs },
     ],
     toDOM: (mark) => ['span', { style: `background-color:${mark.attrs.color}`, class: 'fp-highlight' }, 0],
   },

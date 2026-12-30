@@ -87,9 +87,9 @@ export function emptyDoc(page: PageSetup = DEFAULT_PAGE, headerFooter: HeaderFoo
   return schema.node('doc', { page, headerFooter }, [schema.node('paragraph')]);
 }
 
-/** Parses stored JSON, repairing missing attributes. Throws on structurally invalid content. */
-export function docFromJSON(json: DocContentJSON | unknown): PMNode {
-  validateTree(json);
+/** Parses stored JSON, repairing missing attributes. Throws on structurally invalid content, and on more content of other applications. */
+export function docFromJSON(json: DocContentJSON | unknown, mostContents?: number): PMNode {
+  validateTree(json, mostContents);
   const j = json as DocContentJSON;
   if (!j || j.type !== 'doc') throw new Error('Not a document');
   const attrs = { ...(j.attrs ?? {}) } as Record<string, unknown>;

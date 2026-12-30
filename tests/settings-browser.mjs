@@ -452,6 +452,139 @@ async function styles() {
   assert.deepEqual(await page.evaluate(() => window.refused), []);
   console.log('PASS paragraph styles and the paper size under the policy of the Shell, for several editors and only while they are open');
 }
+// The policy also refuses pictures with data: addresses, and the style attributes of parsed HTML.
+async function history() {
+  const page = await open();
+  await page.evaluate(async () => {
+    const {mount} = await import('/main.js');
+    window.refused = [];
+    document.addEventListener('securitypolicyviolation', event => window.refused.push(event.violatedDirective + ' ' + event.sample));
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 20;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#ff0000';
+    context.fillRect(0, 0, 20, 20);
+    const item = (text, checked) => ({type:'list_item', attrs:{checked}, content:[{type:'paragraph', content:[{type:'text', text}]}]});
+    const content = {type:'doc', content:[
+      {type:'paragraph', attrs:{align:'right'}, content:[{type:'text', text:'Colored', marks:[{type:'color', attrs:{color:'#008000'}}]}]},
+      {type:'paragraph', content:[{type:'image', attrs:{src:canvas.toDataURL('image/png'), alt:'Red square', width:60, height:60}}]},
+      {type:'bullet_list', attrs:{listStyle:'check'}, content:[item('done', true), item('open', false)]},
+    ]};
+    const id = '00000000-0000-4000-8000-000000000001', at = '2026-01-01T00:00:00Z';
+    await mount(document.querySelector('main'), {
+      organization:'example', location:'/document/' + id, user:{actorId:'one'}, navigate:()=>true,
+      async request(path) {
+        if (path.includes('history=true')) return {items:[{version:1, createdAt:at, actorId:'one'}], nextVersion:null};
+        if (path.startsWith('/documents?')) return {id, revision:1, title:'Pictures', role:'owner', content, createdAt:at, updatedAt:at, actorId:'one'};
+        if (path.startsWith('/draft-key/')) return {key:'A'.repeat(43)};
+        return {items:[], entries:[], values:{}};
+      },
+    });
+  });
+  // How many pixels of a part of the page have a color.
+  const pixels = async (clip, color) => {
+    const shot = (await page.screenshot({clip})).toString('base64');
+    return page.evaluate(async ({shot, color}) => {
+      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(shot), byte => byte.charCodeAt(0))], {type:'image/png'}));
+      const context = Object.assign(document.createElement('canvas'), {width:image.width, height:image.height}).getContext('2d');
+      context.drawImage(image, 0, 0);
+      const {data} = context.getImageData(0, 0, image.width, image.height);
+      let count = 0;
+      for (let at = 0; at < data.length; at += 4) if (color.every((value, index) => Math.abs(data[at + index] - value) < 25)) count++;
+      return count;
+    }, {shot, color});
+  };
+  const ticks = async root => {
+    for (const [text, checked] of [['done', true], ['open', false]]) {
+      const item = root.locator('li', {hasText:text});
+      await item.scrollIntoViewIfNeeded();
+      const {x, y} = await item.boundingBox();
+      // Inside the border of the box beside the item.
+      const clip = {x:Math.round(x) - 24, y:Math.round(y) + 5, width:10, height:10};
+      const [white, blue] = [await pixels(clip, [255, 255, 255]), await pixels(clip, [26, 115, 232])];
+      assert.ok(checked ? white >= 6 && blue >= 40 : blue === 0, `the box of "${text}" has ${white} white and ${blue} blue pixels`);
+    }
+  };
+  const editor = page.locator('.fp-app .fp-editor[contenteditable=true]');
+  await editor.locator('canvas[data-ready=true]').waitFor();
+  await ticks(editor);
+  await page.getByRole('button', {name:'Version history'}).click();
+  await page.locator('.rev-main').click();
+  const preview = page.locator('.preview-page');
+  const picture = preview.getByRole('img', {name:'Red square'});
+  await picture.waitFor();
+  await page.waitForFunction(() => document.querySelector('.preview-page canvas')?.dataset.ready, undefined, {timeout:10_000});
+  await picture.scrollIntoViewIfNeeded();
+  const box = await picture.boundingBox();
+  assert.deepEqual([box.width, box.height], [60, 60]);
+  assert.ok(await pixels(box, [255, 0, 0]) > 3000, 'the picture of an earlier version');
+  assert.deepEqual(await preview.locator('p').first().evaluate(node => [getComputedStyle(node).textAlign, getComputedStyle(node.querySelector('span')).color]),
+    ['right', 'rgb(0, 128, 0)']);
+  await ticks(preview);
+  assert.deepEqual(await page.evaluate(() => window.refused), []);
+  console.log('PASS pictures and formatting of an earlier version, and the ticks of checklists, under the policy of the Shell');
+}
+// Content of web pages that the service does not store as it is. backend/stored-values.json holds the editor to the service's rules.
+async function pasting() {
+  const page = await open();
+  await page.evaluate(async () => {
+    const {mount} = await import('/main.js');
+    const id = '00000000-0000-4000-8000-000000000001', at = '2026-01-01T00:00:00Z';
+    await mount(document.querySelector('main'), {
+      organization:'example', location:'/document/' + id, user:{actorId:'one'}, navigate:()=>true,
+      async request(path) {
+        if (path.startsWith('/documents?')) return {id, revision:1, title:'Paste', role:'owner', content:{type:'doc', content:[{type:'paragraph'}]}, createdAt:at, updatedAt:at, actorId:'one'};
+        if (path.startsWith('/draft-key/')) return {key:'A'.repeat(43)};
+        return {items:[], entries:[], values:{}};
+      },
+    });
+  });
+  const editor = page.locator('.fp-app .fp-editor[contenteditable=true]');
+  await editor.click();
+  await editor.evaluate(node => {
+    const canvas = Object.assign(document.createElement('canvas'), {width:30, height:20});
+    canvas.getContext('2d').fillRect(0, 0, 30, 20);
+    const links = ['/page', 'file:///C:/a', 'ftp://a.test/', 'https://a.test/' + 'a'.repeat(2100), 'HTTPS://a.test/B', '#part'];
+    const pictures = [...['jpeg', 'webp', 'png'].map(type => canvas.toDataURL('image/' + type)), 'data:image/png;base64,AAAA'];
+    const data = new DataTransfer();
+    data.setData('text/html', '<p>links ' + links.map((href, index) => `<a href="${href}">link${index}</a>`).join(' ') + '</p><p>pictures ' + pictures.map(src => `<img src="${src}">`).join(' ') + ' end</p>');
+    node.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+  });
+  await page.locator('.fp-toasts', {hasText:'A picture was left out.'}).waitFor({timeout:10_000});
+  assert.equal(await editor.locator('p').first().innerText(), 'links link0 link1 link2 link3 link4 link5');
+  assert.deepEqual(await editor.locator('a').evaluateAll(links => links.map(link => link.getAttribute('href'))), ['https://a.test/B', '#part']);
+  await page.waitForFunction(() => document.querySelectorAll('.fp-editor canvas[data-ready=true]').length === 3, undefined, {timeout:10_000});
+  // An edit that the service would refuse is not made, and editing goes on.
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('- item');
+  for (let level = 0; level < 26; level++) { await page.keyboard.press('Enter'); await page.keyboard.type('i'); await page.keyboard.press('Tab'); }
+  await page.locator('.fp-toasts', {hasText:'Documents cannot save this change'}).waitFor({timeout:10_000});
+  const deepest = await editor.evaluate(node => Math.max(...[...node.querySelectorAll('li')].map(item => { let levels = 0; for (let at = item; at !== node; at = at.parentElement) levels++; return levels; })));
+  assert.equal(deepest, 46);
+  await page.keyboard.type(' more');
+  assert.match(await editor.innerText(), /i more/);
+  // The policy empties the styles of parsed markup in Chromium. Cut and pasted text keeps its formatting all the same.
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Delete');
+  await editor.evaluate(node => {
+    const data = new DataTransfer();
+    data.setData('text/html', '<p>start</p><h2 style="text-align:center">Head</h2><p style="margin-left:36pt;text-indent:18pt;line-height:1.5"><span style="color:Red;font-size:18pt;font-family:Georgia">red</span> <span style="background-color:#b7e1cd">marked</span> <span style="color:inherit;background:transparent">plain</span></p>' +
+      '<table><tr><td style="background-color:rgb(255, 238, 170);color:#d93025">cell</td></tr></table><p>end</p>');
+    node.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+  });
+  const formatting = () => editor.evaluate(node => [...node.querySelectorAll('h2,p,td,span')].map(element => element.tagName + ' ' + (element.getAttribute('style') ?? '') + ' ' + element.textContent));
+  const formatted = await formatting(), all = formatted.join('\n');
+  for (const part of ['H2 text-align:center', 'margin-left:36pt', 'text-indent:18pt', 'line-height:1.5', 'color:rgb(255, 0, 0)', 'font-size:18pt', 'Georgia', 'background-color:rgb(183, 225, 205)', 'TD background-color:rgb(255, 238, 170)', 'color:rgb(217, 48, 37)'])
+    assert.ok(all.replace(/([\w-]+): /g, '$1:').replace(/; /g, ';').includes(part), part + ' in ' + all);
+  assert.equal(await editor.locator('.fp-highlight').allInnerTexts().then(texts => texts.join()), 'marked');
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Control+x');
+  await page.waitForFunction(() => !document.querySelector('.fp-editor').textContent);
+  await page.keyboard.press('Control+v');
+  await page.waitForFunction(() => document.querySelector('.fp-editor').textContent.includes('cell'));
+  assert.deepEqual(await formatting(), formatted);
+  console.log('PASS pasted links and pictures take the form that the service stores, and an edit that it would refuse is not made');
+}
 const read = page => page.locator("button[aria-label=\"Grid view\"]").getAttribute("aria-pressed", {timeout:5000});
 try {
   const first = await open();
@@ -479,5 +612,7 @@ try {
   await discarded();
   await duplicate();
   await styles();
+  await history();
+  await pasting();
   console.log('PASS migration once, cross-browser preferences, offline warning and cache isolation');
 } finally { await browser.close(); }

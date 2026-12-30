@@ -13,6 +13,7 @@ import { FONT_SIZES, INDENT_STEP, MAX_FONT_SIZE, MIN_FONT_SIZE, styleDef, type P
 import type { HeaderFooterSetup, PageSetup } from '../model/page';
 import { contentLimits } from '../../../sdk-typescript/src/content';
 import { CONTENT_NODE, countContents, type InsertedContent } from '../model/content';
+import { linkAddress } from '../model/stored';
 
 const S = schema;
 void setBlockType;
@@ -499,14 +500,13 @@ export function linkRangeAt(state: EditorState, pos: number): { from: number; to
   return null;
 }
 
-/** Normalises user input to a safe URL (adds https:// when missing; rejects script URLs). */
+/** The address that a member typed, as the service stores it (adds https:// when missing). Null if it cannot be a link. */
 export function normalizeUrl(input: string): string | null {
   const v = input.trim();
-  if (!v) return null;
-  if (/^(javascript|vbscript|data):/i.test(v)) return null;
-  if (/^(https?:|mailto:|tel:|ftp:|#|\/)/i.test(v)) return v;
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return `mailto:${v}`;
-  return `https://${v}`;
+  if (!v || v.startsWith('/')) return null;
+  // A name with a port, such as example.com:8080, has no scheme.
+  if (/^(?:#|[a-z][a-z\d+.-]*:(?!\d+(?:[/?#]|$))|tel:)/i.test(v)) return linkAddress(v);
+  return linkAddress((/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? 'mailto:' : 'https://') + v);
 }
 
 /** Sets a link on the selection, the link under the cursor, or inserts `text` as a new link. */

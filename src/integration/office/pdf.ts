@@ -114,7 +114,8 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
       if (!Number.isFinite(sizePt) || sizePt <= 0 || sizePt > fontSizeLimit) throw new Error(unsupported);
       const { face, variant } = font(style);
       const textColor = rgb(style.color) ?? [0, 0, 0];
-      const highlight = parent.closest('mark') ? rgb(getComputedStyle(parent.closest('mark')!).backgroundColor) : undefined;
+      const marked = parent.closest('.fp-highlight');
+      const highlight = marked ? rgb(getComputedStyle(marked).backgroundColor) : undefined;
       const link = parent.closest<HTMLAnchorElement>('a[href]');
       const url = link && safeLink(link.getAttribute('href') ?? '');
       const decoration: string[] = [];

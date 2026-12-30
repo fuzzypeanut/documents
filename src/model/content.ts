@@ -42,8 +42,18 @@ export const MAX_CONTENTS = contentLimits.elements + 10;
 
 export function countContents(doc: PMNode): number {
   let count = 0;
-  doc.descendants((node) => { if (node.type.name === CONTENT_NODE) count++; });
+  doc.descendants((node) => {
+    if (node.type.name === CONTENT_NODE) count++;
+    return !node.isTextblock;
+  });
   return count;
+}
+
+/** Whether an edit takes the document over the limit. */
+export function tooManyContents(before: PMNode, after: PMNode, limit: number): boolean {
+  if (before === after) return false;
+  const count = countContents(after);
+  return count > limit && count > countContents(before);
 }
 
 export const MIN_CONTENT_WIDTH = 40, MAX_CONTENT_WIDTH = 2000;

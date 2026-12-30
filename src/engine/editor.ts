@@ -1,4 +1,5 @@
-import { StyledParser, convertPictures, hasOtherPictures, hasTable, levels, pastedMarkup } from './paste';
+import { hasTable, pastedMarkup } from './paste';
+import { styledParser } from './styles';
 /**
  * EditorController: owns the ProseMirror view and exposes a small, framework-neutral API.
  * The Svelte UI talks to the editor only through this class and the commands in ./commands.
@@ -9,8 +10,10 @@ import { history, undo, redo, undoDepth, redoDepth, closeHistory } from 'prosemi
 import { dropCursor } from 'prosemirror-dropcursor';
 import { gapCursor } from 'prosemirror-gapcursor';
 import { columnResizing, tableEditing, fixTables } from 'prosemirror-tables';
-import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
+import { Slice, type Node as PMNode } from 'prosemirror-model';
+import { picturesStored, storedPictures } from '../model/raster';
 import { schema } from '../model/schema';
+import { inSmallSteps, refusal, storedSlice } from '../model/stored';
 import { autoformat } from './inputRules';
 import { baseKeys, leaveWithEscape, structuralKeymap } from './keymap';
 import { findPlugin } from './find';
@@ -19,7 +22,7 @@ import { createPagination, paginationKey, type PaginationState } from './paginat
 import { ImageView } from './imageView';
 import { ContentView, type ContentAction } from './contentView';
 import { ContentSources } from '../../../sdk-typescript/src/content-sources';
-import { CONTENT_NODE, countContents } from '../model/content';
+import { CONTENT_NODE, MAX_CONTENTS, tooManyContents } from '../model/content';
 import { contentLimits } from '../../../sdk-typescript/src/content';
 import { toggleChecked } from './commands';
 
@@ -38,17 +41,16 @@ export interface EditorOptions {
   onContextMenu?: (event: MouseEvent) => void;
   /** Pictures in pasted content that cannot be stored were left out. */
   onPicturesLeft?: (count: number) => void;
-  /** Nothing was pasted, because the document would have too much content of other applications. */
-  onTooManyContents?: () => void;
+  /** An edit of this member was not made, because the document would have too much content of other applications. */
+  onTooManyContents?: (undoing: boolean) => void;
   /** What other applications offer for content in this document. */
   contents?: ContentSources;
   onContentAction?: ContentAction;
+  /** An edit was not made because the service would refuse it. Without this, edits are not checked. */
+  onRefused?: (reason: 'size' | 'content', undoing: boolean) => void;
   /** Gap between pages in px. */
   pageGap?: number;
 }
-
-/** The service stores at most this many levels. */
-const MAX_LEVELS = 48;
 
 export function createEditorState(doc: PMNode, plugins: Plugin[]): EditorState {
   let state = EditorState.create({ doc, plugins });
@@ -61,7 +63,7 @@ export class EditorController {
   readonly view: EditorView;
   readonly pagination;
   private plugins: Plugin[];
-  /** Where markup goes that is still being prepared. */
+  /** Where something goes that is still being prepared. */
   private readonly pasting = new Set<{ at: SelectionBookmark }>();
 
   constructor(mount: HTMLElement, private opts: EditorOptions) {
@@ -92,49 +94,51 @@ export class EditorController {
         [CONTENT_NODE]: (node) => new ContentView(node, contents, () => this.pagination.schedule(), opts.onContentAction),
       },
       dispatchTransaction: (transaction) => {
-        const tr = opts.reviewTransaction ? opts.reviewTransaction(this.view.state, transaction) : transaction;
+        let tr = opts.reviewTransaction ? opts.reviewTransaction(this.view.state, transaction) : transaction;
         if (!tr) return;
-        // Too many elements would keep the service from storing the document.
-        if (['paste', 'drop'].includes(tr.getMeta('uiEvent')) && countContents(tr.doc) > contentLimits.elements && countContents(tr.doc) > countContents(this.view.state.doc)) {
-          opts.onTooManyContents?.();
+        // Edits of others are stored already.
+        const own = !tr.getMeta('collab$');
+        const checked = !!opts.onRefused && own;
+        if (checked) tr = inSmallSteps(this.view.state, tr);
+        const { state, transactions } = this.view.state.applyTransaction(tr);
+        const undoing = !!tr.getMeta('history$');
+        // Too many elements would keep the service from storing the document. Others can add some at the same time, so what
+        // is pasted or comes back with Undo stops earlier.
+        const most = undoing || ['paste', 'drop'].includes(tr.getMeta('uiEvent')) ? contentLimits.elements : MAX_CONTENTS;
+        // The last checks before an edit is sent.
+        const many = own && tooManyContents(this.view.state.doc, state.doc, most);
+        const reason = checked && !many && state.doc !== this.view.state.doc ? refusal(this.view.state.doc, state.doc, transactions.flatMap(({ steps }) => steps)) : null;
+        if (many || reason) {
+          // Takes back what the browser has already drawn.
+          this.view.updateState(this.view.state);
+          if (many) opts.onTooManyContents?.(undoing);
+          else opts.onRefused!(reason!, undoing);
           return;
         }
-        const state = this.view.state.apply(tr);
-        for (const target of this.pasting) target.at = target.at.map(tr.mapping);
+        for (const target of this.pasting) for (const { mapping } of transactions) target.at = target.at.map(mapping);
         this.view.updateState(state);
         opts.onTransaction?.(tr, state);
       },
+      clipboardParser: styledParser,
       transformPastedHTML: pastedMarkup,
-      clipboardParser: StyledParser.for(schema),
-      transformPasted: (slice, view) => {
-        if (view.state.selection.$from.depth + levels(slice.content) <= MAX_LEVELS) return slice;
-        const lines = slice.content.textBetween(0, slice.content.size, '\n', (leaf) => (leaf.type.name === 'hard_break' ? '\n' : '')).split('\n');
-        return new Slice(Fragment.from(lines.map((line) => schema.node('paragraph', null, line ? schema.text(line) : undefined))), 1, 1);
-      },
-      handlePaste: (view, event) => {
+      transformPasted: (slice, view) => storedSlice(slice, view.state.selection.$from.depth, !opts.nativeImages),
+      handlePaste: (view, event, slice) => {
         const html = event.clipboardData?.getData('text/html') ?? '';
         const files = Array.from(event.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'));
         if (files.length && opts.onImageFiles && !hasTable(html)) {
           opts.onImageFiles(files, null);
           return true;
         }
-        if (!opts.nativeImages || !hasOtherPictures(html)) return false;
-        void this.pasteMarkup(html);
-        return true;
+        return this.convertPictures(slice, null);
       },
-      handleDrop: (view, event) => {
-        const html = view.dragging ? '' : ((event as DragEvent).dataTransfer?.getData('text/html') ?? '');
+      handleDrop: (view, event, slice, moved) => {
         const files = Array.from((event as DragEvent).dataTransfer?.files ?? []).filter((f) => f.type.startsWith('image/'));
         if (files.length && opts.onImageFiles) {
           const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? null;
           opts.onImageFiles(files, pos);
           return true;
         }
-        if (opts.nativeImages && hasOtherPictures(html)) {
-          void this.pasteMarkup(html, view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos);
-          return true;
-        }
-        return false;
+        return !moved && this.convertPictures(slice, view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? null);
       },
       handleDOMEvents: {
         mousedown: (view, event) => {
@@ -167,26 +171,30 @@ export class EditorController {
   }
 
   /** Remembers where to insert something that is not there yet. The returned function gives the place once, or null if it is gone. */
-  hold(): () => Selection | null {
-    const target = { at: this.view.state.selection.getBookmark() };
+  hold(pos: number | null = null): () => Selection | null {
+    const { doc, selection } = this.view.state;
+    const target = { at: (pos === null ? selection : TextSelection.near(doc.resolve(pos))).getBookmark() };
     this.pasting.add(target);
     return () => this.pasting.delete(target) && !this.view.isDestroyed && this.view.editable ? target.at.resolve(this.view.state.doc) : null;
   }
 
-  /** Pastes markup after its pictures have the form that the service stores. It goes where the member pasted it, whatever is selected by then. */
-  async pasteMarkup(html: string, pos?: number) {
-    const { doc, selection } = this.view.state;
-    const target = { at: (pos === undefined ? selection : TextSelection.near(doc.resolve(pos))).getBookmark() };
-    this.pasting.add(target);
-    let left = 0;
-    if (this.opts.nativeImages && hasOtherPictures(html)) ({ html, left } = await convertPictures(html));
-    // Not when another document has been opened.
-    if (!this.pasting.delete(target) || this.view.isDestroyed || !this.view.editable) return;
-    const { tr } = this.view.state;
-    this.view.dispatch(tr.setSelection(target.at.resolve(tr.doc)));
-    this.view.focus();
-    this.view.pasteHTML(html);
-    if (left) this.opts.onPicturesLeft?.(left);
+  /** Pastes the content once its pictures have the form that the service stores. False if they have it already. */
+  private convertPictures(slice: Slice, pos: number | null): boolean {
+    if (!this.opts.nativeImages || picturesStored(slice.content)) return false;
+    const place = this.hold(pos);
+    void storedPictures(slice.content).then(({ content, left }) => {
+      const { view } = this;
+      const at = place();
+      // Not when another document has been opened.
+      if (!at) return;
+      view.dispatch(view.state.tr.setSelection(at));
+      const stored = new Slice(content, slice.openStart, slice.openEnd);
+      // Cells replace cells, as with every other paste.
+      if (!view.someProp('handlePaste', handle => handle(view, new ClipboardEvent('paste'), stored)))
+        view.dispatch(view.state.tr.replaceSelection(stored).scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'));
+      if (left) this.opts.onPicturesLeft?.(left);
+    });
+    return true;
   }
 
   get state(): EditorState {
