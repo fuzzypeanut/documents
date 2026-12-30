@@ -81,6 +81,7 @@
       <input
         class="slot slot-{slot}"
         aria-label="{region} {slot}"
+        maxlength="1000"
         placeholder={slot === 'left' ? (first ? `First page ${region}` : region[0].toUpperCase() + region.slice(1)) : ''}
         value={content[slot]}
         oninput={(e) => setSlot(slot, (e.currentTarget as HTMLInputElement).value)}

@@ -3,6 +3,7 @@ import { Plugin, PluginKey } from 'prosemirror-state';
 import { Mapping, Step } from 'prosemirror-transform';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { schema } from '../model/schema';
+import { removesPictures } from '../model/stored';
 import type { CollabAuthority, CollaborationUpdates, PresenceState } from '../integration/types';
 
 /** An edit that is sent this often without a confirmed or a new version ends the connection, after about 36 seconds. */
@@ -67,6 +68,7 @@ export function createCollabConnector(
   let stalls = 0;
   let stalledAt: number | undefined;
   let sentFrom: number | undefined;
+  let keptFor: unknown;
 
   const pending = () => !!view && !!sendableSteps(view.state);
 
@@ -112,7 +114,10 @@ export function createCollabConnector(
             if (batch.length && bytes>3_900_000) break;
             batch.push(value);
           }
-          await authority.push(docId,sendable.version,batch,sendable.clientID);
+          // When an edit continues in the next request, the service cannot see how much it removes, so the page asks for a copy.
+          const edit=sendable.origins[batch.length-1];
+          const keep=sendable.origins[batch.length]===edit && edit!==keptFor && removesPictures(edit);
+          if (await authority.push(docId,sendable.version,batch,sendable.clientID,keep) && keep) keptFor=edit;
           sentFrom=held;
           continue;
         }

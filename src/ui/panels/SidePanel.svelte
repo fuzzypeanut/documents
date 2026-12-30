@@ -1,9 +1,8 @@
 <script lang="ts">
-  import { DOMSerializer } from 'prosemirror-model';
   import type { AppState } from '../../state/app.svelte';
   import type { RevisionInfo } from '../../integration/types';
   import { docFromJSON } from '../../model/document';
-  import { schema } from '../../model/schema';
+  import { renderContent } from '../../engine/imageView';
   import CommentCard from './CommentCard.svelte';
   import Modal from '../controls/Modal.svelte';
   import { X, Pencil } from '../icons';
@@ -23,7 +22,7 @@
   let loadingRevs = $state(false);
   let paused = $state(false);
   let namedOnly = $state(false);
-  let preview: { rev: RevisionInfo; html: string; title: string } | null = $state(null);
+  let preview: { rev: RevisionInfo; content: DocumentFragment; title: string } | null = $state.raw(null);
 
   async function loadRevisions() {
     loadingRevs = true;
@@ -43,10 +42,8 @@
     const rev = await app.services.revisions.get(info.id);
     // The newest state changed since the list was loaded.
     if (!rev) return loadRevisions();
-    const doc = docFromJSON(rev.content);
-    const div = document.createElement('div');
-    div.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(doc.content));
-    preview = { rev: info, html: div.innerHTML, title: rev.title };
+    // Nodes, not HTML: the Shell's policy drops the style attributes of parsed HTML.
+    preview = { rev: info, content: renderContent(docFromJSON(rev.content), app.services.native), title: rev.title };
   }
 
   async function rename(info: RevisionInfo) {
@@ -153,9 +150,7 @@
   {@const p = preview}
   <Modal title={p.rev.name ?? dateTime(p.rev.createdAt)} onclose={() => (preview = null)} width={860}>
     <p class="sub">{p.title} — saved {dateTime(p.rev.createdAt)} by {p.rev.author.name}</p>
-    <div class="preview-page fp-editor">
-      {@html p.html}
-    </div>
+    <div class="preview-page fp-editor" {@attach (page) => page.append(p.content)}></div>
     {#snippet actions()}
       <button type="button" class="fp-btn fp-btn-text" onclick={() => (preview = null)}>Close</button>
       <button

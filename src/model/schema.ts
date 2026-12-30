@@ -1,4 +1,4 @@
-import { imageSourceAllowed } from './input';
+import { imageSourceAllowed, plainColor } from './input';
 /**
  * The document schema. Pure data: no DOM access beyond toDOM/parseDOM specs, so it runs in Node tests.
  */
@@ -25,6 +25,11 @@ export interface ParagraphAttrs {
 
 /** Script-capable URL schemes are never stored or rendered as links. */
 export const UNSAFE_URL = /^\s*(javascript|vbscript|data):/i;
+
+function colorAttrs(value: string) {
+  const color = plainColor(value);
+  return color ? { color } : false;
+}
 
 const HEADING_TAGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const;
 
@@ -248,7 +253,7 @@ const nodes: Record<string, NodeSpec> = {
       },
       background: {
         default: null,
-        getFromDOM: (dom) => (dom as HTMLElement).style.backgroundColor || null,
+        getFromDOM: (dom) => plainColor((dom as HTMLElement).dataset.background || (dom as HTMLElement).style.backgroundColor),
         setDOMAttr(value, attrs) {
           if (value) attrs.style = ((attrs.style as string) || '') + `background-color:${value};`;
         },
@@ -326,7 +331,7 @@ const marks: Record<string, MarkSpec> = {
         style: 'font-family',
         getAttrs(value: string) {
           const first = value.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
-          if (!first) return false;
+          if (!first || /^(?:inherit|initial|unset|revert)$/.test(first)) return false;
           const known = FONTS.find((f) => f.name.toLowerCase() === first.toLowerCase());
           return { family: known ? known.name : first };
         },
@@ -349,17 +354,14 @@ const marks: Record<string, MarkSpec> = {
   },
   color: {
     attrs: { color: { validate: 'string' } },
-    parseDOM: [{ style: 'color', getAttrs: (value: string) => (value ? { color: value } : false) }],
+    parseDOM: [{ style: 'color', getAttrs: colorAttrs }],
     toDOM: (mark) => ['span', { style: `color:${mark.attrs.color}` }, 0],
   },
   highlight: {
     attrs: { color: { validate: 'string' } },
     parseDOM: [
-      { tag: 'mark', getAttrs: (dom: HTMLElement) => ({ color: dom.style.backgroundColor || '#fff475' }) },
-      {
-        style: 'background-color',
-        getAttrs: (value: string) => (value && !/transparent|rgba\(0, 0, 0, 0\)|^inherit|^initial/.test(value) ? { color: value } : false),
-      },
+      { tag: 'mark', getAttrs: (dom: HTMLElement) => ({ color: plainColor(dom.style.backgroundColor) ?? '#fff475' }) },
+      { style: 'background-color', getAttrs: colorAttrs },
     ],
     toDOM: (mark) => ['span', { style: `background-color:${mark.attrs.color}`, class: 'fp-highlight' }, 0],
   },

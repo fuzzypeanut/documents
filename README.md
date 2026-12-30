@@ -201,6 +201,10 @@ A migration creates a random 32-byte draft protection key in each installation's
 
 Run `node tests/collaboration-browser.mjs {group|draft|measure}` in the signed browser fixture for group role changes and withdrawal, same-browser account isolation and recovery, and sustained browser-to-peer convergence. The group is `documents-review`, or the one that `/state/group.json` names with `id` and `name`; `opensApplication` says that it also opens Documents to its members. In `group` mode the test writes `/state/withdraw-ready` and gives an administrator 20 seconds to remove the second account from the group and write `/state/withdraw-done`.
 
+Run `node tests/collaboration-browser.mjs paste` in the same fixture to send pasted and typed content to the real service. With `DOCUMENTS_BROWSER=firefox` it runs in Firefox. `DOCUMENTS_ORGANIZATION` names another organization than `owner-documents`.
+
+The rules for values in a document are in `backend/validation.rs` for the service and in `src/model/stored.ts` for the editor. The tests of both read `backend/stored-values.json`. The editor changes pasted and imported content to these rules, and does not make an edit that the service would refuse.
+
 ## Files and Mail
 
 Documents requires Files 1.0.0-dev.16 or later 1.x. The Registry refuses to install it with `DEPENDENCY_MISSING` until a compatible Files is active, and Files can't be removed while Documents is installed. The signed manifest contributes `open-editor` to the `org.fuzzypeanut.files.office-editors` extension point, so Files offers Documents to members who may use it (platform [PRD 0043](https://github.com/fuzzypeanut/fuzzypeanut/blob/main/prds/Done/0043-office-editors-require-files.md)). Content, versions and grants stay in Documents. Files stores only references.

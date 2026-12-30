@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import JSZip from 'jszip';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { inflateSync } from 'node:zlib';
 import { blank, docJSON, menu } from './fixtures';
 
 const word='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -72,6 +73,27 @@ test('rejects an oversized expanded package and an XML document type',async({pag
   zip.file('word/document.xml','<!DOCTYPE document><w:document xmlns:w="'+word+'"><w:body/></w:document>');
   await page.locator('#fp-import-input').setInputFiles({name:'doctype.docx',mimeType:'application/octet-stream',buffer:await zip.generateAsync({type:'nodebuffer'})});
   await expect(page.getByText(/XML document types or entities/)).toBeVisible();
+});
+
+test('PDF download has the highlight of text',async({page})=>{
+  await blank(page);
+  await page.locator('.fp-editor').evaluate(node=>{
+    const data=new DataTransfer();
+    data.setData('text/html','<p>plain <span style="background-color:#ff00ff">marked</span> plain</p>');
+    node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+  });
+  await expect(page.locator('.fp-highlight')).toHaveText('marked');
+  page.on('dialog',dialog=>dialog.accept());
+  const downloading=page.waitForEvent('download');
+  await menu(page,'File','Download','PDF document (.pdf)');
+  const bytes=await readFile((await (await downloading).path())!);
+  const fills:number[][]=[];
+  for(let at=bytes.indexOf('stream\n');at>=0;at=bytes.indexOf('stream\n',at+1)) {
+    let drawing='';
+    try { drawing=inflateSync(bytes.subarray(at+7)).toString('latin1'); } catch { continue; }
+    for(const [,color] of drawing.matchAll(/([\d.]+ [\d.]+ [\d.]+) rg\n[^\n]* re\nf/g)) fills.push(color.split(' ').map(Number));
+  }
+  expect(fills).toContainEqual([1,0,1]);
 });
 
 test('PDF download contains the actual document and does not invoke print',async({page})=>{

@@ -841,6 +841,10 @@
                     "items": {
                       "type": "object"
                     }
+                  },
+                  "keep": {
+                    "type": "boolean",
+                    "description": "Keep the current state in the history first, because the edit continues in other requests."
                   }
                 },
                 "required": [

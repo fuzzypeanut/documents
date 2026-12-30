@@ -28,6 +28,9 @@ pub(super) struct Push<'a> {
     #[serde(borrow, deserialize_with = "json::at_most::<_, _, MAX_STEPS>")]
     steps: Vec<&'a RawValue>,
     schema_version: Option<i64>,
+    /// The first part of an edit that removes pictures and does not fit in one request. The history keeps the state before it.
+    #[serde(default)]
+    keep: bool,
 }
 
 #[derive(Deserialize)]
@@ -214,6 +217,7 @@ pub(super) async fn push(
     // It grew since its memory was reserved. The editor sends the same request again.
     if content.len() > size { return Err(UNAVAILABLE); }
     let (count, author, (replaced, large)) = (push.steps.len() as i64, who.sub, replaced(&push.steps));
+    let large = large || push.keep;
     let steps = format!("[{}]", push.steps.iter().map(|step| step.get()).collect::<Vec<_>>().join(","));
     let ((content, (review_valid, review_undo)), steps) = tokio::task::spawn_blocking(move ||
         apply(&content, &steps, author).map(|result| (result, steps))).await.map_err(|_| UNAVAILABLE)??;

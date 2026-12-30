@@ -9,7 +9,29 @@ export function imageSourceAllowed(source: unknown): source is string {
 }
 
 export function colorAllowed(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 80 && /^(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.,% /]+\)|hsla?\([\d.,% /]+\))$/i.test(value);
+  return typeof value === 'string' && value.length <= 80 && /^(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})|[a-z]+|rgba?\([\d.,% /]+\)|hsla?\([\d.,% /]+\))$/i.test(value);
+}
+
+/**
+ * The color as #rrggbb, which the exports need. Null for one that has no such form, is transparent, or repeats what is
+ * around it. The browser gives styles as rgb().
+ */
+export function plainColor(value: string | null | undefined): string | null {
+  const color = value?.trim().toLowerCase() ?? '';
+  if (/^#[\da-f]{6}$/.test(color)) return color;
+  const [red, green, blue, alpha = 1] = /^rgba?\(([\d., ]+)\)$/.exec(color)?.[1].split(',').map(Number) ?? [];
+  // On white paper.
+  if (blue !== undefined) return alpha > 0 ? '#' + [red, green, blue].map(part => Math.round(255 + (part - 255) * alpha).toString(16).padStart(2, '0')).join('') : null;
+  if (!colorAllowed(color) || color === 'currentcolor') return null;
+  const canvas = document.createElement('canvas').getContext('2d');
+  if (!canvas) return null;
+  // A canvas ignores what is not a color, and keeps the one before.
+  const [one, two] = ['#000000', '#ffffff'].map(before => {
+    canvas.fillStyle = before;
+    canvas.fillStyle = color;
+    return String(canvas.fillStyle);
+  });
+  return one !== two ? null : one.startsWith('#') ? one : plainColor(one);
 }
 
 function record(value: unknown): Record<string, unknown> {

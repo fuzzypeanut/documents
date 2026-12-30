@@ -4,10 +4,39 @@ import { imageSourceAllowed } from '../model/input';
  * Image node view: shows the image with eight resize handles when selected.
  * Corner handles keep the aspect ratio (hold Shift to resize freely); edge handles stretch one side.
  */
+import { DOMSerializer } from 'prosemirror-model';
 import { NodeSelection } from 'prosemirror-state';
 import { closeHistory } from 'prosemirror-history';
 import type { Node as PMNode } from 'prosemirror-model';
 import type { EditorView, NodeView } from 'prosemirror-view';
+
+async function draw(canvas: HTMLCanvasElement, src: string, current = () => true) {
+  const image = await bitmap(src);
+  if (!image) return;
+  try {
+    if (!current()) return;
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    context.drawImage(image, 0, 0);
+    canvas.dataset.ready = 'true';
+  } finally {
+    image.close();
+  }
+}
+
+/** The content outside the editor. With `nativeImages`, pictures are drawn, because the Shell's policy refuses their addresses. */
+export function renderContent(doc: PMNode, nativeImages = false): DocumentFragment {
+  const { nodes, marks } = DOMSerializer.fromSchema(doc.type.schema);
+  const serializer = new DOMSerializer(nativeImages ? { ...nodes, image: (node) => {
+    const [, { src, alt, ...attrs }] = nodes.image(node) as [string, Record<string, string>];
+    const { dom } = DOMSerializer.renderSpec(document, ['canvas', { ...attrs, role: 'img', 'aria-label': alt || 'Document image' }]);
+    void draw(dom as HTMLCanvasElement, src);
+    return dom;
+  } } : nodes, marks);
+  return serializer.serializeFragment(doc.content) as DocumentFragment;
+}
 
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
 type Handle = (typeof HANDLES)[number];
@@ -56,7 +85,7 @@ export class ImageView implements NodeView {
       if (this.source !== src) {
         this.source = src;
         delete this.img.dataset.ready;
-        void this.draw(this.img, src);
+        void draw(this.img, src, () => src === this.source);
       }
     }
     if (title) this.img.title = title;
@@ -64,22 +93,6 @@ export class ImageView implements NodeView {
     this.img.className = `fp-img fp-img-${wrap}`;
     this.img.style.width = width ? `${width}px` : '';
     this.img.style.height = height ? `${height}px` : '';
-  }
-
-  private async draw(canvas: HTMLCanvasElement, src: string) {
-    const image = await bitmap(src);
-    if (!image) return;
-    try {
-      if (src !== this.source) return;
-      canvas.width = image.width;
-      canvas.height = image.height;
-      const context = canvas.getContext('2d');
-      if (!context) return;
-      context.drawImage(image, 0, 0);
-      canvas.dataset.ready = 'true';
-    } finally {
-      image.close();
-    }
   }
 
   update(node: PMNode) {
