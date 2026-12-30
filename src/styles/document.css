@@ -178,10 +178,22 @@
   background: #fff;
 }
 .fp-editor ul[data-style='check'] > li[data-checked='true']::before {
-  background: #1a73e8
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
-    center/100% no-repeat;
+  background: #1a73e8;
   border-color: #1a73e8;
+}
+/* The tick. The Shell's policy refuses data: addresses. */
+.fp-editor ul[data-style='check'] > li[data-checked='true']:not(.ProseMirror-selectednode)::after {
+  content: '';
+  position: absolute;
+  left: -16.2pt;
+  top: calc(0.15em + 1.4pt);
+  width: 3.6pt;
+  height: 6.6pt;
+  box-sizing: border-box;
+  border: solid #fff;
+  border-width: 0 1.2pt 1.2pt 0;
+  transform: rotate(45deg);
+  pointer-events: none;
 }
 .fp-editor ul[data-style='check'] > li[data-checked='true'] > p {
   text-decoration: line-through;
