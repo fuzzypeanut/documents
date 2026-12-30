@@ -310,6 +310,50 @@ async function paste() {
     console.log('PASS large pictures come back together with Undo, and from the version history');
   }
 
+  // The same with neighboring pictures of another application, while the other member types around them.
+  {
+    const id=await start();
+    const noise=await owner.evaluate(()=>['A','B'].map(()=>{
+      const canvas=Object.assign(document.createElement('canvas'),{width:860,height:620}), context=canvas.getContext('2d');
+      const image=context.createImageData(860,620);
+      for (let at=0;at<image.data.length;at++) image.data[at]=at%4===3?255:Math.random()*256;
+      context.putImageData(image,0,0);
+      return canvas.toDataURL('image/png');
+    }));
+    assert.ok(noise[0].length+noise[1].length>4_000_000);
+    const count=async expected=>{
+      for (let attempt=0;attempt<80;attempt++) {
+        const text=JSON.stringify((await call(peer,at(id))).data.content);
+        if (noise.filter(src=>text.includes(src.slice(src.indexOf(',')+1))).length===expected) return;
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+      throw new Error(expected+' inserted pictures are not stored');
+    };
+    for (const [index,src] of noise.entries()) {
+      const element={provider:'org.example.sheets',source:'Sheets',reference:'chart-'+index,alt:'Chart',name:'Costs',takenAt:'2026-12-30T10:00:00.000Z',picture:{png:'',width:860,height:620,scale:1}};
+      cases.push(['inserted picture',`<div data-fp-content='${JSON.stringify(element)}'><img src="${src}" alt="Chart"></div>`]);
+      await (inFirefox?real:event)(cases.length-1);
+      await count(index+1);
+    }
+    await owner.waitForTimeout(1000);
+    await editor(owner).press('Control+a');
+    await owner.keyboard.press('Delete');
+    await count(0);
+    await owner.keyboard.press('Control+z');
+    await count(2);
+    for (const word of ['One.','Two.','Three.']) {
+      await owner.keyboard.press('Control+Shift+z');
+      await editor(peer).press('Control+Home');
+      await peer.keyboard.insertText(word);
+      await count(0);
+      await owner.keyboard.press('Control+z');
+      await count(2);
+    }
+    for (const page of [owner,peer]) await includes(page,['Three.Two.One.','Start']);
+    await saved(owner);
+    console.log('PASS large pictures of another application come back with Undo while another member types');
+  }
+
   // What a member types is refused in the dialog, or taken back with a notice.
   const id=await start();
   await owner.keyboard.press('Control+k');
