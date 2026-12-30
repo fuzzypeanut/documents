@@ -1,5 +1,13 @@
 FROM node@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623 AS authority
-WORKDIR /src
+WORKDIR /work/components/documents
+# The rules for content of other applications are the platform's (PRD 0101).
+COPY compat/suite.json /tmp/suite.json
+RUN commit="$(node -p "require('/tmp/suite.json').platform.commit")" && \
+    git init -q /tmp/platform && \
+    git -C /tmp/platform fetch -q --depth 1 https://github.com/fuzzypeanut/fuzzypeanut "$commit" && \
+    test "$(git -C /tmp/platform rev-parse FETCH_HEAD)" = "$commit" && \
+    git -C /tmp/platform archive FETCH_HEAD components/sdk-typescript/src | tar -x -C /work && \
+    rm -rf /tmp/platform
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY src src
@@ -18,7 +26,7 @@ RUN cargo install --locked cargo-auditable@0.7.8
 WORKDIR /src/components/documents
 COPY Cargo.toml Cargo.lock ./
 COPY backend backend
-COPY --from=authority /src/dist-authority/authority.js backend/authority.js
+COPY --from=authority /work/components/documents/dist-authority/authority.js backend/authority.js
 COPY migrations migrations
 RUN target="$(uname -m)-unknown-linux-musl" && rustup target add "$target" && \
     CC=musl-gcc cargo auditable build --target "$target" --locked --release && \
@@ -29,7 +37,7 @@ RUN target="$(uname -m)-unknown-linux-musl" && CC=musl-gcc cargo test --target "
 
 FROM scratch
 COPY LICENSE NOTICE /usr/share/licenses/fp-documents/
-COPY --from=authority /src/dist-authority/notices.txt /usr/share/licenses/fp-documents/AUTHORITY-NOTICES.txt
+COPY --from=authority /work/components/documents/dist-authority/notices.txt /usr/share/licenses/fp-documents/AUTHORITY-NOTICES.txt
 COPY --from=build /fp-documents /usr/local/bin/fp-documents
 USER 999:999
 ENTRYPOINT ["/usr/local/bin/fp-documents"]
