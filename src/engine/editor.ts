@@ -4,7 +4,7 @@ import { styledParser } from './styles';
  * EditorController: owns the ProseMirror view and exposes a small, framework-neutral API.
  * The Svelte UI talks to the editor only through this class and the commands in ./commands.
  */
-import { EditorState, TextSelection, type Selection, type SelectionBookmark, type Command, type Plugin, type Transaction } from 'prosemirror-state';
+import { EditorState, TextSelection, type Command, type Plugin, type Selection, type SelectionBookmark, type Transaction } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { history, undo, redo, undoDepth, redoDepth, closeHistory } from 'prosemirror-history';
 import { dropCursor } from 'prosemirror-dropcursor';
@@ -46,6 +46,8 @@ export interface EditorOptions {
   /** What other applications offer for content in this document. */
   contents?: ContentSources;
   onContentAction?: ContentAction;
+  /** Pasted content with pictures was not inserted: another document is open now, or this one cannot be edited any more. */
+  onNotInserted?: () => void;
   /** An edit was not made because the service would refuse it. Without this, edits are not checked. */
   onRefused?: (reason: 'size' | 'content', undoing: boolean) => void;
   /** Gap between pages in px. */
@@ -63,8 +65,9 @@ export class EditorController {
   readonly view: EditorView;
   readonly pagination;
   private plugins: Plugin[];
-  /** Where something goes that is still being prepared. */
-  private readonly pasting = new Set<{ at: SelectionBookmark }>();
+  private opened = 0;
+  /** Places that move with the edits made meanwhile. */
+  private places = new Set<{ at: SelectionBookmark }>();
 
   constructor(mount: HTMLElement, private opts: EditorOptions) {
     this.pagination = createPagination({ gap: opts.pageGap ?? 16, onLayout: opts.onLayout });
@@ -115,7 +118,7 @@ export class EditorController {
           else opts.onRefused!(reason!, undoing);
           return;
         }
-        for (const target of this.pasting) for (const { mapping } of transactions) target.at = target.at.map(mapping);
+        for (const place of this.places) for (const { mapping } of transactions) place.at = place.at.map(mapping);
         this.view.updateState(state);
         opts.onTransaction?.(tr, state);
       },
@@ -174,27 +177,59 @@ export class EditorController {
   hold(pos: number | null = null): () => Selection | null {
     const { doc, selection } = this.view.state;
     const target = { at: (pos === null ? selection : TextSelection.near(doc.resolve(pos))).getBookmark() };
-    this.pasting.add(target);
-    return () => this.pasting.delete(target) && !this.view.isDestroyed && this.view.editable ? target.at.resolve(this.view.state.doc) : null;
+    this.places.add(target);
+    return () => this.places.delete(target) && !this.view.isDestroyed && this.view.editable ? target.at.resolve(this.view.state.doc) : null;
   }
 
   /** Pastes the content once its pictures have the form that the service stores. False if they have it already. */
   private convertPictures(slice: Slice, pos: number | null): boolean {
     if (!this.opts.nativeImages || picturesStored(slice.content)) return false;
-    const place = this.hold(pos);
+    const { view } = this, place = this.reserve(pos);
     void storedPictures(slice.content).then(({ content, left }) => {
-      const { view } = this;
-      const at = place();
-      // Not when another document has been opened.
-      if (!at) return;
-      view.dispatch(view.state.tr.setSelection(at));
       const stored = new Slice(content, slice.openStart, slice.openEnd);
-      // Cells replace cells, as with every other paste.
-      if (!view.someProp('handlePaste', handle => handle(view, new ClipboardEvent('paste'), stored)))
-        view.dispatch(view.state.tr.replaceSelection(stored).scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'));
-      if (left) this.opts.onPicturesLeft?.(left);
-    });
+      const inserted = place.insert(() => {
+        // Cells replace cells, as with every other paste.
+        if (!view.someProp('handlePaste', handle => handle(view, new ClipboardEvent('paste'), stored)))
+          view.dispatch(view.state.tr.replaceSelection(stored).scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'));
+      });
+      if (!inserted) this.opts.onNotInserted?.();
+      else if (left) this.opts.onPicturesLeft?.(left);
+    }).finally(place.release);
     return true;
+  }
+
+  /**
+   * Keeps the place for something that takes time to prepare: a position, or the selection. `insert` selects the place and
+   * calls `put`. It returns false, and does nothing, when another document is open or the text cannot be edited any more.
+   * What was selected is replaced only if it is still the same. Otherwise the new content goes behind it.
+   */
+  reserve(pos: number | null) {
+    const { view, opened } = this, { doc, selection } = view.state;
+    const hold = (at: Selection) => { const place = { at: at.getBookmark() }; this.places.add(place); return place; };
+    const wanted = pos === null ? selection : TextSelection.near(doc.resolve(Math.min(pos, doc.content.size)));
+    const place = hold(wanted), before = hold(selection);
+    let replaced = wanted.content();
+    const behind = ({ $to }: Selection) => TextSelection.near($to, -1);
+    return {
+      insert: (put: () => void): boolean => {
+        // `view.editable` can still have the answer of the last update.
+        if (view.isDestroyed || opened !== this.opened || this.opts.editable?.() === false) return false;
+        // Somebody who went on elsewhere in the text keeps the cursor there.
+        const elsewhere = view.state.selection.eq(before.at.resolve(view.state.doc)) ? null : hold(view.state.selection);
+        // The mapped selection also covers what was written into it or in its place, and that must stay.
+        const chosen = place.at.resolve(view.state.doc);
+        view.dispatch(view.state.tr.setSelection(chosen.content().eq(replaced) ? chosen : behind(chosen)));
+        put();
+        place.at = behind(view.state.selection).getBookmark();
+        replaced = Slice.empty;
+        if (elsewhere) {
+          view.dispatch(view.state.tr.setSelection(elsewhere.at.resolve(view.state.doc)).scrollIntoView());
+          this.places.delete(elsewhere);
+        }
+        return true;
+      },
+      release: () => { this.places.delete(place); this.places.delete(before); },
+    };
   }
 
   get state(): EditorState {
@@ -222,8 +257,9 @@ export class EditorController {
 
   /** Replaces the document and clears the undo history (used when opening a different document). */
   setDocument(doc: PMNode, plugins: Plugin[] = []) {
-    this.pasting.clear();
     this.opts.contents?.clear();
+    this.opened++;
+    this.places.clear();
     this.view.updateState(createEditorState(doc, [...plugins, ...this.plugins]));
     this.opts.onTransaction?.(this.view.state.tr, this.view.state);
   }

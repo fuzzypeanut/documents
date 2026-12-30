@@ -50,6 +50,27 @@ async function mount(page, offline = false, actorId = 'one') {
     });
   }, {offline,actorId});
 }
+// The signed module is also the worker that makes pictures smaller, under the Shell's policy.
+async function pictureWorker() {
+  const page = await open();
+  const answer = await page.evaluate(async () => {
+    const canvas = Object.assign(document.createElement('canvas'), {width:1600, height:1200});
+    const context = canvas.getContext('2d'), image = context.createImageData(1600, 1200);
+    for (let at = 0; at < image.data.length; at++) image.data[at] = at % 4 === 3 ? 255 : Math.random() * 256;
+    context.putImageData(image, 0, 0);
+    const source = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg'));
+    const worker = new Worker('/main.js', {type:'module'});
+    return new Promise((resolve, reject) => {
+      worker.onmessage = ({data}) => resolve(data);
+      worker.onerror = event => reject(new Error(event.message || 'The worker did not start'));
+      worker.postMessage({id:7, source, limit:500_000});
+    });
+  });
+  const {id, picture} = answer;
+  assert.deepEqual([id, picture?.width, picture?.height], [7, 1600, 1200], JSON.stringify(answer).slice(0, 200));
+  assert.ok(picture.src.startsWith('data:image/png;base64,') && picture.src.length <= 500_000 && picture.across < 1600);
+  console.log('PASS the signed module makes a picture smaller in a worker');
+}
 // O-2 in the real editor: a member changes the default, then an organization locks it.
 async function pageDefault() {
   const page = await open();
@@ -605,6 +626,7 @@ try {
   assert.equal(await second.getByText(/Settings could not be loaded/).isVisible(),true);
   await mount(second, true, 'two');
   assert.notEqual(await read(second), "true");
+  await pictureWorker();
   await pageDefault();
   await outage();
   await outdated();

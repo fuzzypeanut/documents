@@ -64,6 +64,31 @@ for(const kind of ['docx','odt'] as const){
   });
 }
 
+test('imports a photo with fewer pixels, at the same size on the page, and says so',async({page})=>{
+  await blank(page);
+  const asked:string[]=[];
+  page.on('dialog',dialog=>{asked.push(dialog.message());void dialog.accept();});
+  const photo=await page.evaluate(()=>{
+    const canvas=Object.assign(document.createElement('canvas'),{width:8160,height:6120}), context=canvas.getContext('2d')!, image=context.createImageData(8160,6120);
+    for (let at=0;at<image.data.length;at++) image.data[at]=at%4===3?255:128+Math.random()*24;
+    context.putImageData(image,0,0);
+    return canvas.toDataURL('image/jpeg',.8).split(',')[1];
+  });
+  const zip=await JSZip.loadAsync(await fixture('docx'));
+  const drawing='<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="5715000" cy="4286250"/><wp:docPr id="1" name="Photo"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+  zip.file('word/document.xml',(await zip.file('word/document.xml')!.async('string')).replace('</w:body>',drawing+'</w:body>'));
+  zip.file('word/_rels/document.xml.rels','<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/photo.jpeg"/></Relationships>');
+  zip.file('word/media/photo.jpeg',photo,{base64:true});
+  await page.locator('#fp-import-input').setInputFiles({name:'photo.docx',mimeType:'application/octet-stream',buffer:await zip.generateAsync({type:'nodebuffer'})});
+  await expect(page.locator('#fp-title-input')).toHaveValue('photo',{timeout:30_000});
+  const sources=JSON.stringify(await docJSON(page)).match(/data:image\/png;base64,[A-Za-z0-9+/=]+/g)!;
+  expect(sources.length).toBe(1);
+  expect(sources[0].length).toBeGreaterThan(1_500_000);
+  expect(sources[0].length).toBeLessThanOrEqual(3_500_000);
+  expect(JSON.stringify(await docJSON(page))).toMatch(/"width":600,"height":450|"height":450,"width":600/);
+  expect(asked.join()).toContain('Large pictures get fewer pixels');
+});
+
 test('rejects an oversized expanded package and an XML document type',async({page})=>{
   await blank(page);
   const zip=new JSZip();

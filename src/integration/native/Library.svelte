@@ -7,6 +7,7 @@
   import { docxFormat } from '../office/docx';
   import { odtFormat } from '../office/odt';
   import { emptyDoc, docToJSON } from '../../model/document';
+  import { storedImport } from '../../model/raster';
   import { Copy, Ellipsis, FileText, Grid3X3, List, Pencil, Plus, Search, Star, Trash2, Upload } from '@lucide/svelte';
 
   type Entry = {
@@ -224,7 +225,8 @@
       const format = [docxFormat, odtFormat].find(item => file.name.toLowerCase().endsWith('.' + item.extension));
       if (!format?.import) throw new Error('Choose a Word (.docx) or OpenDocument (.odt) file.');
       const result = await format.import(file, file.name);
-      if (result.warnings?.length && !window.confirm(result.warnings.join('\n') + '\n\nContinue importing?')) {
+      const { content, warnings } = await storedImport(result.content, result.comments, result.warnings);
+      if (warnings.length && !window.confirm(warnings.join('\n') + '\n\nContinue importing?')) {
         notice = 'Import canceled. Your original file is still available.';
         return;
       }
@@ -233,7 +235,7 @@
       const receipt = await request<{id:string}>('/documents', {
         method: 'POST',
         headers: headers(crypto.randomUUID()),
-        body: documentWrite(title, attributeImportedReview(result.content, actor), result.comments),
+        body: documentWrite(title, attributeImportedReview(content, actor), result.comments),
       });
       original = undefined;
       navigate(editorPath(receipt.id));

@@ -7,8 +7,7 @@ import type { LocalDraftJournal, RecoveredDraft } from '../integration/native/dr
 import { createCollabConnector } from '../engine/collab';
 import { isOutdated } from '../integration/native/collaboration';
 import { explained, IMPORT_TIMEOUT, isRefused, isTimeout } from '../integration/native/request';
-import { leftPictures, storedPicture, storedPictures } from '../model/raster';
-import { MAX_PICTURE, storedContent } from '../model/stored';
+import { leftPictures, NOT_INSERTED, PICTURE_LIMITS, storedImport, storedPicture } from '../model/raster';
 import { DocumentConflict } from '../integration/native/documents';
 import { imageSourceAllowed } from '../model/input';
 /**
@@ -284,6 +283,7 @@ export class AppState {
       onTooManyContents: (undoing) => this.toast(undoing ? 'Undo would bring back too many tables and pictures from other applications. Version history can have an earlier version with them.' :
         'Nothing was inserted. A document can have at most 50 tables and pictures from other applications.', 'error'),
       onPicturesLeft: (count) => this.toast(leftPictures(count), 'error'),
+      onNotInserted: () => this.toast(NOT_INSERTED, 'error'),
       onRefused: this.services.native ? (reason, undoing) => this.toast(reason === 'size' ? undoing ?
         'This is too large to bring back in one step. Version history can have an earlier version with it.' :
         'This is too large to save, so the change was not made. Make it in smaller parts, or use smaller pictures.' :
@@ -975,10 +975,9 @@ export class AppState {
     try {
       const result = await format.import(file, file.name);
       if (this.services.native) {
-        const doc = docFromJSON(result.content);
-        const { content, left } = await storedPictures(storedContent(doc.content), MAX_PICTURE);
-        result.content = docToJSON(doc.copy(content));
-        if (left) result.warnings = [...(result.warnings ?? []), leftPictures(left)];
+        const { content, warnings } = await storedImport(result.content, result.comments, result.warnings);
+        result.content = content;
+        result.warnings = warnings;
       }
       // The open document stays editable during a long conversion.
       if (!await this.flushSave()) return this.toast(unsaved, 'error', keepOriginal);
@@ -1009,28 +1008,31 @@ export class AppState {
   /* ------------------------------------------------------------- images */
 
   async insertImageFiles(files: File[], pos: number | null) {
-    for (const file of files) {
-      if (file.size > 15 * 1024 * 1024) {
-        this.toast(`“${file.name}” is larger than 15 MB.`, 'error');
-        continue;
-      }
-      const alt = file.name.replace(/\.[^.]+$/, '');
-      if (this.services.native) {
-        const image = await storedPicture(file);
-        if (!image || !this.editor) {
-          this.toast('Upload a PNG, JPEG, WebP, GIF or AVIF within the supported size.', 'error');
+    const place = this.editor?.reserve(pos);
+    try {
+      for (const file of files) {
+        if (file.size > 15 * 1024 * 1024) {
+          this.toast(`“${file.name}” is larger than 15 MB.`, 'error');
           continue;
         }
-        this.placeImage(image.src, alt, image.width, image.height, pos);
-        continue;
+        const alt = file.name.replace(/\.[^.]+$/, '');
+        if (this.services.native) {
+          const image = await storedPicture(file);
+          if (!image) this.toast('The picture could not be read. ' + PICTURE_LIMITS, 'error');
+          // The page stays usable meanwhile. A picture must not go into another document.
+          else if (!place?.insert(() => this.placeImage(image.src, alt, image.width, image.height, null))) return this.toast(NOT_INSERTED, 'error');
+          continue;
+        }
+        const src = await new Promise<string>((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(r.result as string);
+          r.onerror = () => reject(r.error);
+          r.readAsDataURL(file);
+        });
+        await this.insertImageSrc(src, alt, pos);
       }
-      const src = await new Promise<string>((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(r.result as string);
-        r.onerror = () => reject(r.error);
-        r.readAsDataURL(file);
-      });
-      await this.insertImageSrc(src, alt, pos);
+    } finally {
+      place?.release();
     }
   }
 
