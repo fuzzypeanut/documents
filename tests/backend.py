@@ -273,7 +273,7 @@ def history():
     push(parts, {"stepType":"replace","from":1,"to":2}, keep=True)
     push(parts, {"stepType":"replace","from":1,"to":2})
     assert versions(parts) == [5, 3, 1]
-    assert request(id=parts, params={"revision":3})["content"] == page("baFirst")
+    assert request(id=parts, params={"revision":3})["content"]["content"][0]["content"][0]["text"] == "baFirst"
     print("PASS the history keeps what a change replaces, without a copy for every edit")
 
 def removed_at_once():

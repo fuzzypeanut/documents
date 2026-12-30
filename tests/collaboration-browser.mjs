@@ -267,12 +267,16 @@ async function paste() {
     assert.ok(await pictures(2)>4_000_000);
     // Undo joins changes that follow each other within half a second.
     await owner.waitForTimeout(1000);
-    await editor(owner).press('Control+a');
+    // Everything after the first word. In a document that is wholly empty, Undo also takes back what others typed there.
+    await editor(owner).press('Control+Home');
+    for (let letter=0;letter<5;letter++) await owner.keyboard.press('ArrowRight');
+    await owner.keyboard.press('Control+Shift+End');
     await owner.keyboard.press('Delete');
     await pictures(0);
     await owner.keyboard.press('Control+z');
     await pictures(2);
-    await peer.waitForFunction(()=>document.querySelectorAll('.fp-documents-host .fp-editor canvas[data-ready=true]').length===2,undefined,{timeout:20_000});
+    const shows=()=>peer.waitForFunction(()=>document.querySelectorAll('.fp-documents-host .fp-editor canvas[data-ready=true]').length===2,undefined,{timeout:20_000});
+    await shows();
     // The other member goes on typing while the pictures leave and come back.
     for (const word of ['One.','Two.','Three.']) {
       await owner.keyboard.press('Control+Shift+z');
@@ -280,11 +284,14 @@ async function paste() {
       await peer.keyboard.insertText(word);
       await pictures(0);
       await owner.keyboard.press('Control+z');
+      await pictures(2);
+      await shows();
       await editor(peer).press('Control+End');
       await peer.keyboard.insertText(word);
-      await pictures(2);
     }
-    for (const page of [owner,peer]) await includes(page,['Three.Two.One.','One.Two.Three.']);
+    // Every word is there twice for both. Beside the edge of the deleted part, its place depends on who was first.
+    for (const page of [owner,peer]) await page.waitForFunction(()=>['One.','Two.','Three.'].every(word=>
+      document.querySelector('.fp-documents-host .fp-editor').textContent.split(word).length===3),undefined,{timeout:20_000});
     // The history gets a version every five minutes, and before a large change such as this one.
     await owner.keyboard.press('Control+End');
     await owner.keyboard.insertText('long '.repeat(300));
@@ -313,12 +320,12 @@ async function paste() {
   // Such an edit of many pictures goes out in several requests. The history has the state from before the first one, also
   // when the page closes at once.
   {
-    const many=await owner.evaluate(()=>Array.from({length:40},()=>{
-      const canvas=Object.assign(document.createElement('canvas'),{width:200,height:200}), context=canvas.getContext('2d'), image=context.createImageData(200,200);
+    const draw=(amount,side)=>owner.evaluate(([amount,side])=>Array.from({length:amount},()=>{
+      const canvas=Object.assign(document.createElement('canvas'),{width:side,height:side}), context=canvas.getContext('2d'), image=context.createImageData(side,side);
       for (let at=0;at<image.data.length;at++) image.data[at]=at%4===3?255:Math.random()*256;
       context.putImageData(image,0,0);
       return canvas.toDataURL('image/png');
-    }));
+    }),[amount,side]);
     const count=text=>text.match(/data:image\/png;base64,iVBOR/g)?.length ?? 0;
     const content=async (id,query='')=>JSON.stringify((await call(peer,at(id)+query)).data.content);
     const stored=async (id,pictures)=>{
@@ -329,15 +336,19 @@ async function paste() {
       throw new Error(pictures+' pictures are not stored');
     };
     for (const [amount,restoring] of [[20,false],[20,true],[40,false],[40,true]]) {
-      const id=(await call(owner,'/documents','POST',{title:'Many pictures',content:{type:'doc',
-        content:many.slice(0,amount).map(src=>({type:'paragraph',content:[{type:'image',attrs:{src}}]}))}})).data.id;
+      const paragraphs=(await draw(amount,amount===20?245:200)).map(src=>({type:'paragraph',content:[{type:'image',attrs:{src}}]})), half=amount/2;
+      const id=(await call(owner,'/documents','POST',{title:'Many pictures',content:{type:'doc',content:paragraphs.slice(half)}})).data.id;
+      // The first edit gets a copy of half of the pictures. The next regular copy is five minutes later.
+      const {data:{collaborationVersion:version}}=await call(owner,at(id));
+      assert.equal((await call(owner,stream(id),'POST',{version,schemaVersion:1,clientId:crypto.randomUUID(),
+        steps:[{stepType:'replace',from:0,to:0,slice:{content:paragraphs.slice(0,half)}}]})).status,200);
       await grant(owner,id,'editor');
+      assert.ok((await content(id)).length>4_500_000,'more than one request can bring back');
       await opening(owner,id);
-      // The first edit gets a copy of these pictures. The next regular copy is five minutes later.
       await editor(owner).press('Control+End');
       await owner.keyboard.type('new');
       await saved(owner);
-      await event(cases.findIndex(([name])=>name==='PNG'));
+      await (inFirefox?real:event)(cases.findIndex(([name])=>name==='PNG'));
       await stored(id,amount+1);
       await owner.waitForTimeout(1000);
       if (restoring) {
@@ -345,7 +356,7 @@ async function paste() {
         await owner.locator('.rev-main').last().click();
         await owner.getByRole('button',{name:/^Restore/}).first().click();
         await saved(owner);
-        await stored(id,amount);
+        await stored(id,half);
       } else {
         await editor(owner).press('Control+a');
         await owner.keyboard.press('Delete');
@@ -357,6 +368,10 @@ async function paste() {
       for (const {version} of versions) counts.push(count(await content(id,'&revision='+version)));
       assert.ok(counts.includes(amount+1),'the history has all pictures, and not only '+counts);
       await opening(owner,id);
+      // A page that closed before the last answer offers its draft.
+      await owner.waitForTimeout(1000);
+      const draft=owner.getByRole('dialog',{name:'Recover unsent edits?'});
+      if (await draft.isVisible()) await draft.getByRole('button',{name:'Cancel'}).click();
       await owner.getByRole('button',{name:'Version history'}).click();
       await owner.locator('.rev-main').nth(counts.indexOf(amount+1)).click();
       await owner.waitForFunction(pictures=>document.querySelectorAll('.preview-page canvas[data-ready=true]').length===pictures,amount+1,{timeout:60_000});
