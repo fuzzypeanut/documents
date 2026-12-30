@@ -4,7 +4,7 @@
  */
 import { Fragment, Slice, type Attrs, type Mark, type Node as PMNode } from 'prosemirror-model';
 import { Selection, type EditorState, type Transaction } from 'prosemirror-state';
-import { ReplaceStep, type Step } from 'prosemirror-transform';
+import { AttrStep, ReplaceStep, type Step } from 'prosemirror-transform';
 import { colorAllowed } from './input';
 import { CONTENT_NODE } from './content';
 import { PAPER_SIZES } from './page';
@@ -159,37 +159,66 @@ function nodeStored(node: PMNode, depth: number, from: number, to: number): bool
 
 const stepSize = (step: Step) => bytes(JSON.stringify(step.toJSON()));
 
-/** Content of other applications is a block, so an empty paragraph keeps its place and every step leaves a valid document. */
+const isPicture = (node: PMNode) => node.type.name === 'image' || node.type.name === CONTENT_NODE;
+function pictureAt(doc: PMNode, pos: number): boolean {
+  const node = doc.nodeAt(pos);
+  return !!node && isPicture(node);
+}
+
+/** What an edit without its pictures holds, valid also where content of other applications was the only block. */
 function withoutPictures(content: Fragment): Fragment {
   const nodes: PMNode[] = [];
+  let removed = false;
   content.forEach(node => {
-    if (node.type.name === CONTENT_NODE) nodes.push(schema.node('paragraph'));
+    if (node.type.name === CONTENT_NODE) removed = true;
     else if (node.type.name !== 'image') nodes.push(node.isText ? node : node.copy(withoutPictures(node.content)));
   });
-  return Fragment.fromArray(nodes);
+  return Fragment.fromArray(removed && !nodes.length ? [schema.node('paragraph')] : nodes);
 }
 
 /**
- * The same edit with a step for each picture and each content of another application where one step would be too large for a request, as when several pictures are
- * pasted together, or come back with Undo or an earlier version.
+ * The same edit with a step for each picture and each content of another application where one step, or the step that takes it
+ * back, would be too large for a request: several pictures pasted or deleted together, or an earlier version. Undo and Redo are
+ * never divided. Their steps are small because the edit was, and the history counts them when edits of others arrive in between.
  */
 export function inSmallSteps(state: EditorState, tr: Transaction): Transaction {
-  if (!tr.steps.some(step => stepSize(step) > MAX_STEP)) return tr;
+  if (tr.getMeta('history$')) return tr;
+  const large = tr.steps.map((step, i) => step instanceof ReplaceStep && (stepSize(step) > MAX_STEP || (step.to > step.from && stepSize(step.invert(tr.docs[i])) > MAX_STEP)));
+  // Backspace deletes one after the other, which is one Undo.
+  const alone = tr.steps.map((step, i) => step instanceof ReplaceStep && step.to - step.from === 1 && !step.slice.size && pictureAt(tr.docs[i], step.from) && stepSize(step.invert(tr.docs[i])) > 100_000);
+  if (!large.includes(true) && !alone.includes(true)) return tr;
   const next = state.tr;
-  for (const step of tr.steps) {
-    if (!(step instanceof ReplaceStep) || stepSize(step) <= MAX_STEP) {
+  // The history joins steps that touch. This one changes nothing and stands between two pictures, so that they stay apart.
+  const apart = (pos: number) => next.step(new AttrStep(pos, 'alt', next.doc.nodeAt(pos)!.attrs.alt));
+  tr.steps.forEach((step, i) => {
+    if (!large[i]) {
+      if (alone[i]) apart((step as ReplaceStep).from);
       next.step(step);
-      continue;
+      return;
     }
-    const { from, to, slice } = step;
+    const { from, slice } = step as ReplaceStep;
+    let { to } = step as ReplaceStep;
+    const pictures: number[] = [];
+    next.doc.nodesBetween(from, to, (node, pos) => { if (isPicture(node)) pictures.push(pos); });
+    for (const pos of pictures.reverse()) {
+      apart(pos);
+      // The only block of a table cell or a document leaves an empty paragraph, because every step must leave a valid document.
+      const { parent } = next.doc.resolve(pos);
+      const left = parent.childCount === 1 && !parent.inlineContent ? Fragment.from(schema.node('paragraph')) : Fragment.empty;
+      next.step(new ReplaceStep(pos, pos + 1, new Slice(left, 0, 0)));
+      to += left.size - 1;
+    }
     next.step(new ReplaceStep(from, to, new Slice(withoutPictures(slice.content), slice.openStart, slice.openEnd)));
-    slice.content.descendants((node, pos) => {
+    slice.content.descendants((node, pos, parent, index) => {
       const at = from + pos - slice.openStart;
-      const place = node.type.name === 'image' ? 0 : node.type.name === CONTENT_NODE ? 2 : null;
-      if (place !== null) next.step(new ReplaceStep(at, at + place, new Slice(Fragment.from(node), 0, 0)));
+      if (!isPicture(node)) return;
+      const { content } = parent ?? slice;
+      let only = node.type.name === CONTENT_NODE && index === 0;
+      if (only) content.forEach(other => { only &&= other.type.name === CONTENT_NODE; });
+      next.step(new ReplaceStep(at, at + (only ? 2 : 0), new Slice(Fragment.from(node), 0, 0)));
+      apart(at);
     });
-  }
-  // Undo keeps its place in the history in the metadata.
+  });
   Object.assign((next as unknown as { meta: object }).meta, (tr as unknown as { meta: object }).meta);
   next.setTime(tr.time).setSelection(Selection.fromJSON(next.doc, tr.selection.toJSON()));
   if (tr.storedMarks) next.setStoredMarks(tr.storedMarks);

@@ -64,7 +64,7 @@ describe('what the service stores', () => {
     // The size counts here, not the picture.
     const picture = (id: string) => schema.node('image', { src: 'data:image/png;base64,' + id.repeat(3_000_000) });
     const row = schema.node('table_row', null, [schema.node('table_cell', null, [p(picture('B'), schema.text(' and '), picture('C'))])]);
-    const doc = schema.node('doc', null, [p(schema.text('one'), picture('A')), schema.node('table', null, [row]), p(schema.text('end'))]);
+    const doc = schema.node('doc', null, [p(schema.text('one'), picture('A'), picture('D')), schema.node('table', null, [row]), p(schema.text('end'))]);
     let state = EditorState.create({ doc, plugins: [history()] });
     const dispatch = (tr: EditorState['tr']) => {
       const fitted = inSmallSteps(state, tr);
@@ -81,6 +81,32 @@ describe('what the service stores', () => {
     undo(state, dispatch);
     expect(state.doc.eq(doc)).toBe(true);
     expect(undo(state)).toBe(false);
+  });
+
+  it.each(['image', CONTENT_NODE])('keeps neighbors of the type %s apart in Undo and Redo, pasted together or deleted one after the other', type => {
+    const element = (letter: string) => (type === 'image' ? schema.node(type, { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB' + letter.repeat(2_600_000) })
+      : schema.node(type, { provider: 'org.example.sheets', source: 'Sheets', reference: 'a-1', alt: 'Chart', name: 'Chart',
+        takenAt: '2026-12-30T10:00:00.000Z', picture: { png: letter.repeat(2_600_000), width: 1, height: 1, scale: 1 } }));
+    const at = type === 'image' ? 1 : 0;
+    let state = EditorState.create({ doc: schema.node('doc', null, [p(schema.text('end'))]), plugins: [history()] });
+    const apply = (tr: EditorState['tr']) => {
+      const fitted = inSmallSteps(state, tr);
+      expect(refusal(state.doc, fitted.doc, fitted.steps)).toBeNull();
+      state = state.apply(fitted);
+    };
+    const empty = state.doc;
+    apply(state.tr.insert(at, Fragment.from([element('A'), element('B'), element('C')])));
+    const full = state.doc;
+    for (let i = 0; i < 2; i++) {
+      undo(state, apply);
+      expect(state.doc.eq(empty)).toBe(true);
+      redo(state, apply);
+      expect(state.doc.eq(full)).toBe(true);
+    }
+    for (let i = 2; i >= 0; i--) apply(state.tr.delete(at + i, at + i + 1));
+    expect(state.doc.eq(empty)).toBe(true);
+    while (!state.doc.eq(full) && undo(state, apply));
+    expect(state.doc.eq(full)).toBe(true);
   });
 
   it('brings large content of other applications back in steps that each leave a valid document', () => {

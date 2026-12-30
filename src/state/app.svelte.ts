@@ -888,11 +888,12 @@ export class AppState {
       auto: true,
       author: this.services.user,
     });
+    const before = this.editor.state.doc;
     const earlier = docFromJSON(rev.content);
     const restore = replaceDocument(earlier);
     this.editor.run((state, dispatch, view) => restore(state, dispatch && (tr => dispatch(allowReviewDecision(tr))), view));
     // An edit that cannot be stored was not made, and the member was told.
-    if (!this.editor.state.doc.eq(earlier)) return;
+    if (this.editor.state.doc === before && !before.eq(earlier)) return;
     this.rename(rev.title);
     if (this.services.native && !await this.flushSave()) return;
     this.toast('Version restored. Use Undo to go back.');
