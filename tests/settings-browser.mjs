@@ -563,6 +563,26 @@ async function pasting() {
   assert.equal(deepest, 46);
   await page.keyboard.type(' more');
   assert.match(await editor.innerText(), /i more/);
+  // The policy empties the styles of parsed markup in Chromium. Cut and pasted text keeps its formatting all the same.
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Delete');
+  await editor.evaluate(node => {
+    const data = new DataTransfer();
+    data.setData('text/html', '<p>start</p><h2 style="text-align:center">Head</h2><p style="margin-left:36pt;text-indent:18pt;line-height:1.5"><span style="color:Red;font-size:18pt;font-family:Georgia">red</span> <span style="background-color:#b7e1cd">marked</span> <span style="color:inherit;background:transparent">plain</span></p>' +
+      '<table><tr><td style="background-color:rgb(255, 238, 170);color:#d93025">cell</td></tr></table><p>end</p>');
+    node.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+  });
+  const formatting = () => editor.evaluate(node => [...node.querySelectorAll('h2,p,td,span')].map(element => element.tagName + ' ' + (element.getAttribute('style') ?? '') + ' ' + element.textContent));
+  const formatted = await formatting(), all = formatted.join('\n');
+  for (const part of ['H2 text-align:center', 'margin-left:36pt', 'text-indent:18pt', 'line-height:1.5', 'color:rgb(255, 0, 0)', 'font-size:18pt', 'Georgia', 'background-color:rgb(183, 225, 205)', 'TD background-color:rgb(255, 238, 170)', 'color:rgb(217, 48, 37)'])
+    assert.ok(all.replace(/([\w-]+): /g, '$1:').replace(/; /g, ';').includes(part), part + ' in ' + all);
+  assert.equal(await editor.locator('.fp-highlight').allInnerTexts().then(texts => texts.join()), 'marked');
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Control+x');
+  await page.waitForFunction(() => !document.querySelector('.fp-editor').textContent);
+  await page.keyboard.press('Control+v');
+  await page.waitForFunction(() => document.querySelector('.fp-editor').textContent.includes('cell'));
+  assert.deepEqual(await formatting(), formatted);
   console.log('PASS pasted links and pictures take the form that the service stores, and an edit that it would refuse is not made');
 }
 const read = page => page.locator("button[aria-label=\"Grid view\"]").getAttribute("aria-pressed", {timeout:5000});

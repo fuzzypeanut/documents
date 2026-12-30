@@ -6,6 +6,7 @@ import { history, undo, redo } from 'prosemirror-history';
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { normalizeUrl } from '../../src/engine/commands';
 import { schema } from '../../src/model/schema';
+import { plainColor } from '../../src/model/input';
 import { inSmallSteps, refusal, storedSlice, valueStored } from '../../src/model/stored';
 
 const p = (...content: PMNode[]) => schema.node('paragraph', null, content);
@@ -79,6 +80,11 @@ describe('what the service stores', () => {
     undo(state, dispatch);
     expect(state.doc.eq(doc)).toBe(true);
     expect(undo(state)).toBe(false);
+  });
+
+  it('writes the colors of styles as the exports need them', () => {
+    expect(['#D93025', 'rgb(217, 48, 37)', 'rgba(0, 0, 0, 0.5)', 'rgba(0, 0, 0, 0)', 'inherit', 'var(--a)', '', null].map(plainColor))
+      .toEqual(['#d93025', '#d93025', '#808080', null, null, null, null, null]);
   });
 
   it('finds a refused value between equal neighbors', () => {

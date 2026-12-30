@@ -167,6 +167,83 @@ async function paste() {
   }
   console.log('PASS the service stores every paste, and both members go on editing: '+cases.length+' cases');
 
+  // Formatting survives cut, copy, drag and a copy from a page, in what the service stores.
+  {
+    const run=(value,...marks)=>({type:'text',text:value,...(marks.length?{marks}:{})});
+    const mark=(type,attrs)=>({type,...(attrs?{attrs}:{})});
+    const paragraph=(attrs,...content)=>({type:'paragraph',attrs,content});
+    const cell=(background,...content)=>({type:'table_cell',attrs:{background},content});
+    const content={type:'doc',content:[
+      paragraph({},run('Start')),
+      paragraph({style:'h2',align:'center'},run('Heading')),
+      paragraph({align:'justify',indent:36,firstIndent:18,rightIndent:9,lineHeight:1.5,spaceBefore:6,spaceAfter:12},
+        run('red',mark('color',{color:'#d93025'}),mark('fontSize',{size:18})),run(' and '),run('georgia',mark('fontFamily',{family:'Georgia'})),
+        run(' '),run('marked',mark('highlight',{color:'#b7e1cd'}),mark('bold')),run(' '),run('struck',mark('strike'),mark('underline'),mark('italic'))),
+      {type:'bullet_list',attrs:{listStyle:'check'},content:[{type:'list_item',attrs:{checked:true},content:[paragraph({},run('ticked'))]},{type:'list_item',content:[paragraph({align:'right'},run('open'))]}]},
+      {type:'table',content:[{type:'table_row',content:[cell('#ffeeaa',paragraph({align:'right'},run('one',mark('color',{color:'#1a73e8'})))),cell(null,paragraph({},run('two')))]}]},
+      paragraph({},{type:'image',attrs:{src:pictures.png,alt:'Red',width:80,height:40}}),
+      paragraph({},run('End')),
+    ]};
+    const create=async value=>(await call(owner,'/documents','POST',{...payload('Formatting'),content:value})).data.id;
+    // Without the order of marks, which has no meaning.
+    const plain=value=>Array.isArray(value)?value.map(plain):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b?-1:1)
+      .map(([key,entry])=>[key,key==='marks'?plain(entry).sort((a,b)=>a.type<b.type?-1:1):plain(entry)])):value;
+    const stored=async id=>plain((await call(owner,at(id))).data.content.content);
+    const holds=async (id,test,what)=>{
+      let now;
+      for (let attempt=0;attempt<60;attempt++) {
+        now=await stored(id);
+        if (test(now)) return now;
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+      throw new Error(what+': '+JSON.stringify(now).replace(/data:image[^"]+/g,'PICTURE'));
+    };
+    const same=expected=>now=>JSON.stringify(now)===JSON.stringify(expected);
+    const id=await create(content);
+    await opening(owner,id);
+    // One edit, so that the stored form has every default.
+    await type(owner,'.');
+    const before=await holds(id,now=>JSON.stringify(now).includes('End.'),'an edit');
+    await editor(owner).press('Control+a');
+    await owner.keyboard.press('Control+x');
+    await holds(id,now=>!JSON.stringify(now).includes('Heading'),'cut');
+    await owner.keyboard.press('Control+v');
+    await holds(id,same(before),'cut and paste in a document');
+    await editor(owner).press('Control+a');
+    await owner.keyboard.press('Control+c');
+    const other=await create({type:'doc',content:[{type:'paragraph'}]});
+    await opening(owner,other);
+    await editor(owner).click();
+    await owner.keyboard.press('Control+v');
+    await holds(other,same(before),'copy and paste in another document');
+
+    const word=editor(owner).getByText('red',{exact:true}).last(), end=editor(owner).locator('p').last();
+    await word.dblclick();
+    const from=await word.boundingBox(), to=await end.boundingBox();
+    await owner.mouse.move(from.x+from.width/2,from.y+from.height/2);
+    await owner.mouse.down();
+    await owner.mouse.move(from.x+from.width/2+12,from.y+from.height/2+4,{steps:4});
+    await owner.mouse.move(to.x+1,to.y+to.height/2,{steps:8});
+    await owner.mouse.up();
+    await holds(other,now=>now.at(-1).content?.some(node=>node.text?.includes('red') && node.marks?.some(({type,attrs})=>type==='color' && attrs.color==='#d93025') &&
+      node.marks.some(({type,attrs})=>type==='fontSize' && attrs.size===18)),'drag and drop');
+
+    const page='<p>first</p><p style="text-align:right;margin-left:48px"><span style="color:Red;font-size:20px;font-family:Verdana">web</span> <b>bold</b></p><table><tr><td style="background-color:#ffff00">cell</td></tr></table><p>last</p>';
+    await source.route('https://source.test/formatted',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:page}));
+    const web=await create({type:'doc',content:[{type:'paragraph'}]});
+    await opening(owner,web);
+    await source.bringToFront();
+    await source.goto('https://source.test/formatted');
+    await source.keyboard.press('Control+a');
+    await source.keyboard.press('Control+c');
+    await owner.bringToFront();
+    await editor(owner).click();
+    await owner.keyboard.press('Control+v');
+    const pasted=JSON.stringify(await holds(web,now=>JSON.stringify(now).includes('last'),'a copy from a page'));
+    for (const part of ['"align":"right"','"color":"#ff0000"','"size":15','"family":"Verdana"','"type":"bold"','"background":"#ffff00"']) assert.ok(pasted.includes(part),part+' in '+pasted);
+    console.log('PASS cut, copy, drag and a copy from a page keep the formatting');
+  }
+
   // Pictures that are too large for one request together come back with Undo, and from the version history.
   {
     const id=await start();

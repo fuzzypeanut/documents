@@ -1,4 +1,5 @@
 import { inertMarkup } from '../model/input';
+import { styledParser } from './styles';
 /**
  * EditorController: owns the ProseMirror view and exposes a small, framework-neutral API.
  * The Svelte UI talks to the editor only through this class and the commands in ./commands.
@@ -100,6 +101,7 @@ export class EditorController {
         this.view.updateState(state);
         opts.onTransaction?.(tr, state);
       },
+      clipboardParser: styledParser,
       transformPastedHTML: html => {
         const template = document.createElement('template');
         try { template.content.append(inertMarkup(html)); } catch { return ''; }
