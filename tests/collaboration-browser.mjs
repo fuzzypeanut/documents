@@ -354,6 +354,63 @@ async function paste() {
     console.log('PASS large pictures of another application come back with Undo while another member types');
   }
 
+  // Such an edit of many pictures goes out in several requests. The history has the state from before the first one, also
+  // when the page closes at once.
+  {
+    const many=await owner.evaluate(()=>Array.from({length:40},()=>{
+      const canvas=Object.assign(document.createElement('canvas'),{width:200,height:200}), context=canvas.getContext('2d'), image=context.createImageData(200,200);
+      for (let at=0;at<image.data.length;at++) image.data[at]=at%4===3?255:Math.random()*256;
+      context.putImageData(image,0,0);
+      return canvas.toDataURL('image/png');
+    }));
+    const count=text=>text.match(/data:image\/png;base64,iVBOR/g)?.length ?? 0;
+    const content=async (id,query='')=>JSON.stringify((await call(peer,at(id)+query)).data.content);
+    const stored=async (id,pictures)=>{
+      for (let attempt=0;attempt<120;attempt++) {
+        if (count(await content(id))===pictures) return;
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+      throw new Error(pictures+' pictures are not stored');
+    };
+    for (const [amount,restoring] of [[20,false],[20,true],[40,false],[40,true]]) {
+      const id=(await call(owner,'/documents','POST',{title:'Many pictures',content:{type:'doc',
+        content:many.slice(0,amount).map(src=>({type:'paragraph',content:[{type:'image',attrs:{src}}]}))}})).data.id;
+      await grant(owner,id,'editor');
+      await opening(owner,id);
+      // The first edit gets a copy of these pictures. The next regular copy is five minutes later.
+      await editor(owner).press('Control+End');
+      await owner.keyboard.type('new');
+      await saved(owner);
+      await event(cases.findIndex(([name])=>name==='PNG'));
+      await stored(id,amount+1);
+      await owner.waitForTimeout(1000);
+      if (restoring) {
+        await owner.getByRole('button',{name:'Version history'}).click();
+        await owner.locator('.rev-main').last().click();
+        await owner.getByRole('button',{name:/^Restore/}).first().click();
+        await saved(owner);
+        await stored(id,amount);
+      } else {
+        await editor(owner).press('Control+a');
+        await owner.keyboard.press('Delete');
+        await stored(id,0);
+      }
+      await owner.goto(workspace);
+      const versions=(await call(owner,at(id)+'&history=true')).data.items;
+      const counts=[];
+      for (const {version} of versions) counts.push(count(await content(id,'&revision='+version)));
+      assert.ok(counts.includes(amount+1),'the history has all pictures, and not only '+counts);
+      await opening(owner,id);
+      await owner.getByRole('button',{name:'Version history'}).click();
+      await owner.locator('.rev-main').nth(counts.indexOf(amount+1)).click();
+      await owner.waitForFunction(pictures=>document.querySelectorAll('.preview-page canvas[data-ready=true]').length===pictures,amount+1,{timeout:60_000});
+      await owner.getByRole('button',{name:/^Restore/}).first().click();
+      await stored(id,amount+1);
+      await saved(owner);
+      console.log('PASS the history has all '+(amount+1)+' pictures from before '+(restoring?'an earlier version was restored':'everything was deleted')+', and the page can close at once');
+    }
+  }
+
   // What a member types is refused in the dialog, or taken back with a notice.
   const id=await start();
   await owner.keyboard.press('Control+k');

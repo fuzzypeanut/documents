@@ -178,6 +178,15 @@ function withoutPictures(content: Fragment): Fragment {
   return Fragment.fromArray(removed && !nodes.length ? [standIn()] : nodes);
 }
 
+/** Whether an edit removes pictures or content of other applications, also those that it puts back at once. */
+export function removesPictures(tr: Transaction): boolean {
+  return tr.steps.some((step, i) => {
+    let found = false;
+    if (step instanceof ReplaceStep && step.to > step.from) tr.docs[i].nodesBetween(step.from, step.to, node => { found ||= isPicture(node); });
+    return found;
+  });
+}
+
 /**
  * The same edit with a step for each picture and each content of another application where one step, or the step that takes it
  * back, would be too large for a request: several pictures pasted or deleted together, or an earlier version. Undo and Redo are

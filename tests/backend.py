@@ -225,10 +225,10 @@ def test():
 def versions(id):
     return [item["version"] for item in request(id=id, params={"history":"true"})["items"]]
 
-def push(id, *steps, who=actor, expected=200, client={}):
+def push(id, *steps, who=actor, expected=200, client={}, **more):
     path = "collaboration/" + id
     position = request(id=id, who=who)["collaborationVersion"]
-    fields = dict(schemaVersion=2, version=position, clientId=client.setdefault(who, str(uuid4())), steps=steps)
+    fields = dict(schemaVersion=2, version=position, clientId=client.setdefault(who, str(uuid4())), steps=steps, **more)
     return request("POST", path=path, fields=fields, who=who, expected=expected)
 
 def typed(words, *marks):
@@ -266,6 +266,14 @@ def history():
     items = request(id=id, params={"history":"true"})["items"]
     assert [(item["version"], item["actorId"]) for item in items] == [(27, other), (23, actor), (21, actor), (1, actor)]
     write("history-id", id)
+    # An editor asks for a copy before an edit that goes on in the next request.
+    parts = request("POST", fields={"title":"Parts","content":page("First")}, expected=201)["id"]
+    push(parts, typed("a"))
+    push(parts, typed("b"))
+    push(parts, {"stepType":"replace","from":1,"to":2}, keep=True)
+    push(parts, {"stepType":"replace","from":1,"to":2})
+    assert versions(parts) == [5, 3, 1]
+    assert request(id=parts, params={"revision":3})["content"] == page("baFirst")
     print("PASS the history keeps what a change replaces, without a copy for every edit")
 
 def removed_at_once():
@@ -607,6 +615,18 @@ def bounds():
     answers = together("exports", [("GET", f"export/chunk?id={export['id']}&seq=0", None)] * 12, {200}, {200})
     part = base64.b64decode(json.loads(answers[0][1])["data"])
     assert export["chunks"] == 1 and json.loads(part) == {**json.loads(bundle), "title":json.loads(part)["title"], "comments":[]}
+    # Content of another application is in files of version 2, which earlier releases refuse.
+    element = {"type":"inserted_content","attrs":{"provider":"org.example.sheets","source":"Sheets","reference":"a-1","live":True,"alt":"Our costs"}}
+    status, answer = imported(json.dumps(dict(format="fuzzypeanut-document", formatVersion=2, title="Inserted", content={"type":"doc","content":[element]})).encode())
+    assert status == 201, answer
+    inserted = json.loads(answer)["reference"]["id"]
+    status, answer = send("POST", "exports", json.dumps(dict(id=inserted, contentType="application/vnd.fuzzypeanut.document+json")).encode())
+    assert status == 201, answer
+    status, answer = send("GET", f"export/chunk?id={json.loads(answer)['id']}&seq=0")
+    assert status == 200, answer
+    file = json.loads(base64.b64decode(json.loads(answer)["data"]))
+    assert file["formatVersion"] == 2 and file["content"]["content"][0]["attrs"].items() >= element["attrs"].items()
+    print("PASS a file with content of another application keeps it and has version 2")
     # Numbers that grow when PostgreSQL writes them out.
     number = lambda text: ('{"title":"Number","content":{"type":"doc","content":[{"type":"paragraph","attrs":{"indent":%s}}]}}' % text).encode()
     assert send("POST", "documents", number("0e-16000"))[0] == 400
