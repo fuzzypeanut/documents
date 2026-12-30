@@ -5,6 +5,13 @@ const MAX_SOURCE = 51_000_000;
 /** Also the most that the width and height on the page can be. */
 const MAX_SIDE = 10_000;
 
+/** The bytes of base64 text. A loop is many times faster here than Uint8Array.from with a function. */
+export function bytesOf(base64: string): Uint8Array<ArrayBuffer> {
+  const text = atob(base64), bytes = new Uint8Array(text.length);
+  for (let at = 0; at < text.length; at++) bytes[at] = text.charCodeAt(at);
+  return bytes;
+}
+
 export interface Converted { src: string; width: number; height: number; across: number }
 
 /** Reads a picture. Null for one that is damaged or too large. */
@@ -25,7 +32,7 @@ export async function convert(source: Blob | string, limit: number,
   if (typeof source === 'string') {
     const [, type, data] = /^data:(image\/[a-z]+);base64,([a-z0-9+/]+=*)$/i.exec(source) ?? [];
     if (!data) return null;
-    try { source = new Blob([Uint8Array.from(atob(data), byte => byte.charCodeAt(0))], { type: type.toLowerCase() }); } catch { return null; }
+    try { source = new Blob([bytesOf(data)], { type: type.toLowerCase() }); } catch { return null; }
   }
   const image = await decode(source);
   if (!image) return null;

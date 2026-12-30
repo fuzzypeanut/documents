@@ -1,5 +1,5 @@
 import { Fragment, type Node as PMNode } from 'prosemirror-model';
-import { convert, decode, type Converted } from './convert';
+import { bytesOf, convert, decode, type Converted } from './convert';
 import { docFromJSON, docToJSON, type DocContentJSON } from './document';
 import { imageSourceAllowed } from './input';
 import { pictureStored, storedContent } from './stored';
@@ -7,7 +7,7 @@ import { pictureStored, storedContent } from './stored';
 export async function bitmap(source: string): Promise<ImageBitmap | null> {
   if (!imageSourceAllowed(source) || !source.startsWith('data:image/png;base64,')) return null;
   try {
-    return await decode(new Blob([Uint8Array.from(atob(source.slice('data:image/png;base64,'.length)), byte => byte.charCodeAt(0))], { type: 'image/png' }));
+    return await decode(new Blob([bytesOf(source.slice('data:image/png;base64,'.length))], { type: 'image/png' }));
   } catch { return null; }
 }
 
@@ -132,7 +132,12 @@ export function pictureShare(sizes: number[], room: number): number {
 
 /** An imported document as the service stores it, small enough for one request together with its comments. */
 export async function storedImport(source: DocContentJSON, comments: unknown = [], noted: string[] = []): Promise<{ content: DocContentJSON; warnings: string[] }> {
-  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+  // Pictures are counted by their length, since writing and encoding megabytes of them would hold up the page.
+  const bytes = (value: unknown) => {
+    let pictures = 0;
+    const text = JSON.stringify(value, (key, field) => key === 'src' && typeof field === 'string' && field.startsWith('data:image/png;base64,') ? (pictures += field.length, '') : field);
+    return pictures + new TextEncoder().encode(text).length;
+  };
   const doc = docFromJSON(source);
   let { content, left, smaller, blurred } = await storedPictures(storedContent(doc.content));
   const sizes: number[] = [];

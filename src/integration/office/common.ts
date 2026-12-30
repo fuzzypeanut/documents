@@ -93,6 +93,8 @@ export type ImageBudget = { count:number; pixels:number; encodedBytes:number; fi
 /** All pictures together. Each one is decoded, made smaller and given back before the next one. */
 const MAX_PIXELS=160_000_000;
 const MAX_ENCODED=20*1024*1024;
+/** What different pictures have together. The document has less room in the end, so more would only take time. */
+const TOGETHER=6*1024*1024;
 /** Every picture can have this much, however small its file is. */
 const LEAST_ENCODED=40_000;
 
@@ -102,7 +104,7 @@ async function encodedLimit(zip:Package,budget:ImageBudget,size:number) {
     budget.files=0;
     for (const file of zip.file(/\.(png|jpe?g)$/i)) budget.files+=(await file.async('uint8array')).length;
   }
-  const share=Math.max(LEAST_ENCODED,Math.floor(.75*MAX_ENCODED*size/budget.files));
+  const share=Math.max(LEAST_ENCODED,Math.floor(TOGETHER*size/budget.files));
   const room=MAX_ENCODED-budget.encodedBytes;
   return Math.min(EDIT_PICTURE,share<=room/2?share:Math.max(LEAST_ENCODED,Math.floor(room/4)));
 }

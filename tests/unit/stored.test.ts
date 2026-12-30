@@ -7,7 +7,7 @@ import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { normalizeUrl } from '../../src/engine/commands';
 import { docFromJSON, docToJSON } from '../../src/model/document';
 import { schema } from '../../src/model/schema';
-import { plainColor } from '../../src/model/input';
+import { imageSourceAllowed, plainColor } from '../../src/model/input';
 import { BLURRED_PICTURES, pictureShare, SMALLER_PICTURES, storedImport } from '../../src/model/raster';
 import { inSmallSteps, MAX_PICTURE, refusal, storedSlice, valueStored } from '../../src/model/stored';
 
@@ -60,6 +60,13 @@ describe('an imported document in one request', () => {
 });
 
 describe('what the service stores', () => {
+  it('allows the same picture addresses as one expression for all of them', () => {
+    const whole = /^data:image\/(?:(?:png|jpeg|gif|webp|avif|svg\+xml);base64,[a-z0-9+/]+=*|svg\+xml;utf8,[a-z0-9%!'()*._~-]+)$/i;
+    const heads = ['data:image/png;base64,', 'DATA:image/JPEG;Base64,', 'data:image/svg+xml;base64,', 'data:image/svg+xml;utf8,', 'data:image/bmp;base64,', 'data:text/html;base64,', ' data:image/png;base64,', 'https://a.test/', ''];
+    const tails = ['', 'QUJD', 'aZ09+/==', 'QUJD=x', 'QU JD', 'QUJD\n', '=', "%3Csvg'()*._~-", '<svg>', 'QUJDK', 'ſ'];
+    for (const head of heads) for (const tail of tails) expect([head + tail, imageSourceAllowed(head + tail)]).toEqual([head + tail, whole.test(head + tail)]);
+  });
+
   it('has the same answer as the service for every shared example', () => {
     const examples = JSON.parse(readFileSync(join(process.cwd(), 'backend/stored-values.json'), 'utf8'));
     const differ = examples.filter(({ kind, key, value, repeat, stored }: any) => valueStored(kind, key, repeat ? value + 'é'.repeat(repeat) : value) !== stored);

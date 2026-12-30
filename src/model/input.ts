@@ -4,8 +4,10 @@ import { PAPER_SIZES, validateMargins, type PageSetup } from './page';
 export const MAX_IMPORT_BYTES = 24 * 1024 * 1024;
 
 export function imageSourceAllowed(source: unknown): source is string {
-  return typeof source === 'string' && source.length <= 21 * 1024 * 1024 &&
-    /^data:image\/(?:(?:png|jpeg|gif|webp|avif|svg\+xml);base64,[a-z0-9+/]+=*|svg\+xml;utf8,[a-z0-9%!'()*._~-]+)$/i.test(source);
+  if (typeof source !== 'string' || source.length > 21 * 1024 * 1024) return false;
+  const base64 = /^data:image\/(?:png|jpeg|gif|webp|avif|svg\+xml);base64,/i.exec(source);
+  // Without the i flag the long part is checked much faster.
+  return base64 ? /^[A-Za-z0-9+/]+=*$/.test(source.slice(base64[0].length)) : /^data:image\/svg\+xml;utf8,[a-z0-9%!'()*._~-]+$/i.test(source);
 }
 
 export function colorAllowed(value: unknown): value is string {
