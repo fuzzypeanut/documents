@@ -25,7 +25,10 @@ async function paste(page: Page, html: string, text = 'text', picture = false) {
     data.setData('text/html', html);
     data.setData('text/plain', text);
     if (picture) data.items.add(new File([Uint8Array.from(atob(picture), (c) => c.charCodeAt(0))], 'cells.png', { type: 'image/png' }));
-    document.querySelector('.fp-editor')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+    // Firefox gives an event that a script makes no data.
+    Object.defineProperty(event, 'clipboardData', { value: data });
+    document.querySelector('.fp-editor')!.dispatchEvent(event);
   }, { html, text, picture: picture ? PIXEL : '' });
 }
 
@@ -143,10 +146,12 @@ test('pictures in pasted markup are stored as PNG, and others are left out with 
   await expect(page.getByText('3 pictures were left out.', { exact: false })).toBeVisible();
   const images = ((await docJSON(page)) as Json).content!.flatMap((p) => p.content ?? []).filter((n) => n.type === 'image').map((n) => n.attrs);
   expect(images).toHaveLength(3);
-  for (const { src, alt, width, wrap } of images) {
+  for (const { src, alt, wrap } of images) {
     expect(src).toMatch(/^data:image\/png;base64,iVBOR/);
-    expect([alt.length <= 2048, width, wrap]).toEqual([true, null, 'inline']);
+    expect([alt.length <= 2048, wrap]).toEqual([true, 'inline']);
   }
+  // The width of the markup is not valid. A picture that is made anew gets its own size, and a small PNG stays as it is.
+  expect(images.map(({ width, height }) => [width, height])).toEqual([[30, 20], [30, 20], [null, null]]);
   await expect(page.locator('.fp-editor .fp-image canvas')).toHaveCount(3);
 });
 
