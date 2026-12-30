@@ -3,9 +3,7 @@ import { AllSelection, TextSelection, type Command, type EditorState } from 'pro
 import type { Node as PMNode } from 'prosemirror-model';
 import type { Mappable } from 'prosemirror-transform';
 import { schema } from '../model/schema';
-
-/** The limit of contracts/text-assistant-v1.md in the platform. */
-const MAX_BYTES = 65_536;
+import { isAssistantText } from '../../../sdk-typescript/src/text-assistant';
 
 export interface Passage { from: number; to: number; text: string; /** Whether a part has formatting that the rest does not have. */ mixed: boolean }
 
@@ -26,7 +24,8 @@ export function selectedPassage(state: EditorState): Passage | string {
   const from = first.from + whole.length - whole.trimStart().length;
   const text = passageText(whole);
   if (!text) return 'Select text within one paragraph to rewrite it.';
-  if (new TextEncoder().encode(text).length > MAX_BYTES) return 'This text is too long to rewrite. Select a smaller part.';
+  // Nothing but its length can be wrong with it now.
+  if (!isAssistantText(text)) return 'This text is too long to rewrite. Select a smaller part.';
   return { from, to: from + whole.trim().length, text, mixed: parts.some(({ node }) => !node.sameMarkup(first.node)) };
 }
 

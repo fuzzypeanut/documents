@@ -452,7 +452,7 @@ dependencies = [
 [[package]]
 name = "fp-office-provider"
 version = "0.1.0"
-source = "git+https://github.com/fuzzypeanut/fuzzypeanut?rev=9cf0aeed525c11fa3f6ce1b92905ac2cc0756e5f#9cf0aeed525c11fa3f6ce1b92905ac2cc0756e5f"
+source = "git+https://github.com/fuzzypeanut/fuzzypeanut?rev=a9b8e2acde52701bbca9529b254543f4fab110c7#a9b8e2acde52701bbca9529b254543f4fab110c7"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -549,7 +549,7 @@ dependencies = [
 [[package]]
 name = "fuzzypeanut-sdk"
 version = "0.1.2"
-source = "git+https://github.com/fuzzypeanut/fuzzypeanut?rev=9cf0aeed525c11fa3f6ce1b92905ac2cc0756e5f#9cf0aeed525c11fa3f6ce1b92905ac2cc0756e5f"
+source = "git+https://github.com/fuzzypeanut/fuzzypeanut?rev=a9b8e2acde52701bbca9529b254543f4fab110c7#a9b8e2acde52701bbca9529b254543f4fab110c7"
 dependencies = [
  "base64 0.22.1",
  "reqwest",

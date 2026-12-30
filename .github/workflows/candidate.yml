@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   candidate:
-    uses: fuzzypeanut/fuzzypeanut/.github/workflows/plugin-candidate.yml@9cf0aeed525c11fa3f6ce1b92905ac2cc0756e5f
+    uses: fuzzypeanut/fuzzypeanut/.github/workflows/plugin-candidate.yml@a9b8e2acde52701bbca9529b254543f4fab110c7
     with:
       plugin: org.fuzzypeanut.documents
       version: 1.0.0-dev.1000${{ github.run_number }}  # never the version of the pinned platform's own build
