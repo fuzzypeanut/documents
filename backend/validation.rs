@@ -156,13 +156,27 @@ fn content_table(value: &Tree) -> bool {
     serde_json::to_vec(value).is_ok_and(|text| text.len() <= MAX_CONTENT_TABLE)
 }
 
+/// The rules of the reader in the SDK (content.ts): only parts that draw the picture, so no text or metadata, and nothing after the end.
+fn plain_png(file: &[u8]) -> bool {
+    let (mut at, mut data) = (8, false);
+    loop {
+        let Some(length) = file.get(at..at + 4).map(|bytes| u32::from_be_bytes(bytes.try_into().expect("four bytes")) as usize) else { return false; };
+        let Some(name) = file.get(at + 4..at + 8) else { return false; };
+        if ![b"IHDR",b"PLTE",b"tRNS",b"cHRM",b"gAMA",b"iCCP",b"sBIT",b"sRGB",b"bKGD",b"pHYs",b"IDAT",b"IEND"].iter().any(|one| &one[..] == name) { return false; }
+        data |= name == b"IDAT";
+        at += length + 12;
+        if at > file.len() { return false; }
+        if name == b"IEND" { return data && at == file.len(); }
+    }
+}
+
 fn content_picture(value: &Tree) -> bool {
     if !value.as_object().is_some_and(|fields| fields.len() == 4) || !number(&value["scale"], 1.0, 4.0) { return false; }
     let (Some(png), Some(width), Some(height)) = (value["png"].as_str(), value["width"].as_u64(), value["height"].as_u64()) else { return false; };
     if png.len() > MAX_CONTENT_PICTURE.div_ceil(3) * 4 { return false; }
     base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).is_ok_and(|file| {
         let size = |at: usize| file.get(at..at + 4).map(|bytes| u64::from(u32::from_be_bytes(bytes.try_into().expect("four bytes"))));
-        file.len() <= MAX_CONTENT_PICTURE && file.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")
+        file.len() <= MAX_CONTENT_PICTURE && file.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR") && plain_png(&file)
             && (size(16), size(20)) == (Some(width), Some(height))
             && (1..=8192).contains(&width) && (1..=8192).contains(&height) && width * height <= 16_000_000
     })
@@ -408,8 +422,12 @@ mod tests {
             document(&Tree::parse(serde_json::json!({"type":"doc","content":nodes}).to_string().as_bytes()).unwrap())
         };
         let live = r#"{"live":true,"name":null,"takenAt":null,"table":null}"#;
+        let part = |name: &[u8; 4], body: &[u8]| [&(body.len() as u32).to_be_bytes()[..], name, body, &[0; 4]].concat();
         let png = |width: u32| {
-            let file = [&b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..], &width.to_be_bytes(), &20_u32.to_be_bytes(), b"rest"].concat();
+            let file = [&b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..], &width.to_be_bytes(), &20_u32.to_be_bytes(), &[0; 9], &part(b"IDAT", b"data"), &part(b"IEND", b"")].concat();
+            assert!(plain_png(&file));
+            for wrong in [&file[..file.len() - 12], &file[..file.len() - 1], &[&file[..], b"more"].concat(), &[&file[..33], &part(b"tEXt", b"a"), &file[33..]].concat(),
+                &[&file[..33], &u32::MAX.to_be_bytes(), &file[37..]].concat()] { assert!(!plain_png(wrong)); }
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, file)
         };
         let picture = |fields: &str, width| format!(r#"{{"table":null,"picture":{{"png":"{}",{fields}}}}}"#, png(width));

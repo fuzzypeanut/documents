@@ -8,10 +8,12 @@
     children: Snippet;
     actions?: Snippet;
     width?: number;
+    /** The id of text that is read out when the dialog opens. */
+    describedby?: string;
     /** Submits on Enter inside inputs. */
     onsubmit?: () => void;
   }
-  let { title, onclose, children, actions, width = 520, onsubmit }: Props = $props();
+  let { title, onclose, children, actions, width = 520, describedby, onsubmit }: Props = $props();
   let dialog: HTMLElement | undefined = $state();
   const previouslyFocused = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
 
@@ -48,7 +50,7 @@
 </script>
 
 <div class="fp-scrim" role="presentation" onmousedown={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="fp-editor-dialog" role="dialog" aria-modal="true" aria-label={title} bind:this={dialog} style:width="min({width}px, 100%)" {onkeydown} tabindex="-1">
+  <div class="fp-editor-dialog" role="dialog" aria-modal="true" aria-label={title} aria-describedby={describedby} bind:this={dialog} style:width="min({width}px, 100%)" {onkeydown} tabindex="-1">
     <div class="fp-editor-dialog-head">
       <h2>{title}</h2>
       <button type="button" class="fp-icon-btn fp-icon-btn-round" aria-label="Close" onclick={onclose}><X size={20} /></button>

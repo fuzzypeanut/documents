@@ -15,14 +15,15 @@ import { imageSourceAllowed } from '../model/input';
  * Application state and the workflows that tie the editor to the integration services
  * (open/save/autosave, comments, versions, import/export, printing, clipboard).
  */
-import { flushSync } from 'svelte';
+import { flushSync, tick } from 'svelte';
 import { TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
 import type { Node as PMNode } from 'prosemirror-model';
 import { EditorController } from '../engine/editor';
 import type { PaginationState } from '../engine/pagination';
 import { addCommentMark, commentIdsAt, insertImage, removeCommentMark, replaceDocument, setMark, setParagraphAttrs } from '../engine/commands';
 import { insertContent, selectedContent, setContent } from '../engine/commands';
-import { ContentSources, isContent, problemText, readingText, type Reading } from '../engine/contentSources';
+import type { ContentAction } from '../engine/contentView';
+import { ContentSources, isContent, problemText, readingText, type Reading } from '../../../sdk-typescript/src/content-sources';
 import { CONTENT_NODE, fixedCopy, type InsertedContent } from '../model/content';
 import { withoutContent } from '../model/plainContent';
 import type { Content, ContentProvider } from '../../../sdk-typescript/src/content';
@@ -265,6 +266,7 @@ export class AppState {
       spellcheck: this.spellcheck,
       nativeImages: this.services.native,
       contents: this.contents,
+      onContentAction: this.services.content && this.contentAction,
       reviewTransaction: (state, transaction) => {
         const reviewed = reviewTransaction(state, transaction, this.mode, this.services.user.id);
         if (!reviewed) this.toast(this.mode === 'suggesting' ? unsupportedSuggestion :
@@ -1055,6 +1057,15 @@ export class AppState {
 
   /* ------------------------------------------ content of other applications */
 
+  readonly contentAction: ContentAction = (action, element) => void (action === 'open' ? this.openSource(element) : this.refreshContent(false, element));
+
+  /** Returns to the text when a menu item, the picker or a dialog that had the focus is gone. */
+  private refocus() {
+    void tick().then(() => {
+      if (!document.activeElement || document.activeElement === document.body) this.editor?.focus();
+    });
+  }
+
   private askContent(request: ContentRequest) {
     this.dialog = { kind: 'content', data: { request } };
   }
@@ -1067,7 +1078,7 @@ export class AppState {
     const stop = (text?: string) => {
       place();
       if (text) this.toast(text, 'error');
-      else editor.focus();
+      this.refocus();
     };
     let choice: Awaited<ReturnType<typeof host.pick>>;
     try {
@@ -1089,11 +1100,13 @@ export class AppState {
       cancel: () => stop(),
       submit: ({ live, alt, width }) => {
         const at = place();
-        if (!at) return this.toast('Nothing was inserted, because the document can no longer be changed here.', 'error');
+        if (!at) {
+          this.refocus();
+          return this.toast('Nothing was inserted, because the document can no longer be changed here.', 'error');
+        }
         const element = { interface: 'fp.content.provider', major: 1, provider: provider.pluginId, source: provider.name, reference, alt, width } as const;
         const attrs: InsertedContent = live ? { ...element, live, name: null, takenAt: null, outdated: false, table: null, picture: null } : { ...element, ...fixedCopy(content) };
-        editor.view.dispatch(editor.state.tr.setSelection(at));
-        if (!this.run(insertContent(attrs))) this.toast('Nothing was inserted. A document can have at most 50 tables and pictures from other applications.', 'error');
+        if (!this.run(insertContent(attrs, at))) this.toast('Nothing was inserted. A document can have at most 50 tables and pictures from other applications.', 'error');
       },
     });
   }
@@ -1105,11 +1118,13 @@ export class AppState {
     const place = editor.hold();
     this.askContent({
       mode, source: element.source, content, live: false, alt: element.alt, width: element.width,
-      cancel: () => { place(); editor.focus(); },
+      cancel: () => { place(); this.refocus(); },
       submit: ({ alt, width }) => {
         const at = place()?.from;
         const attrs = { ...element, alt, width, ...(content && fixedCopy(content)) };
-        if (at === undefined || !this.run(setContent(at, element.reference, attrs))) this.toast('Nothing was changed, because the content is no longer there.', 'error');
+        const changed = at !== undefined && this.run(setContent(at, element.reference, attrs));
+        this.refocus();
+        if (!changed) this.toast('Nothing was changed, because the content is no longer there.', 'error');
         else if (mode !== 'edit') this.toast(mode === 'refresh' ? 'Content refreshed.' : 'A fixed copy was stored.');
       },
     });
@@ -1121,9 +1136,9 @@ export class AppState {
   }
 
   /** Reads the selected content again. A fixed copy changes only after the member has seen who can read it. */
-  async refreshContent(fix = false) {
-    const element = this.ed && selectedContent(this.ed)?.element;
+  async refreshContent(fix = false, element = this.ed && selectedContent(this.ed)?.element) {
     if (!element) return;
+    this.refocus();
     if (element.live && !fix) {
       const reading = await this.contents.refresh(element);
       return this.toast(isContent(reading) ? 'Content refreshed.' : problemText(reading), isContent(reading) ? 'info' : 'error');
@@ -1135,14 +1150,13 @@ export class AppState {
     if (this.ed && selectedContent(this.ed)?.element === element) this.changeContent(fix ? 'fix' : 'refresh', element, content);
   }
 
-  async openSource() {
-    const element = this.ed && selectedContent(this.ed)?.element;
+  async openSource(element = this.ed && selectedContent(this.ed)?.element) {
     if (!element || !this.services.content || !await this.flushSave()) return;
     try {
       if (!await this.services.content.open(element.provider, element.reference)) this.toast('The source is not available.', 'error');
     } catch {
       // Saving took so long that the browser no longer counts the click.
-      this.toast('Everything is saved. Open the source again.', 'info', { label: 'Open', run: () => void this.openSource() });
+      this.toast('Everything is saved. Open the source again.', 'info', { label: 'Open', run: () => void this.openSource(element) });
     }
   }
 

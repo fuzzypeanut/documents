@@ -49,13 +49,22 @@ async function insert(page: Page, reference = 'small', from = 'Figures') {
   await menu(page, 'Insert', 'From another application', from);
   await expect(page.getByRole('dialog', { name: 'Insert from ' + from })).toBeVisible();
 }
+/** Inserts it and selects it. */
+async function placed(page: Page) {
+  const before = await page.locator('.fp-content').count();
+  await page.getByRole('button', { name: 'Insert', exact: true }).last().click();
+  await expect(page.locator('.fp-content')).toHaveCount(before + 1);
+  // What is typed next is behind the element.
+  expect(await page.evaluate(() => (window as any).fpDocs.ed.selection.empty)).toBe(true);
+  await page.locator('.fp-content').last().click({ position: { x: 5, y: 5 } });
+}
 const elements = async (page: Page) => (await docJSON(page)).content.filter((node: any) => node.type === 'inserted_content');
 
 test('a fixed copy has real header cells, one name and stays after a refresh', async ({ page }) => {
   await insert(page);
   await expect(page.getByRole('dialog')).toContainText('Everybody who can read this document sees this content');
   await expect(page.getByRole('radio', { name: 'Fixed copy' })).toBeChecked();
-  await page.getByRole('button', { name: 'Insert', exact: true }).last().click();
+  await placed(page);
   const group = page.getByRole('group', { name: 'Table from Figures: Budget' });
   await expect(group.getByRole('columnheader')).toHaveText(['Item', 'Price']);
   await expect(page.getByRole('toolbar', { name: 'Inserted content' })).toBeVisible();
@@ -82,7 +91,7 @@ test('live content shows nothing without access and becomes fixed only as a new 
   await insert(page);
   await page.getByRole('radio', { name: 'Live content' }).check();
   await page.getByRole('textbox', { name: /^Description/ }).fill('Our budget');
-  await page.getByRole('button', { name: 'Insert', exact: true }).last().click();
+  await placed(page);
   await expect(page.getByRole('cell', { name: 'Row 1' })).toBeVisible();
   expect(JSON.stringify(await elements(page))).not.toMatch(/Budget"|Row 1/);
   await page.evaluate(() => { (window as any).provider.access = false; });
@@ -97,7 +106,7 @@ test('live content shows nothing without access and becomes fixed only as a new 
 
 test('a long table goes over several pages, with its headers and without a cut row', async ({ page }) => {
   await insert(page, 'long');
-  await page.getByRole('button', { name: 'Insert', exact: true }).last().click();
+  await placed(page);
   await expect.poll(() => pageCount(page)).toBeGreaterThan(2);
   const cut = () => page.evaluate(() => {
     const pages = [...document.querySelectorAll('.fp-page')].map((one) => one.getBoundingClientRect());
@@ -117,21 +126,21 @@ test('a long table goes over several pages, with its headers and without a cut r
 
 test('a picture is drawn under the policy of the Shell, and markup of a provider is only text', async ({ page }) => {
   await insert(page, 'picture');
-  await page.getByRole('button', { name: 'Insert', exact: true }).last().click();
+  await placed(page);
   const canvas = page.locator('.fp-content canvas');
   await expect(canvas).toHaveAttribute('data-ready', 'true');
   expect(await canvas.evaluate((one: HTMLCanvasElement) => [...one.getContext('2d')!.getImageData(5, 5, 1, 1).data])).toEqual([255, 0, 0, 255]);
   expect((await canvas.boundingBox())!.width).toBeCloseTo(200, 0);
   await page.keyboard.press('ArrowRight');
   await insert(page, '', 'Other');
-  await page.getByRole('button', { name: 'Insert', exact: true }).last().click();
+  await placed(page);
   await expect(page.locator('.fp-content td')).toHaveText('<script>alert(1)</script><a href="https://example.org">x</a>');
   await expect(page.locator('.fp-content script, .fp-content a, .fp-content img')).toHaveCount(0);
 });
 
 test('copy and paste keep the element, with real keys', async ({ page }) => {
   await insert(page);
-  await page.getByRole('button', { name: 'Insert', exact: true }).last().click();
+  await placed(page);
   await expect(page.locator('.fp-content')).toHaveCount(1);
   await page.keyboard.press(MOD + '+c');
   await page.keyboard.press('ArrowRight');
@@ -143,7 +152,7 @@ test('copy and paste keep the element, with real keys', async ({ page }) => {
 
 test('the source opens from the toolbar', async ({ page }) => {
   await insert(page);
-  await page.getByRole('button', { name: 'Insert', exact: true }).last().click();
+  await placed(page);
   await page.getByRole('button', { name: 'Open in Figures' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).provider.opened)).toEqual(['small']);
 });

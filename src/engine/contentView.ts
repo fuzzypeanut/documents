@@ -4,21 +4,33 @@ import type { NodeView } from 'prosemirror-view';
 import type { ContentPicture, ContentTable } from '../../../sdk-typescript/src/content';
 import { contentName, pictureSource, pictureWidth, tableSpec, type InsertedContent } from '../model/content';
 import { MAX_CONTENT_SIDE, bitmap } from '../model/raster';
-import { asOf, isContent, readingText, type ContentSources } from './contentSources';
+import { asOf, isContent, readingText, type ContentSources } from '../../../sdk-typescript/src/content-sources';
+
+/** For readers: they cannot select the element with the keyboard. */
+export type ContentAction = (action: 'refresh' | 'open', element: InsertedContent) => void;
 
 export class ContentView implements NodeView {
   readonly dom = document.createElement('div');
   private body: HTMLElement | undefined;
   private readonly note = document.createElement('p');
+  /** Shown only where the document cannot be changed (document.css). */
+  private readonly actions = document.createElement('div');
   private drawn: ContentTable | ContentPicture | undefined;
   private readonly unsubscribe: () => void;
 
-  constructor(private node: PMNode, private readonly sources: ContentSources, private readonly resized: () => void) {
+  constructor(private node: PMNode, private readonly sources: ContentSources, private readonly resized: () => void, act?: ContentAction) {
     this.dom.className = 'fp-content';
     this.dom.contentEditable = 'false';
     this.dom.setAttribute('role', 'group');
     this.note.className = 'fp-content-note';
-    this.dom.append(this.note);
+    this.actions.className = 'fp-content-actions';
+    if (act) for (const action of ['refresh', 'open'] as const) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.onclick = () => act(action, this.node.attrs as InsertedContent);
+      this.actions.append(button);
+    }
+    this.dom.append(this.note, this.actions);
     this.unsubscribe = sources.subscribe(() => { this.render(); this.resized(); });
     this.render();
   }
@@ -45,7 +57,14 @@ export class ContentView implements NodeView {
       : readingText(element.source, reading as Exclude<typeof reading, object | undefined>);
     this.dom.setAttribute('aria-label', contentName(element, { table, picture, name: about?.name ?? null }));
     if (table) this.body!.setAttribute('aria-label', element.alt);
-    this.dom.toggleAttribute('aria-busy', reading === 'LOADING');
+    this.dom.setAttribute('aria-busy', String(reading === 'LOADING'));
+    const [refresh, open] = this.actions.children as unknown as HTMLButtonElement[];
+    if (!refresh) return;
+    const gone = this.sources.available(element.provider) === false;
+    refresh.textContent = 'Refresh';
+    refresh.hidden = gone || !element.live;
+    open.textContent = 'Open in ' + element.source;
+    open.hidden = gone;
   }
 
   private canvas(picture: ContentPicture): HTMLCanvasElement {
@@ -74,6 +93,7 @@ export class ContentView implements NodeView {
   }
   selectNode() { this.dom.classList.add('ProseMirror-selectednode'); }
   deselectNode() { this.dom.classList.remove('ProseMirror-selectednode'); }
+  stopEvent(event: Event) { return this.actions.contains(event.target as Node); }
   ignoreMutation() { return true; }
   destroy() { this.unsubscribe(); }
 }

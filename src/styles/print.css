@@ -60,6 +60,7 @@
   }
   .fp-editor .selectedCell::after,
   .fp-editor .column-resize-handle,
+  .fp-content-actions,
   .fp-img-handle {
     display: none !important;
   }

@@ -193,7 +193,7 @@ Each of the three kinds has its own share for each document: 1 GiB, or a quarter
 
 A member can store documents of 10 GiB, not counting copies. A server administrator changes this in the setting "Document space of each member". At the limit, documents can still be read, edited and deleted, but no new ones stored. Deleted documents count, because their content stays in the database: deleting does not free space.
 
-The Audit receipt of a sharing change is content-free on the platform. The database also keeps who received or lost access and which role. Reading an earlier version is recorded. Refused requests are not recorded, and changes to settings stay in the application's own audit table. If platform Audit refuses a record, the service logs its ID, delivers the later ones and tries that one again each hour.
+The Audit receipt of a sharing change is content-free on the platform. The database also keeps who received or lost access and which role. Reading an earlier version is recorded. Refused requests are not recorded, except that a source records when it refuses its content to a member (see below). Changes to settings stay in the application's own audit table. If platform Audit refuses a record, the service logs its ID, delivers the later ones and tries that one again each hour.
 
 Run `node tests/collaboration-browser.mjs {login|run|persisted}` in an isolated signed deployment with the synthetic account fixture. The test uses separate BrowserContexts for the owner and editor and exercises real sessions, PostgreSQL, Authorization and Gateway routing.
 
@@ -217,9 +217,9 @@ Copies are exported only in the native `.fpdoc` format (`application/vnd.fuzzype
 Insert → From another application lists the applications that provide tables or pictures (interface `fp.content.provider` 1.0.0, platform PRD 0101). The Shell shows the application's picker. Documents never runs code or markup of a provider: it checks the table or PNG picture and draws it itself.
 
 - A fixed copy, the default, is part of the document. Everybody who can read the document can read it. Refresh takes a new copy with the access of the member who refreshes.
-- Live content stores only the reference and the member's own description. Each reader gets the newest content with their own access. Earlier versions of the document show today's content too, and say so.
+- Live content stores only the reference and the member's own description. Each reader gets the newest content with their own access. Earlier versions of the document show today's content too, and say so. Values that are on the screen stay there until the reader refreshes or opens the document again. After that, a reader who lost access sees none.
 
-The element is `inserted_content` (`src/model/content.ts`, checked again in `backend/validation.rs`). A `.fpdoc` file with such an element has format version 2, which earlier releases refuse. DOCX, ODT, HTML, Markdown, text and PDF files get an ordinary table or picture without the reference. The audit records a change that puts in or renews such content as `insert_content`.
+The element is `inserted_content` (`src/model/content.ts`, checked again in `backend/validation.rs`). A `.fpdoc` file with such an element has format version 2, which earlier releases refuse. DOCX, ODT, HTML, Markdown, text and PDF files get an ordinary table or picture without the reference. The audit records a change that puts in or renews such content as `insert_content`, and an imported document as `import`. The source records when it refuses content to a member, because only it knows, and a browser could leave it out.
 
 Pull requests use the platform revision in `compat/suite.json`. Weekly and manually dispatched CI test the same application against the newest platform `v*` tag's contracts and deployment fixtures (main until the first tag). The SDK and design system stay pinned. These checks do not authorize a release or change the suite manifest.
 

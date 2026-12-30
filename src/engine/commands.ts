@@ -427,16 +427,23 @@ export function selectedImage(state: EditorState): { node: PMNode; pos: number }
   return null;
 }
 
-export function insertContent(attrs: InsertedContent): Command {
+/**
+ * Inserts the element after this selection, which stays: others can have written in it since the member chose it. The cursor
+ * goes behind the element, so that what the member types or inserts next does not replace it.
+ */
+export function insertContent(attrs: InsertedContent, selection?: Selection): Command {
   return (state, dispatch) => {
     if (countContents(state.doc) >= contentLimits.elements) return false;
     if (dispatch) {
-      const tr = state.tr.replaceSelectionWith(S.nodes[CONTENT_NODE].create(attrs));
-      // It stays selected, so that its commands are at hand.
-      let at = -1;
-      tr.mapping.maps.at(-1)?.forEach((_from, _to, start, end) => tr.doc.nodesBetween(start, end, (node, pos) => { if (node.type.name === CONTENT_NODE && pos >= start) at = pos; }));
-      if (at >= 0) tr.setSelection(NodeSelection.create(tr.doc, at));
-      dispatch(tr.scrollIntoView());
+      const { tr } = state;
+      const { $to } = selection ?? tr.selection;
+      const node = S.nodes[CONTENT_NODE].create(attrs);
+      if ($to.parent.isTextblock) tr.setSelection(TextSelection.create(tr.doc, $to.pos)).replaceSelectionWith(node);
+      else tr.insert($to.pos, node);
+      let end = 0;
+      tr.mapping.maps.at(-1)?.forEach((_from, _to, from, to) => tr.doc.nodesBetween(from, to, (one, pos) => { if (one === node) end = pos + 1; }));
+      if (!tr.doc.resolve(end).nodeAfter?.isTextblock) tr.insert(end, S.nodes.paragraph.create());
+      dispatch(tr.setSelection(TextSelection.create(tr.doc, end + 1)).scrollIntoView());
     }
     return true;
   };

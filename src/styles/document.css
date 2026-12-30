@@ -265,6 +265,41 @@
   overflow-wrap: anywhere;
 }
 
+/* Beside the note, so that they take no space in the layout of the pages. */
+.fp-editor .fp-content {
+  position: relative;
+}
+.fp-editor .fp-content-actions {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: none;
+  gap: 4px;
+}
+.fp-readonly .fp-editor .fp-content-actions {
+  display: flex;
+}
+.is-preview .fp-editor .fp-content-actions {
+  display: none;
+}
+.fp-editor .fp-content-actions button {
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid #5f6368;
+  border-radius: 4px;
+  background: #fff;
+  color: #202124;
+  font: 9pt Arial, sans-serif;
+  cursor: pointer;
+}
+.fp-editor .fp-content-actions button[hidden] {
+  display: none;
+}
+.fp-editor .fp-content-actions button:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 2px;
+}
+
 /* Images */
 .fp-editor .fp-image {
   position: relative;

@@ -230,6 +230,8 @@
     return { x: r.left, y: r.bottom + 8, wrap: sel.node.attrs.wrap as string };
   });
 
+  /** The height of its toolbar, which wraps on a small screen. */
+  let contentBar = $state(40);
   const contentInfo = $derived.by(() => {
     void scrollTick;
     void layoutTick;
@@ -239,7 +241,9 @@
     if (!sel || !r) return null;
     // The end of long content is out of sight.
     const below = scroller?.getBoundingClientRect().bottom ?? r.bottom;
-    return { x: r.left, y: Math.min(r.bottom + 8, below - 60), element: sel.element };
+    const above = scroller?.getBoundingClientRect().top ?? 0;
+    const usable = !!app.services.content && !(app.contentProviders && !app.contentProviders.some((one) => one.pluginId === sel.element.provider));
+    return { x: r.left, y: Math.max(above, Math.min(r.bottom, below - contentBar - 16) + 8), element: sel.element, usable };
   });
 
   const stats = $derived.by(() => {
@@ -371,16 +375,16 @@
   {/if}
 
   {#if contentInfo}
-    <div class="fp-floating imgbar" style:left="{contentInfo.x}px" style:top="{contentInfo.y}px" role="toolbar" aria-label="Inserted content">
-      {#if app.services.content && (contentInfo.element.live || !app.readOnly)}
+    <div class="fp-floating imgbar" style:left="{contentInfo.x}px" style:top="{contentInfo.y}px" role="toolbar" aria-label="Inserted content" bind:clientHeight={contentBar}>
+      {#if contentInfo.usable && (contentInfo.element.live || !app.readOnly)}
         <button type="button" class="chip" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'content.refresh')}>Refresh</button>
       {/if}
-      {#if app.services.content}
+      {#if contentInfo.usable}
         <button type="button" class="chip" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'content.open')}>Open in {contentInfo.element.source}</button>
       {/if}
       {#if !app.readOnly}
         <button type="button" class="chip" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'content.edit')}>Description and size</button>
-        {#if contentInfo.element.live && app.services.content}
+        {#if contentInfo.element.live && contentInfo.usable}
           <button type="button" class="chip" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'content.fix')}>Store a fixed copy</button>
         {/if}
         <button type="button" class="fp-icon-btn" title="Delete content" aria-label="Delete content" onmousedown={(e) => e.preventDefault()} onclick={() => execute(app, 'edit.delete')}><I.Trash2 size={16} /></button>

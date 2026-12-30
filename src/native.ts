@@ -8,7 +8,7 @@ import { draftsWritten, LocalDraftJournal } from './integration/native/drafts';
 import { NativeCollaboration } from './integration/native/collaboration';
 import { NativeDocumentRepository, NativeRevisionService } from './integration/native/documents';
 import { timedRequest } from './integration/native/request';
-import { contentHost, type ContentContext } from './integration/native/content';
+import { contentHost, type ContentContext } from '../../sdk-typescript/src/content-sources';
 import type { Role } from './integration/types';
 import { builtInFormats } from './integration/local/formats';
 import { paragraphStyleRules } from './model/styles';

@@ -3,7 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { NodeSelection, TextSelection } from 'prosemirror-state';
 import { ContentError, type Content, type ContentProblem } from '../../../sdk-typescript/src/content';
 import { EditorController } from '../../src/engine/editor';
-import { ContentSources } from '../../src/engine/contentSources';
+import { ContentSources } from '../../../sdk-typescript/src/content-sources';
 import { ContentView } from '../../src/engine/contentView';
 import { CONTENT_NODE, type InsertedContent } from '../../src/model/content';
 import ContentDialog from '../../src/ui/dialogs/ContentDialog.svelte';
@@ -16,6 +16,8 @@ const live: InsertedContent = { interface: 'fp.content.provider', major: 1, prov
   alt: 'Our costs', width: null, name: null, takenAt: null, outdated: false, table: null, picture: null };
 
 let editor: EditorController | undefined, dialog: object | undefined;
+// jsdom has no layout.
+Object.assign(Range.prototype, { getClientRects: () => [new DOMRect()], getBoundingClientRect: () => new DOMRect() });
 beforeEach(() => { vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} }); });
 afterEach(async () => {
   if (dialog) await unmount(dialog);
@@ -35,7 +37,7 @@ function open(content = doc(p('Hello')), changes = {}) {
   };
   const app = new AppState({ content: host, formats: [] } as never);
   const place = document.body.appendChild(document.createElement('div'));
-  editor = new EditorController(place, { doc: content, onTransaction: () => { app.ed = editor!.state; }, contents: app.contents } as never);
+  editor = new EditorController(place, { doc: content, onTransaction: () => { app.ed = editor!.state; }, contents: app.contents, onContentAction: app.contentAction } as never);
   app.editor = editor;
   app.ed = editor.state;
   const request = () => app.dialog?.data?.request as ContentRequest | undefined;
@@ -55,7 +57,31 @@ it('inserts a fixed copy where the member was, after others have edited', async 
   expect(element()).toMatchObject({ live: false, name: 'Costs, A1', provider: 'org.example.sheets', source: 'Sheets', reference: 'a-1', alt: 'Costs' });
   expect(editor!.state.doc.child(0).textContent).toBe('Others. Hello');
   expect(editor!.state.doc.child(1).type.name).toBe(CONTENT_NODE);
-  expect(editor!.state.selection).toBeInstanceOf(NodeSelection);
+  expect(editor!.state.selection.$from.parent).toBe(editor!.state.doc.child(2));
+});
+
+it('never replaces what is selected, what others wrote there, or an element before it', async () => {
+  const { app, request } = open(doc(p('Hello world')));
+  const insert = async () => { await app.insertFrom(sheets); return () => request()!.submit({ live: false, alt: 'Costs', width: null }); };
+  editor!.view.dispatch(editor!.state.tr.setSelection(TextSelection.create(editor!.state.doc, 1, 6)));
+  const submit = await insert();
+  editor!.view.dispatch(editor!.state.tr.insertText(' dear', 4));
+  submit();
+  const shown = () => editor!.state.doc.content.content.map((node) => node.type.name === CONTENT_NODE ? '#' : node.textContent);
+  expect(shown()).toEqual(['Hel dearlo', '#', ' world']);
+  (await insert())();
+  expect(shown()).toEqual(['Hel dearlo', '#', '#', ' world']);
+  editor!.view.dispatch(editor!.state.tr.insertText('typed'));
+  expect(shown()).toEqual(['Hel dearlo', '#', '#', 'typed world']);
+  // Also after a selected element, and at the end.
+  editor!.view.dispatch(editor!.state.tr.setSelection(NodeSelection.create(editor!.state.doc, editor!.state.doc.child(0).nodeSize)));
+  (await insert())();
+  // The empty paragraph has the cursor.
+  expect(shown()).toEqual(['Hel dearlo', '#', '#', '', '#', 'typed world']);
+  editor!.view.dispatch(editor!.state.tr.setSelection(TextSelection.atEnd(editor!.state.doc)));
+  (await insert())();
+  editor!.view.dispatch(editor!.state.tr.insertText('after'));
+  expect(shown()).toEqual(['Hel dearlo', '#', '#', '', '#', 'typed world', '#', 'after']);
 });
 
 it('stores no value of the source in a live element', async () => {
@@ -154,6 +180,23 @@ it('shows live content only to a reader with access, and says why not', async ()
   view.destroy();
 });
 
+it('gives readers buttons that need no selection, and returns to the text after a failure', async () => {
+  const { app, host } = open(doc(p('a'), S.node(CONTENT_NODE, { ...live })));
+  const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('.fp-content-actions button')].find((one) => one.textContent === name)!;
+  await vi.waitFor(() => expect(document.querySelector('.fp-content')!.getAttribute('aria-busy')).toBe('false'));
+  host.read.mockResolvedValue(answer('7'));
+  button('Refresh').click();
+  await vi.waitFor(() => expect(document.querySelector('.fp-content td')!.textContent).toBe('7'));
+  vi.spyOn(app, 'flushSave').mockResolvedValue(true);
+  button('Open in Sheets').click();
+  await vi.waitFor(() => expect(host.open).toHaveBeenCalledWith('org.example.sheets', 'a-1'));
+  const focus = vi.spyOn(editor!, 'focus');
+  host.pick.mockRejectedValue(new Error('x'));
+  (document.activeElement as HTMLElement).blur();
+  await app.insertFrom(sheets);
+  await vi.waitFor(() => expect(focus).toHaveBeenCalled());
+});
+
 it('keeps a fixed copy readable when its source is gone', async () => {
   const sources = new ContentSources({ providers: async () => [], read: async () => answer('x'), pick: async () => null, open: async () => false });
   const fixed = { ...live, live: false, name: 'Costs, A1', takenAt: '2026-12-30T10:00:00.000Z', table: { columns: 1, rows: [[{ text: '<b>5</b>' }]] } };
@@ -174,8 +217,12 @@ it('asks for a description, chooses the fixed copy first and says who can read i
   const [fixed, chosen] = document.querySelectorAll<HTMLInputElement>('input[type=radio]');
   expect(fixed.checked).toBe(true);
   expect(document.body.textContent).toMatch(/Everybody who can read this document sees this content/);
+  // A screen reader reads it with the dialog, with the button, and again when the choice changes.
+  const who = document.getElementById(document.querySelector('[role=dialog]')!.getAttribute('aria-describedby')!)!;
+  expect([who.textContent!.includes('Everybody who can read this document'), who.getAttribute('aria-live'), button('Insert').getAttribute('aria-describedby')]).toEqual([true, 'polite', who.id]);
   chosen.click();
   flushSync();
+  expect(who.textContent).toMatch(/only with access to the source/);
   // The provider's description is not taken over for people without access.
   button('Insert').click();
   flushSync();

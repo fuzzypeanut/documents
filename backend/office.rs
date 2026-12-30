@@ -81,7 +81,7 @@ impl office::Provider for App {
             let bundle: Bundle = serde_json::from_slice(bytes).map_err(|_| office::FAILED)?;
             // Import cannot attribute an existing discussion to its original canonical users.
             // Reject rather than flatten or impersonate them.
-            if bundle.format!="fuzzypeanut-document" || bundle.format_version!=1 || bundle.title.is_empty()
+            if bundle.format!="fuzzypeanut-document" || !(1..=2).contains(&bundle.format_version) || bundle.title.is_empty()
                 || !bundle.comments.is_empty() {
                 return Err(office::FAILED);
             }

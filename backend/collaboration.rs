@@ -68,9 +68,9 @@ fn replaced(steps: &[&RawValue]) -> (i64, bool) {
     (positions.min(MAX_CONTENT as f64) as i64, large || positions >= MUCH as f64)
 }
 
-/// The new content, and what `review_transitions` says about it.
-fn apply(content: &str, steps: &str, actor: Uuid) -> Result<(String, (bool, bool)), Fault> {
-    let result = run_steps(content, steps)?;
+/// The new content, whether content of another application was put in or renewed, and what `review_transitions` says.
+fn apply(content: &str, steps: &str, actor: Uuid) -> Result<(String, bool, (bool, bool)), Fault> {
+    let (result, brought) = run_steps(content, steps)?;
     if result.len() > MAX_CONTENT { return Err(INVALID); }
     let bytes = content.len() + steps.len();
     let free = apply_memory(bytes).checked_sub(bytes + result.len()).ok_or(TOO_LARGE)?;
@@ -86,20 +86,20 @@ fn apply(content: &str, steps: &str, actor: Uuid) -> Result<(String, (bool, bool
         (valid, !validation::mentions_review(content) ||
             review_transitions(content, free, &json::Tree::Null, actor).is_ok_and(|(_, undo)| undo))
     };
-    Ok((result, review))
+    Ok((result, brought, review))
 }
 
-fn run_steps(content: &str, steps: &str) -> Result<String, Fault> {
+fn run_steps(content: &str, steps: &str) -> Result<(String, bool), Fault> {
     let deadline = Instant::now() + Duration::from_millis(700);
     let runtime = rquickjs::Runtime::new().map_err(|_| UNAVAILABLE)?;
     runtime.set_memory_limit(engine_memory(content.len() + steps.len()));
     runtime.set_max_stack_size(512 * 1024);
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
     let context = rquickjs::Context::full(&runtime).map_err(|_| UNAVAILABLE)?;
-    context.with(|ctx| -> rquickjs::Result<String> {
+    context.with(|ctx| -> rquickjs::Result<(String, bool)> {
         ctx.eval::<(), _>(include_str!("authority.js"))?;
         let apply: rquickjs::Function = ctx.globals().get("applyDocumentSteps")?;
-        apply.call((content, steps))
+        Ok((apply.call((content, steps))?, ctx.globals().get("broughtContent")?))
     }).map_err(|_| INVALID)
 }
 
@@ -154,9 +154,6 @@ pub(super) async fn pull(
     answer.headers_mut().remove(header::ETAG);
     Ok(answer)
 }
-
-/// Whether a step puts in or renews content of another application, for the audit. Quotes in text have a backslash.
-fn brings_content(step: &str) -> bool { step.contains(r#""inserted_content""#) }
 
 pub(super) async fn push(
     State(app): State<Arc<App>>, RoutePath(id): RoutePath<Uuid>, headers: HeaderMap, body: Bytes,
@@ -217,10 +214,10 @@ pub(super) async fn push(
     // It grew since its memory was reserved. The editor sends the same request again.
     if content.len() > size { return Err(UNAVAILABLE); }
     let (count, author, (replaced, large)) = (push.steps.len() as i64, who.sub, replaced(&push.steps));
-    let action = if push.steps.iter().any(|step| brings_content(step.get())) { "insert_content" } else { "collaborate" };
     let steps = format!("[{}]", push.steps.iter().map(|step| step.get()).collect::<Vec<_>>().join(","));
-    let ((content, (review_valid, review_undo)), steps) = tokio::task::spawn_blocking(move ||
+    let ((content, brought, (review_valid, review_undo)), steps) = tokio::task::spawn_blocking(move ||
         apply(&content, &steps, author).map(|result| (result, steps))).await.map_err(|_| UNAVAILABLE)??;
+    let action = if brought { "insert_content" } else { "collaborate" };
     // Each text is written twice on its way to the database.
     memory.keep((content.len() + steps.len()) * 3);
     if !review_valid && !retained_review_version(&mut tx, tenant, id, &content).await? { return Err(INVALID); }
@@ -306,6 +303,23 @@ pub(super) async fn presence(
 mod tests {
     use super::*;
 
+    #[test]
+    fn content_of_other_applications_is_noticed() {
+        let element = |alt: &str| format!(r#"{{"type":"inserted_content","attrs":{{"provider":"org.example.sheets","source":"Sheets","reference":"a-1","live":true,"alt":"{alt}"}}}}"#);
+        let old = format!(r#"{{"type":"doc","content":[{}, {{"type":"paragraph"}}]}}"#, element("Costs"));
+        let insert = |node: &str| format!(r#"[{{"stepType":"replace","from":1,"to":1,"slice":{{"content":[{node}]}}}}]"#);
+        let brought = |steps: &str| run_steps(&old, steps).ok().expect("valid steps").1;
+        assert!(brought(&insert(&element("Prices"))));
+        // The name of the type can be written with an escape, and one step can change one value.
+        let escaped = format!("inserted{}{}content", char::from(92), "u005f");
+        assert!(brought(&insert(&element("Prices").replace("inserted_content", &escaped))));
+        assert!(brought(r#"[{"stepType":"attr","pos":0,"attr":"reference","value":"b-2"}]"#));
+        // Other edits, a copy, and the same without the element.
+        assert!(!brought(r#"[{"stepType":"replace","from":2,"to":2,"slice":{"content":[{"type":"text","text":"inserted_content"}]}}]"#));
+        assert!(!brought(&insert(&element("Costs"))));
+        assert!(!brought(r#"[{"stepType":"replace","from":0,"to":1}]"#));
+    }
+
     #[tokio::test]
     async fn one_member_leaves_a_place_for_the_pushes_of_others() {
         let (one, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
@@ -343,7 +357,7 @@ mod tests {
         let marked = r#"{"type":"paragraph","content":[{"type":"text","text":"w","marks":[{"type":"bold"},{"type":"italic"}]}]}"#;
         for (node, count) in [(r#"{"type":"paragraph"}"#, 1), (r#"{"type":"paragraph"}"#, 500), (r#"{"type":"paragraph"}"#, 6000), (marked, 100), (marked, 1500)] {
             let content = format!(r#"{{"type":"doc","content":[{}]}}"#, vec![node; count].join(","));
-            let (result, reviewed) = apply(&content, step, Uuid::from_u128(1)).ok().unwrap_or_else(|| panic!("{count} of {node}"));
+            let (result, _, reviewed) = apply(&content, step, Uuid::from_u128(1)).ok().unwrap_or_else(|| panic!("{count} of {node}"));
             assert!(reviewed.0 && result.contains("\"x"));
         }
         assert!(apply(r#"{"type":"doc","content":[{"type":"paragraph"}]}"#, "[{}]", Uuid::from_u128(1)).is_err());

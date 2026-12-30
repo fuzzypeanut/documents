@@ -17,8 +17,8 @@ import { findPlugin } from './find';
 import { commentsPlugin } from './comments';
 import { createPagination, paginationKey, type PaginationState } from './pagination';
 import { ImageView } from './imageView';
-import { ContentView } from './contentView';
-import { ContentSources } from './contentSources';
+import { ContentView, type ContentAction } from './contentView';
+import { ContentSources } from '../../../sdk-typescript/src/content-sources';
 import { CONTENT_NODE, countContents } from '../model/content';
 import { contentLimits } from '../../../sdk-typescript/src/content';
 import { toggleChecked } from './commands';
@@ -42,6 +42,7 @@ export interface EditorOptions {
   onTooManyContents?: () => void;
   /** What other applications offer for content in this document. */
   contents?: ContentSources;
+  onContentAction?: ContentAction;
   /** Gap between pages in px. */
   pageGap?: number;
 }
@@ -88,7 +89,7 @@ export class EditorController {
         'aria-description': 'Tab indents or moves to the next table cell. To leave the text, press Escape and then Tab.' },
       nodeViews: {
         image: (node, view, getPos) => new ImageView(node, view, getPos, opts.nativeImages),
-        [CONTENT_NODE]: (node) => new ContentView(node, contents, () => this.pagination.schedule()),
+        [CONTENT_NODE]: (node) => new ContentView(node, contents, () => this.pagination.schedule(), opts.onContentAction),
       },
       dispatchTransaction: (transaction) => {
         const tr = opts.reviewTransaction ? opts.reviewTransaction(this.view.state, transaction) : transaction;
