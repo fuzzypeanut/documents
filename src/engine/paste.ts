@@ -122,7 +122,8 @@ function prepareTables(root: DocumentFragment, rules: Map<string, string>) {
         if (!align) continue;
         // The alignment belongs to the paragraphs of a cell.
         if (!cell.querySelector(BLOCKS)) {
-          const paragraph = document.createElement('p');
+          // From the inert document: under the policy, Firefox empties the style of an element of the page, and of what is moved into it.
+          const paragraph = cell.ownerDocument.createElement('p');
           paragraph.append(...cell.childNodes);
           paragraph.setAttribute('style', 'text-align:' + align);
           cell.append(paragraph);
