@@ -4,7 +4,9 @@ import { pageDimensionsPt, type PageSetup } from '../../model/page';
 
 const fontSizeLimit = 144;
 const characterLimit = 160_000;
-const unsupported = 'PDF download cannot reproduce some content in this document. Use File → Print and select Save as PDF.';
+const refused = (reason: string) => new Error(`The PDF was not downloaded, because the document has ${reason}. Use File → Print and select Save as PDF.`);
+/** Characters without a shape of their own are named by their number. */
+const named = (character: string) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(character) ? `“${character}”` : 'U+' + character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
 
 function font(style: CSSStyleDeclaration) {
   const family = style.fontFamily.toLowerCase();
@@ -25,15 +27,19 @@ const rgb = (value: string) => {
 export async function downloadLayout(editor: HTMLElement, page: PageSetup, title: string): Promise<Blob> {
   const stack = editor.closest('.fp-stack');
   const pages = Array.from(stack?.querySelectorAll<HTMLElement>('.fp-page') ?? []);
-  if (!pages.length || pages.length > 200 || editor.textContent.length > characterLimit) throw new Error(unsupported);
-  if (editor.querySelector('ul,ol,hr,pre,blockquote')) throw new Error(unsupported);
+  if (!pages.length) throw new Error('The PDF was not downloaded, because no pages are shown.');
+  if (pages.length > 200) throw refused('more than 200 pages');
+  if (editor.textContent.length > characterLimit) throw refused(`more than ${characterLimit.toLocaleString('en')} characters`);
+  if (editor.querySelector('ul,ol')) throw refused('a list');
+  if (editor.querySelector('hr')) throw refused('a horizontal line');
+  if (editor.querySelector('pre,blockquote')) throw refused('a quotation or preformatted text');
   const size = pageDimensionsPt(page);
   const orientation = size.width > size.height ? 'landscape' : 'portrait';
   const pdf = new jsPDF({ unit: 'pt', orientation, format: [size.width, size.height], compress: true });
   pdf.setProperties({ title, creator: 'FuzzyPeanut Documents' });
   const rects = pages.map(element => element.getBoundingClientRect());
   const scale = size.width / rects[0].width;
-  if (!Number.isFinite(scale) || scale <= 0) throw new Error(unsupported);
+  if (!Number.isFinite(scale) || scale <= 0) throw new Error('The PDF was not downloaded, because no pages are shown.');
 
   function location(rect: DOMRect) {
     const middle = rect.top + rect.height / 2;
@@ -45,7 +51,7 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
       else if (middle > container.bottom) first = index + 1;
       else return { index, x: (rect.left - container.left) * scale, y: (rect.top - container.top) * scale, w: rect.width * scale, h: rect.height * scale };
     }
-    throw new Error(unsupported);
+    throw refused('content outside its pages');
   }
   const paper = rects.map(rect => ({width:rect.width*scale,height:rect.height*scale}));
   pages.forEach((element, index) => {
@@ -66,7 +72,7 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
     const style = getComputedStyle(cell);
     const rect = cell.getBoundingClientRect();
     const { index, x, y, w, h } = location(rect);
-    if (y < -1 || y + h > paper[index].height + 1) throw new Error(unsupported);
+    if (y < -1 || y + h > paper[index].height + 1) throw refused('a table row that runs over the end of a page');
     pdf.setPage(index + 1);
     const background = rgb(style.backgroundColor);
     if (background) {
@@ -86,15 +92,16 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
     else if (!image.dataset.ready) throw new Error('An image is still loading or unavailable. Try again after all images are visible.');
     const w = image instanceof HTMLImageElement ? image.naturalWidth : image.width;
     const h = image instanceof HTMLImageElement ? image.naturalHeight : image.height;
-    if (!w || !h || w * h > 16_000_000) throw new Error(unsupported);
+    if (!w || !h) throw refused('a picture without a size');
+    if (w * h > 16_000_000) throw refused('a picture with more than 16 million pixels');
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const context = canvas.getContext('2d');
-    if (!context) throw new Error(unsupported);
+    if (!context) throw refused('a picture that this browser cannot draw');
     context.drawImage(image, 0, 0);
     const box = location(image.getBoundingClientRect());
-    if (box.y < -1 || box.y + box.h > paper[box.index].height + 1) throw new Error(unsupported);
+    if (box.y < -1 || box.y + box.h > paper[box.index].height + 1) throw refused('a picture that runs over the end of a page');
     pdf.setPage(box.index + 1);
     pdf.addImage(canvas.toDataURL('image/png'), 'PNG', box.x, box.y, box.w, box.h);
   }
@@ -107,11 +114,13 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
       const parent = text.parentElement;
       if (!parent || parent.closest('[contenteditable=false]') && !parent.closest('.fp-hf')) continue;
       if (!text.data.trim()) continue;
-      if (/[^\x09\x0a\x0d\x20-\x7e\xa0-\xff\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026\u20ac]/u.test(text.data)) throw new Error(unsupported);
+      const missing = /[^\x09\x0a\x0d\x20-\x7e\xa0-\xff\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026\u20ac]/u.exec(text.data);
+      if (missing) throw refused(`the character ${named(missing[0])}, which the fonts of the PDF do not contain`);
       const style = getComputedStyle(parent);
       if (style.display === 'none' || style.visibility === 'hidden') continue;
       const sizePt = Number.parseFloat(style.fontSize) * .75;
-      if (!Number.isFinite(sizePt) || sizePt <= 0 || sizePt > fontSizeLimit) throw new Error(unsupported);
+      if (!Number.isFinite(sizePt) || sizePt <= 0) throw refused('text without a size');
+      if (sizePt > fontSizeLimit) throw refused(`text larger than ${fontSizeLimit} pt`);
       const { face, variant } = font(style);
       const textColor = rgb(style.color) ?? [0, 0, 0];
       const marked = parent.closest('.fp-highlight');
@@ -133,7 +142,7 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
         }
         if (!boxes.length) return;
         const { index, x, y, w, h } = location(boxes[0]);
-        if (x + w > paper[index].width + 1 || x < -1 || y + h > paper[index].height + 1) throw new Error(unsupported);
+        if (x + w > paper[index].width + 1 || x < -1 || y + h > paper[index].height + 1) throw refused('text that runs over the edge of a page');
         pdf.setPage(index + 1);
         if (highlight) {
           pdf.setFillColor(...highlight);
