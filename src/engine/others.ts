@@ -7,8 +7,10 @@ import { ReplaceStep, replaceStep, type Step, type StepMap } from 'prosemirror-t
 interface Part { from: number; to: number }
 const othersKey = new PluginKey<Part[]>('others');
 
-/** Marks the steps from `first` up to `end` of a transaction as the work of others. */
-export const markOthers = (tr: Transaction, first: number, end: number) => tr.setMeta(othersKey, { first, end });
+/** Marks steps of a transaction, by their index, as the work of others. */
+export const markOthers = (tr: Transaction, steps: number[]) => tr.setMeta(othersKey, new Set(steps));
+/** Whether a transaction has put back what others have written. */
+export const isPutBack = (tr: Transaction) => !!tr.getMeta(othersKey);
 
 /** What is left of the parts after a change. */
 function mapped(parts: Part[], map: StepMap): Part[] {
@@ -36,11 +38,11 @@ export const othersPlugin = () => new Plugin<Part[]>({
   state: {
     init: () => [],
     apply(tr, parts) {
-      const theirs = tr.getMeta(othersKey) as { first: number; end: number } | undefined;
+      const theirs = tr.getMeta(othersKey) as Set<number> | undefined;
       tr.steps.forEach((step, i) => {
         const map = step.getMap();
         parts = mapped(parts, map);
-        if (!theirs || i < theirs.first || i >= theirs.end || samePicture(step, tr.docs[i])) return;
+        if (!theirs?.has(i) || samePicture(step, tr.docs[i])) return;
         const all = [...parts];
         map.forEach((_from, _to, from, to) => { if (from < to) all.push({ from, to }); });
         parts = [];
@@ -79,6 +81,9 @@ function putBack(tr: Transaction, at: number, slice: Slice): boolean {
  * Applies a transaction. Undo and Redo replace the whole place of the member's own change, with everything that others have
  * written there since. So their text is taken out before and put back afterwards, unknown to the history: when it is
  * part of what the history keeps, the next Undo or Redo would bring it a second time.
+ *
+ * Two limits: what the other member types before their editor has received the Undo can be lost with the place that is taken
+ * out, and their own Undo no longer removes the text that was put back.
  */
 export function applyKeepingOthers(state: EditorState, tr: Transaction): { state: EditorState; transactions: readonly Transaction[] } {
   const back = tr.getMeta('history$') as { redo: boolean } | undefined;
@@ -94,16 +99,16 @@ export function applyKeepingOthers(state: EditorState, tr: Transaction): { state
   const first = state.applyTransaction(out);
   let own: Transaction | undefined;
   (back!.redo ? redo : undo)(first.state, next => { own = next; });
-  if (!own) return state.applyTransaction(tr);
+  // Better no Undo than one that loses what somebody else has written.
+  if (!own) return { state, transactions: [] };
   const second = first.state.applyTransaction(own);
 
   const put = second.state.tr.setMeta('addToHistory', false);
   const between = [...first.transactions.slice(1), ...second.transactions];
   for (const { from, to } of removed) {
     const at = between.reduce((place, { mapping }) => mapping.map(place, -1), out.mapping.map(from, -1));
-    // Better no Undo than one that loses what somebody else has written.
     if (!putBack(put, put.mapping.map(at, 1), state.doc.slice(from, to))) return { state, transactions: [] };
   }
-  const third = second.state.applyTransaction(markOthers(put, 0, put.steps.length).scrollIntoView());
+  const third = second.state.applyTransaction(markOthers(put, put.steps.map((_step, i) => i)).scrollIntoView());
   return { state: third.state, transactions: [...first.transactions, ...second.transactions, ...third.transactions] };
 }
