@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NodeSelection, TextSelection } from 'prosemirror-state';
+import { GapCursor } from 'prosemirror-gapcursor';
 import { CellSelection } from 'prosemirror-tables';
 import { AppState } from '../../src/state/app.svelte';
 import type { Node as PMNode } from 'prosemirror-model';
@@ -233,4 +234,47 @@ it('ends a worker that does not answer within a minute, and the next picture get
   workers[1].answer();
   await settle();
   expect(text()).toBe('first *text|second text');
+});
+
+it('keeps an inserted element when another one is pasted next to it', () => {
+  const { editor } = app;
+  const put = (reference: string) => editor!.view.pasteHTML(`<div data-fp-content='${JSON.stringify({ ...element('Costs').attrs, reference })}'></div>`);
+  const found = () => { const all: string[] = []; editor!.state.doc.descendants(node => { if (node.type.name === CONTENT_NODE) all.push(node.attrs.reference); }); return all.join(); };
+  editor!.setDocument(doc(p('text'), p('')));
+  editor!.view.dispatch(editor!.state.tr.setSelection(TextSelection.atEnd(editor!.state.doc)));
+  put('a');
+  put('b');
+  expect(found()).toBe('a,b');
+  // Between the two.
+  const { view, state } = editor!;
+  view.dispatch(state.tr.setSelection(new GapCursor(state.doc.resolve(state.doc.content.size - 1))));
+  put('c');
+  put('d');
+  expect(found()).toBe('a,c,d,b');
+  // The member goes on writing behind it.
+  type('on');
+  expect(text()).toMatch(/on/);
+  expect(found()).toBe('a,c,d,b');
+  // What the member has selected is still replaced.
+  editor!.view.dispatch(editor!.state.tr.setSelection(NodeSelection.create(editor!.state.doc, editor!.state.doc.content.size - 1)));
+  put('e');
+  expect(found()).toBe('a,c,d,e');
+  while (editor!.canUndo()) editor!.undo();
+  expect(found()).toBe('');
+});
+
+it.each(['horizontal_rule', 'page_break'])('keeps a %s that follows what is pasted, and one that was pasted', (name) => {
+  const { editor } = app, line = () => schema.node(name);
+  const names = () => editor!.state.doc.content.content.map(node => node.type.name);
+  const put = (html: string) => editor!.view.pasteHTML(html);
+  const inserted = `<div data-fp-content='${JSON.stringify(element('Costs').attrs)}'></div>`;
+  editor!.setDocument(doc(p('text'), element('Costs'), line()));
+  const { view, state } = editor!;
+  view.dispatch(state.tr.setSelection(new GapCursor(state.doc.resolve(state.doc.content.size - 1))));
+  put(inserted);
+  put(inserted);
+  expect(names()).toEqual(['paragraph', CONTENT_NODE, CONTENT_NODE, CONTENT_NODE, name]);
+  put('<hr>');
+  put(inserted);
+  expect(names()).toEqual(['paragraph', CONTENT_NODE, CONTENT_NODE, CONTENT_NODE, 'horizontal_rule', CONTENT_NODE, name]);
 });

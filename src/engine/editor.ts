@@ -4,7 +4,7 @@ import { styledParser } from './styles';
  * EditorController: owns the ProseMirror view and exposes a small, framework-neutral API.
  * The Svelte UI talks to the editor only through this class and the commands in ./commands.
  */
-import { EditorState, Selection, TextSelection, type Command, type Plugin, type Transaction } from 'prosemirror-state';
+import { EditorState, NodeSelection, Selection, TextSelection, type Command, type Plugin, type Transaction } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { history, undo, redo, undoDepth, redoDepth, closeHistory } from 'prosemirror-history';
 import { dropCursor } from 'prosemirror-dropcursor';
@@ -65,6 +65,15 @@ export function createEditorState(doc: PMNode, plugins: Plugin[]): EditorState {
   return state;
 }
 
+/** After a paste, a block without text can be selected: the new one, or its neighbor. The next paste would replace it. */
+function leaveContent(tr: Transaction) {
+  const { selection } = tr;
+  if (!(selection instanceof NodeSelection) || !selection.node.isBlock) return;
+  let neighbor = false;
+  tr.before.descendants((node) => { neighbor ||= node === selection.node; });
+  tr.setSelection(new GapCursor(neighbor ? selection.$from : selection.$to));
+}
+
 export class EditorController {
   readonly view: EditorView;
   readonly pagination;
@@ -109,6 +118,7 @@ export class EditorController {
         const own = !tr.getMeta('collab$');
         const checked = !!opts.onRefused && own;
         if (checked) tr = inSmallSteps(this.view.state, tr);
+        if (tr.docChanged && tr.getMeta('uiEvent') === 'paste') leaveContent(tr);
         const { state, transactions } = this.view.state.applyTransaction(tr);
         const undoing = !!tr.getMeta('history$');
         // Too many elements would keep the service from storing the document. Others can add some at the same time, so what
