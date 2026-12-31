@@ -102,10 +102,11 @@ test('rejects an oversized expanded package and an XML document type',async({pag
 
 test('PDF download has the highlight of text',async({page})=>{
   await blank(page);
-  await page.locator('.fp-editor').evaluate(node=>{
-    const data=new DataTransfer();
-    data.setData('text/html','<p>plain <span style="background-color:#ff00ff">marked</span> plain</p>');
-    node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+  await page.keyboard.insertText('plain marked plain');
+  // Firefox gives no data to a simulated paste.
+  await page.evaluate(()=>{
+    const {view}=(window as unknown as {fpDocs:{editor:{view:import('prosemirror-view').EditorView}}}).fpDocs.editor;
+    view.dispatch(view.state.tr.addMark(7,13,view.state.schema.marks.highlight.create({color:'#ff00ff'})));
   });
   await expect(page.locator('.fp-highlight')).toHaveText('marked');
   page.on('dialog',dialog=>dialog.accept());
