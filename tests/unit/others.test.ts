@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest';
+import { deleteSelection, splitBlock } from 'prosemirror-commands';
+import { collab, getVersion, sendableSteps } from 'prosemirror-collab';
+import { history, redo, undo } from 'prosemirror-history';
+import type { Node as PMNode } from 'prosemirror-model';
+import { AllSelection, EditorState, TextSelection, type Transaction } from 'prosemirror-state';
+import type { Step } from 'prosemirror-transform';
+import { received } from '../../src/engine/collab';
+import { applyKeepingOthers, othersPlugin } from '../../src/engine/others';
+import { schema } from '../../src/model/schema';
+
+const paragraph = (text = '') => schema.node('paragraph', null, text ? [schema.text(text)] : []);
+const list = (text: string) => schema.node('bullet_list', null, [schema.node('list_item', null, [paragraph(text)])]);
+const table = (...texts: string[]) => schema.node('table', null, [schema.node('table_row', null, texts.map(text => schema.node('table_cell', null, [paragraph(text)])))]);
+const picture = (width: number) => schema.node('image', { src: 'data:image/png;base64,A', width });
+
+function members(...blocks: PMNode[]) {
+  const doc = schema.node('doc', null, blocks), stored = { steps: [] as Step[], ids: [] as string[] };
+  const member = (id: string) => {
+    let state = EditorState.create({ doc, plugins: [collab({ clientID: id }), history({ newGroupDelay: 0 }), othersPlugin()] });
+    const dispatch = (tr: Transaction) => { state = applyKeepingOthers(state, tr).state; };
+    const receive = () => {
+      const from = getVersion(state);
+      if (from < stored.steps.length) dispatch(received(state, stored.steps.slice(from), stored.ids.slice(from), id));
+    };
+    return {
+      get state() { return state; },
+      get text() { return state.doc.textBetween(0, state.doc.content.size, '|', node => node.type.name === 'image' ? '#' + node.attrs.width : ''); },
+      dispatch, receive,
+      undo: () => undo(state, dispatch),
+      redo: () => redo(state, dispatch),
+      sync() {
+        receive();
+        for (const step of sendableSteps(state)?.steps ?? []) { stored.steps.push(step); stored.ids.push(id); }
+        receive();
+      },
+    };
+  };
+  return [member('one'), member('two')];
+}
+type Member = ReturnType<typeof members>[number];
+const deleteAll = (one: Member) => { one.dispatch(one.state.tr.setSelection(new AllSelection(one.state.doc))); deleteSelection(one.state, one.dispatch); };
+const write = (text: string, at: number) => (member: Member) => member.dispatch(member.state.tr.insertText(text, at));
+
+describe('Undo and Redo keep what another member has written meanwhile', () => {
+  it.each<[string, PMNode[], (one: Member) => void, (two: Member) => void, string, string]>([
+    ['after everything was deleted', [paragraph('one'), paragraph('two')], deleteAll, write('OTHER', 1), 'OTHER|one|two', 'OTHER|'],
+    ['after a list and a table were deleted', [list('one'), table('two', 'three')], deleteAll, write('OTHER', 1), 'OTHER|one|two|three', 'OTHER|'],
+    ['in several paragraphs', [paragraph('one'), paragraph('two')], deleteAll, two => {
+      write('OTHER', 1)(two);
+      two.dispatch(two.state.tr.setSelection(TextSelection.create(two.state.doc, 6)));
+      splitBlock(two.state, two.dispatch);
+      write('MORE', 8)(two);
+    }, 'OTHER|MORE|one|two', 'OTHER|MORE|'],
+    ['as a table', [paragraph('one')], deleteAll, two => two.dispatch(two.state.tr.insert(0, table('A', 'B')).insert(0, paragraph('C'))), 'C|A|B|one', 'C|A|B|'],
+    ['in typed text', [paragraph('one'), paragraph('two')], write(' typed text', 4), write('OTHER', 8), 'oneOTHER|two', 'oneOTHER typed text|two'],
+    ['at two places in typed text', [paragraph('one')], write(' typed text', 4), two => { write('A', 6)(two); write('B', 10)(two); }, 'oneAB', 'oneAB typed text'],
+    ['in a new paragraph', [paragraph('one'), paragraph('two')], one => one.dispatch(one.state.tr.insert(5, paragraph('mine'))), write('OTHER', 8), 'one|OTHER|two', 'one|OTHER|mine|two'],
+    ['next to typed text', [paragraph('one')], write(' typed', 4), write('OTHER', 10), 'oneOTHER', 'one typedOTHER'],
+    ['but not the new size of a picture', [paragraph('one')], one => one.dispatch(one.state.tr.insert(4, picture(10))),
+      two => two.dispatch(two.state.tr.setNodeMarkup(4, null, { ...two.state.doc.nodeAt(4)!.attrs, width: 20 })), 'one', 'one#20'],
+  ])('%s', (_name, blocks, act, answer, undone, redone) => {
+    const [one, two] = members(...blocks);
+    act(one);
+    one.sync();
+    two.receive();
+    answer(two);
+    two.sync();
+    one.receive();
+    for (let round = 0; round < 3; round++) {
+      one.undo();
+      expect(one.text).toBe(undone);
+      one.redo();
+      expect(one.text).toBe(redone);
+    }
+    one.undo();
+    one.sync();
+    two.receive();
+    expect(two.text).toBe(undone);
+    expect(() => two.state.doc.check()).not.toThrow();
+  });
+
+  // With unsent edits the service orders them, and an edit can remove what was written in its place at the same time.
+  it.each([['sent at once', true], ['sent later', false]])('through many edits of two members, %s', (_name, atOnce) => {
+    let seed = 7;
+    const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below;
+    for (let run = 0; run < 150; run++) {
+      const [one, two] = members(paragraph('start'), list('item'), table('cell', 'next'), paragraph('end'));
+      let written = 0;
+      for (let turn = 0; turn < 25; turn++) {
+        const places: number[] = [];
+        one.state.doc.descendants((node, pos) => { if (node.isTextblock) for (let at = 0; at <= node.content.size; at++) places.push(pos + 1 + at); });
+        const at = places[random(places.length)], other = places[random(places.length)];
+        const action = random(6);
+        if (action === 0) one.dispatch(one.state.tr.insertText('mine', at));
+        else if (action === 1) one.dispatch(one.state.tr.insert(one.state.doc.resolve(at).before(1), [list('own'), paragraph('own')][random(2)]));
+        else if (action === 2) { one.dispatch(one.state.tr.setSelection(TextSelection.create(one.state.doc, at))); splitBlock(one.state, one.dispatch); }
+        else if (action === 3 && !written) deleteAll(one);
+        else if (action < 5) one.undo();
+        else one.redo();
+        if (atOnce || random(2)) one.sync();
+        two.receive();
+        // Only additions, so nothing of these may ever be missing or come twice.
+        const count = (member: Member) => member.text.split('X').length - 1;
+        if (atOnce) expect(count(one)).toBe(written);
+        if (random(2)) {
+          two.dispatch(two.state.tr.insertText('X', Math.min(other, two.state.doc.content.size) && TextSelection.near(two.state.doc.resolve(Math.min(other, two.state.doc.content.size))).from));
+          written++;
+          two.sync();
+          one.receive();
+        }
+        if (atOnce) expect(count(one)).toBe(written);
+        if (atOnce) expect(two.state.doc.eq(one.state.doc)).toBe(true);
+        one.state.doc.check();
+      }
+      one.sync();
+      two.receive();
+      expect(two.state.doc.eq(one.state.doc)).toBe(true);
+    }
+  });
+});
