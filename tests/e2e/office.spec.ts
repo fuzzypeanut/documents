@@ -121,6 +121,22 @@ test('PDF download has the highlight of text',async({page})=>{
   expect(fills).toContainEqual([1,0,1]);
 });
 
+test('PDF download has the text of a document that is only open for reading',async({page})=>{
+  await blank(page);
+  await page.keyboard.insertText('Exported PDF proof');
+  await page.evaluate(()=>{(window as unknown as {fpDocs:{mode:string}}).fpDocs.mode='viewing';});
+  await expect(page.locator('.fp-editor')).toHaveAttribute('contenteditable','false');
+  page.on('dialog',dialog=>dialog.accept());
+  const downloading=page.waitForEvent('download');
+  await menu(page,'File','Download','PDF document (.pdf)');
+  const bytes=await readFile((await (await downloading).path())!);
+  let drawing='';
+  for(let at=bytes.indexOf('stream\n');at>=0;at=bytes.indexOf('stream\n',at+1)) {
+    try { drawing+=inflateSync(bytes.subarray(at+7)).toString('latin1'); } catch { continue; }
+  }
+  expect(drawing).toContain('(Exported PDF proof)');
+});
+
 test('PDF download contains the actual document and does not invoke print',async({page})=>{
   await blank(page);
   await page.keyboard.insertText('Exported PDF proof');
