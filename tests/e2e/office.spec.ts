@@ -137,8 +137,8 @@ test('a refused PDF download names its reason until it is closed',async({page})=
   await expect(message).toHaveCount(1);
   await refused('the character “ř”, which the fonts of the PDF do not contain');
   await page.locator('.fp-editor').press('Enter');
-  await page.keyboard.type('- one');
-  await refused('a list');
+  await menu(page,'Insert','Horizontal line');
+  await refused('a horizontal line');
   await message.getByRole('button',{name:'Dismiss'}).click();
   await expect(message).toHaveCount(0);
 });
@@ -155,6 +155,25 @@ async function drawnPdf(page:Page) {
   }
   return drawing;
 }
+
+test('PDF download has the numbers and bullets of lists',async({page})=>{
+  await blank(page);
+  await page.evaluate(()=>{
+    const {view}=(window as unknown as {fpDocs:{editor:{view:import('prosemirror-view').EditorView}}}).fpDocs.editor;
+    const item=(text:string,...more:object[])=>({type:'list_item',content:[{type:'paragraph',content:[{type:'text',text}]},...more]});
+    const list=(type:string,attrs:object,...content:object[])=>({type,attrs,content});
+    const nodes=[list('ordered_list',{order:9},item('nine'),item('ten',list('ordered_list',{},item('letter'),item('letter two')))),
+      list('ordered_list',{listStyle:'upper-roman',order:1998},item('year')),list('bullet_list',{listStyle:'dash'},item('dash')),
+      ...['disc','arrow','star','check'].map(listStyle=>list('bullet_list',{listStyle},item(listStyle)))];
+    view.dispatch(view.state.tr.replaceWith(0,view.state.doc.content.size,nodes.map(node=>view.state.schema.nodeFromJSON(node))));
+  });
+  const drawing=await drawnPdf(page);
+  expect([...drawing.matchAll(/\((.*)\) Tj/g)].map(([,text])=>text)).toEqual(
+    ['9.','10.','a.','b.','MCMXCVIII.','\x96','nine','ten','letter','letter two','year','dash','disc','arrow','star','check']);
+  // The bullet, the arrow and the star are filled shapes, the box has a line too.
+  expect(drawing.match(/^f$/gm)).toHaveLength(3);
+  expect(drawing.match(/^B$/gm)).toHaveLength(1);
+});
 
 test('PDF download has the text of a document that is only open for reading',async({page})=>{
   await blank(page);

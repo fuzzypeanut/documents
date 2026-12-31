@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { safeLink } from './common';
+import { drawMarkers } from './pdf-lists';
 import { pageDimensionsPt, type PageSetup } from '../../model/page';
 
 const fontSizeLimit = 144;
@@ -30,7 +31,6 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
   if (!pages.length) throw new Error('The PDF was not downloaded, because no pages are shown.');
   if (pages.length > 200) throw refused('more than 200 pages');
   if (editor.textContent.length > characterLimit) throw refused(`more than ${characterLimit.toLocaleString('en')} characters`);
-  if (editor.querySelector('ul,ol')) throw refused('a list');
   if (editor.querySelector('hr')) throw refused('a horizontal line');
   if (editor.querySelector('pre,blockquote')) throw refused('a quotation or preformatted text');
   const size = pageDimensionsPt(page);
@@ -106,6 +106,21 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
     pdf.addImage(canvas.toDataURL('image/png'), 'PNG', box.x, box.y, box.w, box.h);
   }
 
+  function sizeOf(style: CSSStyleDeclaration) {
+    const pt = Number.parseFloat(style.fontSize) * .75;
+    if (!Number.isFinite(pt) || pt <= 0) throw refused('text without a size');
+    if (pt > fontSizeLimit) throw refused(`text larger than ${fontSizeLimit} pt`);
+    return pt;
+  }
+  drawMarkers(editor, { pdf, locate: location, setFont(style) {
+    const { face, variant } = font(style), color = rgb(style.color) ?? [0, 0, 0];
+    pdf.setFont(face, variant);
+    pdf.setFontSize(sizeOf(style));
+    pdf.setTextColor(...color);
+    pdf.setFillColor(...color);
+    pdf.setDrawColor(...color);
+  } });
+
   const range = document.createRange();
   for (const root of [editor, ...pages.flatMap(element => Array.from(element.querySelectorAll('.fp-hf')))]) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -120,9 +135,7 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
       if (missing) throw refused(`the character ${named(missing[0])}, which the fonts of the PDF do not contain`);
       const style = getComputedStyle(parent);
       if (style.display === 'none' || style.visibility === 'hidden') continue;
-      const sizePt = Number.parseFloat(style.fontSize) * .75;
-      if (!Number.isFinite(sizePt) || sizePt <= 0) throw refused('text without a size');
-      if (sizePt > fontSizeLimit) throw refused(`text larger than ${fontSizeLimit} pt`);
+      const sizePt = sizeOf(style);
       const { face, variant } = font(style);
       const textColor = rgb(style.color) ?? [0, 0, 0];
       const marked = parent.closest('.fp-highlight');
