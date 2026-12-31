@@ -93,7 +93,7 @@ async function paste() {
       return canvas;
     };
     return {png:draw(40,20).toDataURL('image/png'),jpeg:draw(40,20).toDataURL('image/jpeg'),webp:draw(40,20).toDataURL('image/webp'),
-      wide:draw(6100,2).toDataURL('image/png'),photo:draw(1500,1100,true).toDataURL('image/jpeg',.9)};
+      wide:draw(10_001,2).toDataURL('image/png'),photo:draw(1500,1100,true).toDataURL('image/jpeg',.9)};
   });
   pictures.gif='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
   const link=(href,title='')=>`<p>see <a href="${href}" title="${title}">the link</a> end</p>`;
@@ -342,8 +342,12 @@ async function paste() {
       await (inFirefox?real:event)(cases.length-1);
       await count(index+1);
     }
+    // From the end of the first paragraph to the end of the last one. The other member writes before that.
+    await owner.keyboard.type('Last');
     await owner.waitForTimeout(1000);
-    await editor(owner).press('Control+a');
+    await editor(owner).locator('p').first().click();
+    await owner.keyboard.press('End');
+    await owner.keyboard.press('Control+Shift+End');
     await owner.keyboard.press('Delete');
     await count(0);
     await owner.keyboard.press('Control+z');
@@ -356,7 +360,7 @@ async function paste() {
       await owner.keyboard.press('Control+z');
       await count(2);
     }
-    for (const page of [owner,peer]) await includes(page,['Three.Two.One.','Start']);
+    for (const page of [owner,peer]) await includes(page,['Three.Two.One.Start before','Last']);
     await saved(owner);
     console.log('PASS large pictures of another application come back with Undo while another member types');
   }
