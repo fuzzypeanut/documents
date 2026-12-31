@@ -121,6 +121,27 @@ test('PDF download has the highlight of text',async({page})=>{
   expect(fills).toContainEqual([1,0,1]);
 });
 
+test('a refused PDF download names its reason until it is closed',async({page})=>{
+  await blank(page);
+  page.on('dialog',dialog=>dialog.accept());
+  const message=page.locator('.fp-toast.is-error');
+  const refused=async(reason:string)=>{
+    await menu(page,'File','Download','PDF document (.pdf)');
+    await expect(message).toHaveText(['The PDF was not downloaded, because the document has '+reason+'. Use File → Print and select Save as PDF.']);
+  };
+  await page.keyboard.insertText('Dvořák');
+  await refused('the character “ř”, which the fonts of the PDF do not contain');
+  // Other messages close after 4 seconds.
+  await page.waitForTimeout(4500);
+  await expect(message).toHaveCount(1);
+  await refused('the character “ř”, which the fonts of the PDF do not contain');
+  await page.locator('.fp-editor').press('Enter');
+  await page.keyboard.type('- one');
+  await refused('a list');
+  await message.getByRole('button',{name:'Dismiss'}).click();
+  await expect(message).toHaveCount(0);
+});
+
 test('PDF download contains the actual document and does not invoke print',async({page})=>{
   await blank(page);
   await page.keyboard.insertText('Exported PDF proof');

@@ -290,9 +290,14 @@ export class AppState {
   /* ----------------------------------------------------------------- toasts */
 
   toast(text: string, kind: Toast['kind'] = 'info', action?: Toast['action']) {
+    const id = this.showToast(text, kind, action);
+    setTimeout(() => this.dismissToast(id), action ? 8000 : 4000);
+  }
+
+  private showToast(text: string, kind: Toast['kind'], action?: Toast['action']) {
     const id = ++this.toastSeq;
     this.toasts = [...this.toasts, { id, text, kind, action }];
-    setTimeout(() => this.dismissToast(id), action ? 8000 : 4000);
+    return id;
   }
 
   dismissToast(id: number) {
@@ -1321,10 +1326,14 @@ export class AppState {
     else this.toast('This decision depends on another pending change or on formatting the file did not keep. Decide the related changes first.', 'error');
   }
 
+  /** The reason why the last PDF was not downloaded takes longer to read. It stays until it is closed or the next attempt. */
+  private pdfError = 0;
+
   async exportPdf() {
     if (!this.editor) return;
+    this.dismissToast(this.pdfError);
     if (this.reviewChanges.length) {
-      this.toast('Resolve tracked changes before downloading a PDF. Use DOCX or ODT to preserve them.', 'error');
+      this.pdfError = this.showToast('Resolve tracked changes before downloading a PDF. Use DOCX or ODT to preserve them.', 'error');
       return;
     }
     if (!window.confirm('PDF download uses standard fonts. For the closest match to the editor or full Unicode, use File → Print and select Save as PDF. Continue?')) return;
@@ -1335,7 +1344,7 @@ export class AppState {
       const pdf = await downloadLayout(view.dom, view.state.doc.attrs.page as PageSetup, this.title);
       this.download(pdf, this.title, 'pdf');
     } catch (error) {
-      this.toast(error instanceof Error ? error.message : 'The PDF could not be downloaded.', 'error');
+      this.pdfError = this.showToast(error instanceof Error ? error.message : 'The PDF could not be downloaded.', 'error');
     }
   }
 
