@@ -32,7 +32,9 @@
 
   const scheme = typeof matchMedia !== 'undefined' ? matchMedia('(prefers-color-scheme: dark)') : undefined;
   const syncTheme = () => {
-    app.systemDark = services.native ? document.documentElement.dataset.theme === 'dark' : !!scheme?.matches;
+    // The theme "System" of the workspace is the setting of the computer.
+    const workspace = services.native ? document.documentElement.dataset.theme : undefined;
+    app.systemDark = workspace === 'dark' || (workspace !== 'light' && !!scheme?.matches);
   };
   // svelte-ignore state_referenced_locally
   syncTheme();
@@ -103,7 +105,8 @@
   {#if !services.native}{@html `<style>${paragraphStyleRules('.fp-editor')}</style>`}{/if}
 </svelte:head>
 
-<div class="fp-app" bind:this={workspace} data-theme={theme} class:is-preview={app.printPreview}>
+<!-- With this class of the Shell its colors are those of the theme in data-theme, when the member has chosen another one than the workspace has. -->
+<div class="fp-app" bind:this={workspace} data-theme={theme} class:fp-theme-preview={services.native && app.dark !== app.systemDark} class:is-preview={app.printPreview}>
   {#if app.withdrawn}
     <Withdrawn {app} />
   {:else if app.printPreview}
