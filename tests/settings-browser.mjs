@@ -398,7 +398,13 @@ async function startInText() {
   const created = await create();
   await start(created);
   assert.equal(await focused(), true);
-  // A member who goes elsewhere while it is loading stays there.
+  // A member who goes elsewhere before or while it is loading stays there.
+  await create();
+  await page.evaluate(() => { document.body.prepend(Object.assign(document.createElement('button'), {id:'account'})); document.querySelector('#account').focus(); });
+  await start(created);
+  assert.equal(await focused(), false);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'account');
+  await page.evaluate(() => document.querySelector('#account').remove());
   await create();
   await page.evaluate(() => { window.slow = true; });
   await start(created);

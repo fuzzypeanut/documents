@@ -58,6 +58,7 @@ export class EditorController {
   readonly pagination;
   private plugins: Plugin[];
   private opened = 0;
+  private enterPressed = false;
   /** Places that move with the edits made meanwhile. */
   private places = new Set<{ at: SelectionBookmark }>();
 
@@ -144,6 +145,13 @@ export class EditorController {
         return !moved && this.convertPictures(slice, view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? null);
       },
       handleDOMEvents: {
+        // Enter on a button or a link that leads into the text can still be held down here. It must not write lines.
+        keydown: (_view, event) => {
+          if (event.key !== 'Enter' || !event.repeat) this.enterPressed = event.key === 'Enter';
+          else if (!this.enterPressed) event.preventDefault();
+          return event.defaultPrevented;
+        },
+        blur: () => { this.enterPressed = false; return false; },
         mousedown: (view, event) => {
           const target = event.target as HTMLElement;
           // Clicking a checklist box toggles it.

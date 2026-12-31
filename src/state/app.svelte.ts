@@ -331,10 +331,9 @@ export class AppState {
     try {
       if (this.services.native) {
         if (this.services.initialDocument) {
-          const before = document.activeElement;
           await this.reopen(this.services.initialDocument);
-          // Not when the document is missing, or the member has gone elsewhere meanwhile.
-          if (this.services.startInText && this.docId && !this.loadFailed && !this.withdrawn && [before, document.body].includes(document.activeElement)) this.focusText();
+          // Not when the document is missing. The button of the member is gone, so a focus elsewhere is their own choice.
+          if (this.services.startInText && this.docId && !this.loadFailed && !this.withdrawn && document.activeElement === document.body) this.focusText();
         } else this.services.libraryLocation?.();
         return;
       }
