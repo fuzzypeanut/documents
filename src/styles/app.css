@@ -138,6 +138,10 @@ body {
   outline-offset: -1px;
   border-color: transparent;
 }
+/* Dialogs are outside .fp-app, where the Shell gives fields the text color of its own theme. */
+.fp-editor-dialog :is(input, select, textarea) {
+  color: var(--fp-text);
+}
 .fp-textarea {
   width: 100%;
   min-height: 64px;

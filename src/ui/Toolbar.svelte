@@ -196,8 +196,7 @@
                 execute(app, `format.style.${s.id}`);
               }}
               style:font-size="{Math.min(s.fontSize, 20) * 1.15}px"
-              style:font-style={s.italic ? 'italic' : 'normal'}
-              style:color={s.color}>{s.label}</button
+              style:font-style={s.italic ? 'italic' : 'normal'}>{s.label}</button
             >
           {/each}
         </div>

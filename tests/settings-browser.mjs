@@ -111,6 +111,15 @@ async function pageDefault() {
     await page.getByRole('menu').last().locator('.fp-menu-item', {hasText:label}).first().click();
   };
   await command('Page setup…');
+  // The Shell gives fields the text color of its own theme. In a dialog of the editor they must be readable all the same.
+  await page.evaluate(() => {
+    const shell = new CSSStyleSheet();
+    shell.replaceSync('input, select { color: rgb(229, 238, 241) }');
+    document.adoptedStyleSheets = [shell, ...document.adoptedStyleSheets];
+  });
+  const colors = await dialog.locator('input, select').evaluateAll(fields => fields.map(field => getComputedStyle(field).color));
+  assert.ok(colors.length > 4);
+  assert.deepEqual([...new Set(colors)], ['rgb(32, 33, 36)']);
   await dialog.getByLabel('Paper size').selectOption('a4');
   await dialog.getByLabel('Landscape').check();
   await dialog.getByRole('button', {name:'Set as default'}).click();
