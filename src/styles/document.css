@@ -92,6 +92,11 @@
   text-decoration: underline;
   cursor: text;
 }
+/* Text that is only open for reading shows no cursor. */
+.fp-editor[aria-readonly='true']:focus-visible {
+  outline: 2px solid var(--fp-accent);
+  outline-offset: 4px;
+}
 .fp-editor sup,
 .fp-editor sub {
   font-size: 0.7em;

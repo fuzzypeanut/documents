@@ -8,6 +8,7 @@ import { draftsWritten, LocalDraftJournal } from './integration/native/drafts';
 import { NativeCollaboration } from './integration/native/collaboration';
 import { NativeDocumentRepository, NativeRevisionService } from './integration/native/documents';
 import { timedRequest } from './integration/native/request';
+import { takeStarted } from './integration/native/started';
 import type { Role } from './integration/types';
 import { builtInFormats } from './integration/local/formats';
 import { paragraphStyleRules } from './model/styles';
@@ -70,7 +71,7 @@ export async function mount(target: HTMLElement, context: Context) {
         collaboration: new NativeCollaboration(request),
         localDraft: (id,onError) => new LocalDraftJournal(request,context.organization,user.id,id,onError),
         revisions: new NativeRevisionService(request, user), formats: builtInFormats(),
-        initialDocument: route[1],
+        initialDocument: route[1], startInText: takeStarted(route[1]),
         nativeSharing: {
           search(id, query, cursor, signal) {
             return request('/sharing/' + id + '/recipients', {

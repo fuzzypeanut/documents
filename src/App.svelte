@@ -123,6 +123,10 @@
     </div>
   {:else}
     <div class="fp-chrome">
+      {#if !app.loading && !app.loadFailed && !app.reopening}
+        <!-- The first stop of the Tab key, before the many buttons of the menus and the toolbar. -->
+        <div class="to-text"><a href="#fp-document-text" onclick={(e) => (e.preventDefault(), app.focusText())}>Go to the text</a></div>
+      {/if}
       {#if !app.compact || app.loadFailed || app.reopening || app.unsent || app.outdated}<TitleBar {app} />{/if}
       <Toolbar {app} />
     </div>
@@ -211,6 +215,25 @@
   }
   .fp-chrome {
     flex: none;
+  }
+  .to-text {
+    position: relative;
+    height: 0;
+    z-index: 700;
+  }
+  .to-text a {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    padding: 8px 12px;
+    background: var(--fp-surface);
+    color: var(--fp-text);
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .to-text a:not(:focus) {
+    clip-path: inset(50%);
+    pointer-events: none;
   }
   .fp-body {
     flex: 1;

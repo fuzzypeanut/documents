@@ -80,8 +80,10 @@ export class EditorController {
     this.view = new EditorView(mount, {
       state: createEditorState(opts.doc, this.plugins),
       editable: () => (opts.editable ? opts.editable() : true),
-      attributes: { spellcheck: String(opts.spellcheck ?? true), class: 'fp-editor', 'aria-label': 'Document text', role: 'textbox', 'aria-multiline': 'true',
-        'aria-description': 'Tab indents or moves to the next table cell. To leave the text, press Escape and then Tab.' },
+      attributes: (): Record<string, string> => ({ id: 'fp-document-text', spellcheck: String(opts.spellcheck ?? true), class: 'fp-editor', 'aria-label': 'Document text', role: 'textbox', 'aria-multiline': 'true',
+        // Text that cannot be edited gets the keyboard focus only with a tabindex.
+        ...(!opts.editable || opts.editable() ? { 'aria-description': 'Tab indents or moves to the next table cell. To leave the text, press Escape and then Tab.' } :
+          { 'aria-readonly': 'true', tabindex: '0' }) }),
       nodeViews: {
         image: (node, view, getPos) => new ImageView(node, view, getPos, opts.nativeImages),
       },
@@ -265,6 +267,8 @@ export class EditorController {
 
   focus() {
     this.view.focus();
+    // ProseMirror moves the focus only into text that can be edited.
+    if (!this.view.editable) this.view.dom.focus({ preventScroll: true });
   }
 
   destroy() {

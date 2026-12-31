@@ -362,6 +362,58 @@ async function discarded() {
   assert.equal(await page.getByRole('button', {name:'Recover local draft'}).count(), 0);
   console.log('PASS a draft is discarded only once the saved revision has opened, and a retry shows that it is loading');
 }
+// The cursor goes into the text only right after the member's own "New document".
+async function startInText() {
+  const page = await open();
+  const start = (location, role = 'owner') => page.evaluate(async ({location, role}) => {
+    const {mount} = await import('/main.js');
+    await window.instance?.unmount();
+    window.instance = await mount(document.querySelector('main'), {
+      organization:'example', location, user:{actorId:'one'}, navigate:path => { window.wanted = path; return true; },
+      async request(path, options) {
+        if (path === '/settings/effective') return {values:{}};
+        if (path === '/settings/personal') return {revision:0, values:{}};
+        if (path === '/documents' && options?.method === 'POST') return {id:'10000000-0000-4000-8000-000000000001', revision:1};
+        if (path.startsWith('/documents?') && window.slow) await new Promise(resolve => setTimeout(resolve, 500));
+        if (path.startsWith('/documents?')) return {id:new URLSearchParams(path.split('?')[1]).get('id'), revision:1, title:'Untitled document', role,
+          createdAt:'2026-01-01T00:00:00Z', updatedAt:'2026-01-01T00:00:00Z', content:{type:'doc', content:[{type:'paragraph'}]}};
+        if (path.startsWith('/draft-key/')) return {key:'A'.repeat(43)};
+        return {items:[], entries:[], nextCursor:null};
+      },
+    });
+  }, {location, role});
+  const focused = async () => {
+    await page.locator('.fp-editor').waitFor();
+    await page.locator('.fp-loading').waitFor({state:'detached'});
+    await page.waitForTimeout(100);
+    return page.evaluate(() => document.activeElement === document.querySelector('.fp-editor'));
+  };
+  const create = async () => {
+    await start('/');
+    await page.evaluate(() => { window.wanted = ''; });
+    await page.getByRole('button', {name:'New document'}).click();
+    await page.waitForFunction(() => window.wanted);
+    return page.evaluate(() => window.wanted);
+  };
+  const created = await create();
+  await start(created);
+  assert.equal(await focused(), true);
+  // A member who goes elsewhere while it is loading stays there.
+  await create();
+  await page.evaluate(() => { window.slow = true; });
+  await start(created);
+  await page.getByRole('textbox', {name:'Document title'}).evaluate(title => title.focus());
+  assert.equal(await focused(), false);
+  await page.evaluate(() => { window.slow = false; });
+  await start(created);
+  assert.equal(await focused(), false);
+  await start(created, 'viewer');
+  assert.equal(await focused(), false);
+  await page.getByRole('link', {name:'Go to the text'}).focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await focused(), true);
+  console.log('PASS the cursor is in the text of a document that the member has just made, and one link leads into any other');
+}
 async function duplicate() {
   const page = await open();
   await page.evaluate(async () => {
@@ -633,6 +685,7 @@ try {
   await unavailable();
   await discarded();
   await duplicate();
+  await startInText();
   await styles();
   await history();
   await pasting();

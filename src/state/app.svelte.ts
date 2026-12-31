@@ -3,6 +3,7 @@ import { allowReviewDecision, decideChanges, pendingChanges, reviewTransaction, 
 import { downloadOriginal } from '../integration/office/common';
 import { downloadLayout } from '../integration/office/pdf';
 import { untilAvailable } from '../integration/native/availability';
+import { startedByMember } from '../integration/native/started';
 import type { LocalDraftJournal, RecoveredDraft } from '../integration/native/drafts';
 import { createCollabConnector } from '../engine/collab';
 import { isOutdated } from '../integration/native/collaboration';
@@ -300,6 +301,13 @@ export class AppState {
     return id;
   }
 
+  /** To the place in the text where the cursor was last. */
+  focusText() {
+    if (!this.editor) return;
+    this.editor.focus();
+    this.editor.view.dispatch(this.editor.view.state.tr.scrollIntoView());
+  }
+
   dismissToast(id: number) {
     this.toasts = this.toasts.filter((t) => t.id !== id);
   }
@@ -321,8 +329,12 @@ export class AppState {
     const hash = new URLSearchParams(location.hash.slice(1));
     try {
       if (this.services.native) {
-        if (this.services.initialDocument) await this.reopen(this.services.initialDocument);
-        else this.services.libraryLocation?.();
+        if (this.services.initialDocument) {
+          const before = document.activeElement;
+          await this.reopen(this.services.initialDocument);
+          // Not when the document is missing, or the member has gone elsewhere meanwhile.
+          if (this.services.startInText && this.docId && !this.loadFailed && !this.withdrawn && [before, document.body].includes(document.activeElement)) this.focusText();
+        } else this.services.libraryLocation?.();
         return;
       }
       if (hash.has('doc')) {
@@ -668,6 +680,8 @@ export class AppState {
     }
     const created = this.services.native ? await this.services.documents.load(stored.id) : stored;
     if (!created) throw new Error('Could not load the new document.');
+    // The workspace opens it in another instance of the editor.
+    if (this.services.native && focus) startedByMember(stored.id);
     await this.load(created, []);
     if (focus) this.editor?.focus();
   }

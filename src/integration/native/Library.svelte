@@ -3,6 +3,7 @@
   import { downloadOriginal } from '../office/common';
   import { attributeImportedReview } from '../office/review';
   import { documentWrite } from './documents';
+  import { startedByMember } from './started';
   import { explained, IMPORT_TIMEOUT, isTimeout } from './request';
   import { docxFormat } from '../office/docx';
   import { odtFormat } from '../office/odt';
@@ -204,6 +205,7 @@
         body:JSON.stringify({title:'Untitled document',content:docToJSON(emptyDoc()),useDefaultPage:true}),
       });
       actionKey = undefined;
+      startedByMember(receipt.id);
       navigate(editorPath(receipt.id));
     } catch (reason) {
       error = explained(reason, 'The document could not be created. Try again.');

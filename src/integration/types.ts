@@ -189,6 +189,8 @@ export interface DocumentServices {
   };
   localDraft?(id:string,onError:(failed:boolean)=>void): import('./native/drafts').LocalDraftJournal;
   initialDocument?: string;
+  /** The member has just made the initial document, so the cursor goes into its text. */
+  startInText?: boolean;
   documentLocation?(id: string): void;
   libraryLocation?(): void;
   /** Absent = single-user editing. */
