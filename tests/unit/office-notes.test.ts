@@ -3,7 +3,7 @@ import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
 import { docxFormat } from '../../src/integration/office/docx';
 import { CONTENTS_TEXT, FIELD_TEXT, INTERNAL_LINK } from '../../src/integration/office/fields';
-import { NOTES_AT_END } from '../../src/integration/office/footnotes';
+import { NOTES_AT_END, NOTES_RENUMBERED } from '../../src/integration/office/footnotes';
 import { odtFormat } from '../../src/integration/office/odt';
 import { docFromJSON } from '../../src/model/document';
 
@@ -65,8 +65,11 @@ describe('footnotes and endnotes', () => {
     expect(lines).toEqual(['normal: a^Z^b^i^c^AA^', 'h1: Notes', 'normal: ^Z^ five <page>', 'normal: ^AA^ six', 'normal: ^i^ two']);
   });
   it('numbers notes anew when two would have the same number', async () => {
-    expect((await odt(`<text:p>a${odfNote('1', '<text:p>one</text:p>')} b${odfNote('1', '<text:p>two</text:p><text:p>more</text:p>')}</text:p>`)).lines)
-      .toEqual(['normal: a^1^ b^2^', 'h1: Notes', 'normal: ^1^ one', 'normal: ^2^ two', 'normal: more']);
+    const { lines, warnings } = await odt(`<text:p>a${odfNote('1', '<text:p>one</text:p>')} b${odfNote('1', '<text:p>two</text:p><text:p>more</text:p>')}</text:p>`);
+    expect(lines).toEqual(['normal: a^1^ b^2^', 'h1: Notes', 'normal: ^1^ one', 'normal: ^2^ two', 'normal: more']);
+    expect(warnings).toContain(NOTES_RENUMBERED);
+    const word = await docx(p(run('a') + reference(1)) + '<w:sectPr><w:footnotePr><w:numRestart w:val="eachPage"/></w:footnotePr></w:sectPr>', { footnote: note(1, run(' one')) });
+    expect(word.warnings).toContain(NOTES_RENUMBERED);
   });
   it('keeps a note that came or went with a tracked change', async () => {
     const change = (kind: string, content: string) => `<w:${kind} w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z">${content}</w:${kind}>`;

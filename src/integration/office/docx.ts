@@ -3,7 +3,7 @@ import { authorOf, reviewRenderer, dateOf, RESTYLED_FORMATTING, sourceChange } f
 import { docFromJSON } from '../../model/document';
 import { commentMarker, commentPoint, marker, markNotes, readNotes, type OfficeNote } from './notes';
 import { CONTENTS_TEXT, FIELD_TEXT, INTERNAL_LINK, keepContents, keepFieldText, symbolText } from './fields';
-import { NOTES_AT_END, placeWordNotes } from './footnotes';
+import { placeWordNotes } from './footnotes';
 import JSZip from 'jszip';
 import {Mark,type Node as PMNode} from 'prosemirror-model';
 import {schema} from '../../model/schema';
@@ -196,7 +196,7 @@ async function readDocx(file:Blob,filename:string) {
   const warnings=new Set<string>();
   if (contents) warnings.add(CONTENTS_TEXT);
   if (fields) warnings.add(FIELD_TEXT);
-  if (placedNotes) warnings.add(NOTES_AT_END);
+  if (placedNotes) warnings.add(placedNotes);
   if (split.length) warnings.add('Section paper sizes and margins are preserved. Pagination may differ from Word.');
   if (formatting.length) warnings.add('Pending Word character formatting can be accepted or rejected.');
   if (moved) warnings.add('A tracked move opens as a separate deletion and insertion. Accept or reject both sides together.');

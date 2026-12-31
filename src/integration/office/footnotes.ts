@@ -1,6 +1,7 @@
 import { attribute, child, children, descendants, notSupported, packagePath, xml, type Package } from './common';
 
 export const NOTES_AT_END = 'Footnotes and endnotes become numbered text under a heading at the end of the document.';
+export const NOTES_RENUMBERED = NOTES_AT_END + ' They are numbered anew. References to them in the text keep the old numbers.';
 
 const WORD = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const RELATION = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -27,7 +28,7 @@ function wordNumber(format: string | undefined, number: number): string {
 /** Move the notes of a Word document to its end, before anything else reads it. Their links join those of the document. */
 export async function placeWordNotes(zip: Package, root: Element, body: Element, relationships: Map<string | undefined, Element>, styles: Element | null) {
   const found = KINDS.flatMap(kind => descendants(root, kind + 'Reference').map(reference => ({ kind, reference })));
-  if (!found.length) return false;
+  if (!found.length) return undefined;
   const create = (name: string, value?: string) => {
     const element = root.ownerDocument.createElementNS(WORD, 'w:' + name);
     if (value !== undefined) element.setAttributeNS(WORD, 'w:val', value);
@@ -54,12 +55,15 @@ export async function placeWordNotes(zip: Package, root: Element, body: Element,
   const settings = await xml(zip, 'word/settings.xml', true);
   const counts = { footnote: 0, endnote: 0 };
   const own = (reference: Element) => !['1', 'true', 'on'].includes(attribute(reference, 'customMarkFollows') ?? '');
-  const labels = distinct(found.filter(({ reference }) => own(reference)).map(({ kind }) => {
+  let restarts = false;
+  const counted = found.filter(({ reference }) => own(reference)).map(({ kind }) => {
     const sources = [child(body, 'sectPr'), settings].map(source => child(source, kind + 'Pr'));
     const setting = (name: string) => sources.map(source => attribute(child(source, name), 'val')).find(Boolean);
+    if (['eachPage', 'eachSect'].includes(setting('numRestart') ?? '')) restarts = true;
     const start = Number(setting('numStart') ?? 1);
     return wordNumber(setting('numFmt') ?? (kind === 'endnote' ? 'lowerRoman' : 'decimal'), (start > 0 && start <= 10_000 ? Math.floor(start) : 1) + counts[kind]++);
-  }));
+  });
+  const labels = distinct(counted), message = restarts || labels !== counted ? NOTES_RENUMBERED : NOTES_AT_END;
   const parts = new Map<string, Map<string | undefined, Element>>();
   for (const kind of new Set(found.map(({ kind }) => kind))) {
     const link = [...relationships.values()].find(item => attribute(item, 'Type')?.endsWith('/' + kind + 's'));
@@ -106,13 +110,13 @@ export async function placeWordNotes(zip: Package, root: Element, body: Element,
   }
   const end = child(body, 'sectPr');
   for (const element of moved) body.insertBefore(element, end);
-  return true;
+  return message;
 }
 
 /** Move the notes of an OpenDocument text to its end, before anything else reads it. */
 export function placeOdfNotes(content: Element, body: Element, styles: Element | null) {
   const found = descendants(body, 'note');
-  if (!found.length) return false;
+  if (!found.length) return undefined;
   if (found.some(note => descendants(note, 'note').length || note.closest('annotation'))) return notSupported('footnotes inside notes or comments');
   const create = (name: string, style?: string) => {
     const element = body.ownerDocument.createElementNS(TEXT, 'text:' + name);
@@ -126,7 +130,7 @@ export function placeOdfNotes(content: Element, body: Element, styles: Element |
   definition.append(look);
   content.prepend(definition);
   const notes = KINDS.flatMap(kind => found.filter(note => (attribute(note, 'note-class') === 'endnote') === (kind === 'endnote')));
-  const labels = distinct(notes.map(note => child(note, 'note-citation')?.textContent?.trim() ?? ''));
+  const shown = notes.map(note => child(note, 'note-citation')?.textContent?.trim() ?? ''), labels = distinct(shown);
   const title = create('h', 'Heading_20_1');
   title.setAttributeNS(TEXT, 'text:outline-level', '1');
   const language = descendants(styles ?? content, 'default-style').filter(style => attribute(style, 'family') === 'paragraph').map(style => attribute(child(style, 'text-properties'), 'language'))[0];
@@ -142,5 +146,5 @@ export function placeOdfNotes(content: Element, body: Element, styles: Element |
     moved.push(...parts);
   }
   body.append(...moved);
-  return true;
+  return labels === shown ? NOTES_AT_END : NOTES_RENUMBERED;
 }

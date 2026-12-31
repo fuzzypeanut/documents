@@ -3,7 +3,7 @@ import { authorOf, reviewRenderer, dateOf, RESTYLED_FORMATTING } from './review'
 import { docFromJSON } from '../../model/document';
 import { commentMarker, commentPoint, marker, markNotes, readNotes, type OfficeNote } from './notes';
 import { CONTENTS_TEXT, FIELD_TEXT, INTERNAL_LINK, ODF_CONTENTS, ODF_FIELDS, ODF_PLACES } from './fields';
-import { NOTES_AT_END, placeOdfNotes } from './footnotes';
+import { placeOdfNotes } from './footnotes';
 import JSZip from 'jszip';
 import {Mark,type Node as PMNode} from 'prosemirror-model';
 import {schema} from '../../model/schema';
@@ -64,7 +64,8 @@ export const odtFormat:DocumentFormat={
     if(!body) throw new Error('ODT document body is missing.');
     const warnings=new Set<string>();
     if(styles&&descendants(styles,'note').length) return notSupported('footnotes outside the text');
-    if(placeOdfNotes(content,body,styles)) warnings.add(NOTES_AT_END);
+    const placedNotes=placeOdfNotes(content,body,styles);
+    if(placedNotes) warnings.add(placedNotes);
     const {changes,structures,breaks}=await readTrackedChanges(body,warnings,budget);
     const roots=[styles,content].filter((root):root is Element=>!!root);
     const collect=(tag:string)=>new Map(roots.flatMap(root=>descendants(root,tag)).map(el=>[attribute(el,'name'),el]));
