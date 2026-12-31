@@ -175,6 +175,18 @@ test('PDF download has the numbers and bullets of lists',async({page})=>{
   expect(drawing.match(/^B$/gm)).toHaveLength(1);
 });
 
+test('PDF download counts the items of a list over several pages',async({page})=>{
+  await blank(page);
+  await page.evaluate(()=>{
+    const {view}=(window as unknown as {fpDocs:{editor:{view:import('prosemirror-view').EditorView}}}).fpDocs.editor;
+    const items=Array.from({length:130},(_,index)=>({type:'list_item',content:[{type:'paragraph',content:[{type:'text',text:'Item '+(index+1)}]}]}));
+    view.dispatch(view.state.tr.replaceWith(0,view.state.doc.content.size,view.state.schema.nodeFromJSON({type:'ordered_list',content:items})));
+  });
+  await expect(page.locator('.fp-page')).toHaveCount(3);
+  const numbers=[...(await drawnPdf(page)).matchAll(/\((\d+)\.\) Tj/g)].map(([,number])=>Number(number));
+  expect(numbers).toEqual(Array.from({length:130},(_,index)=>index+1));
+});
+
 test('PDF download has the text of a document that is only open for reading',async({page})=>{
   await blank(page);
   await page.keyboard.insertText('Exported PDF proof');

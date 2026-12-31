@@ -54,7 +54,9 @@ export function drawMarkers(editor: HTMLElement, { pdf, locate, setFont }: Drawi
     // Halfway up the small letters.
     const middle = baseline - size * .27;
     if (list instanceof HTMLOListElement) {
-      const label = ordinal(type, list.start + Array.from(list.children).indexOf(item)) + '.';
+      // The space between two pages is in the list too, where a page begins with a later item.
+      const items = Array.from(list.children).filter(child => child.tagName === 'LI');
+      const label = ordinal(type, list.start + items.indexOf(item)) + '.';
       pdf.text(label, right - space - pdf.getTextWidth(label), baseline);
     } else if (type === 'disc' || type === 'circle') {
       pdf.setLineWidth(size * .06);
