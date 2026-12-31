@@ -29,6 +29,11 @@ function members(...blocks: PMNode[]) {
       dispatch, receive,
       undo: () => undo(state, dispatch),
       redo: () => redo(state, dispatch),
+      /** What the editor knows as written by others. */
+      get theirs() {
+        const [, parts] = Object.entries(state).find(([name]) => name.startsWith('others$'))! as [string, { from: number; to: number }[]];
+        return parts.map(({ from, to }) => state.doc.textBetween(from, to));
+      },
       sync() {
         receive();
         for (const step of sendableSteps(state)?.steps ?? []) { stored.steps.push(step); stored.ids.push(id); }
@@ -80,13 +85,33 @@ describe('Undo and Redo keep what another member has written meanwhile', () => {
     expect(() => two.state.doc.check()).not.toThrow();
   });
 
+  it('also when they go on before the Undo was sent', () => {
+    const [one, two] = members(paragraph('one'), paragraph('two'));
+    write(' typed text', 4)(one);
+    one.sync();
+    two.receive();
+    write('OTHER', 8)(two);
+    two.sync();
+    one.receive();
+    one.undo();
+    write('Z', two.state.doc.content.size - 1)(two);
+    two.sync();
+    one.receive();
+    expect(one.theirs).toEqual(['OTHER', 'Z']);
+    one.redo();
+    one.undo();
+    one.sync();
+    two.receive();
+    expect(two.text).toBe('oneOTHER|twoZ');
+  });
+
   // With unsent edits the service orders them, and an edit can remove what was written in its place at the same time.
   it.each([['sent at once', true], ['sent later', false]])('through many edits of two members, %s', (_name, atOnce) => {
-    let seed = 7;
+    let seed = 7, checked = 0;
     const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below;
     for (let run = 0; run < 150; run++) {
       const [one, two] = members(paragraph('start'), list('item'), table('cell', 'next'), paragraph('end'));
-      let written = 0;
+      let written = 0, removed = false;
       for (let turn = 0; turn < 25; turn++) {
         const places: number[] = [];
         one.state.doc.descendants((node, pos) => { if (node.isTextblock) for (let at = 0; at <= node.content.size; at++) places.push(pos + 1 + at); });
@@ -111,11 +136,15 @@ describe('Undo and Redo keep what another member has written meanwhile', () => {
         }
         if (atOnce) expect(count(one)).toBe(written);
         if (atOnce) expect(two.state.doc.eq(one.state.doc)).toBe(true);
+        // Text that an own deletion at the same moment has removed comes back as part of the own Undo.
+        removed ||= count(one) !== written;
+        if (!removed) { expect(one.theirs.join('').split('X').length - 1).toBe(written); checked++; }
         one.state.doc.check();
       }
       one.sync();
       two.receive();
       expect(two.state.doc.eq(one.state.doc)).toBe(true);
     }
+    expect(checked).toBeGreaterThan(1000);
   });
 });

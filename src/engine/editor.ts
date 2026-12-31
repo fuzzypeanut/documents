@@ -41,7 +41,7 @@ export interface EditorOptions {
   /** Pasted content with pictures was not inserted: another document is open now, or this one cannot be edited any more. */
   onNotInserted?: () => void;
   /** An edit was not made because the service would refuse it. Without this, edits are not checked. */
-  onRefused?: (reason: 'size' | 'content', undoing: boolean) => void;
+  onRefused?: (reason: 'size' | 'content' | 'others', undoing: boolean) => void;
   /** Gap between pages in px. */
   pageGap?: number;
 }
@@ -96,6 +96,7 @@ export class EditorController {
         const checked = !!opts.onRefused && !tr.getMeta('collab$');
         if (checked) tr = inSmallSteps(this.view.state, tr);
         const { state, transactions } = applyKeepingOthers(this.view.state, tr);
+        if (!transactions.length && tr.getMeta('history$')) return void opts.onRefused?.('others', true);
         // The last check before an edit is sent.
         if (checked && state.doc !== this.view.state.doc) {
           const reason = refusal(this.view.state.doc, state.doc, transactions.flatMap(({ steps }) => steps));

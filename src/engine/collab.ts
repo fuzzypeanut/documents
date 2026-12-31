@@ -1,10 +1,10 @@
 import { collab, getVersion, receiveTransaction, sendableSteps } from 'prosemirror-collab';
-import { type EditorState, Plugin, PluginKey } from 'prosemirror-state';
+import { type EditorState, Plugin, PluginKey, type Transaction } from 'prosemirror-state';
 import { Mapping, Step } from 'prosemirror-transform';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { schema } from '../model/schema';
 import { removesPictures } from '../model/stored';
-import { markOthers } from './others';
+import { isPutBack, markOthers } from './others';
 import type { CollabAuthority, CollaborationUpdates, PresenceState } from '../integration/types';
 
 /** An edit that is sent this often without a confirmed or a new version ends the connection, after about 36 seconds. */
@@ -55,7 +55,11 @@ export function received(state:EditorState, steps:Step[], clientIDs:(string | nu
   let own=0;
   while (clientIDs[own]===clientID) own++;
   const first=(tr.getMeta('rebased') as number | undefined) ?? 0;
-  return markOthers(tr,first,first+steps.length-own);
+  const theirs=Array.from({length:Math.max(0,steps.length-own)},(_,i) => first+i);
+  // Own unsent steps come last, once more. Among them can be text of others that Undo has put back.
+  const unsent=(tr.getMeta('collab$') as {unconfirmed:{origin:Transaction}[]}).unconfirmed;
+  if (theirs.length) unsent.forEach(({origin},i) => { if (isPutBack(origin)) theirs.push(tr.steps.length-unsent.length+i); });
+  return markOthers(tr,theirs);
 }
 
 export function createCollabConnector(

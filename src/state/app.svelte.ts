@@ -251,7 +251,8 @@ export class AppState {
       onImageFiles: (files, pos) => void this.insertImageFiles(files, pos),
       onPicturesLeft: (count) => this.toast(leftPictures(count), 'error'),
       onNotInserted: () => this.toast(NOT_INSERTED, 'error'),
-      onRefused: this.services.native ? (reason, undoing) => this.toast(reason === 'size' ? undoing ?
+      onRefused: this.services.native ? (reason, undoing) => this.toast(reason === 'others' ?
+        'This was not undone or redone, because another member has written in the same place.' : reason === 'size' ? undoing ?
         'This is too large to bring back in one step. Version history can have an earlier version with it.' :
         'This is too large to save, so the change was not made. Make it in smaller parts, or use smaller pictures.' :
         'Documents cannot save this change, so it was not made. Everything else is unchanged.', 'error') : undefined,
