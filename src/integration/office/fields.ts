@@ -30,21 +30,26 @@ export function keepFieldText(root: Element) {
     if (!paragraph) continue;
     const drop: Element[] = [], open: { code: string; result: boolean }[] = [];
     let fits = true;
-    const runs = children(paragraph).flatMap(el => el.localName === 'hyperlink' ? children(el) : [el]).filter(el => el.localName === 'r');
-    for (const run of runs) for (const part of children(run)) {
-      const field = open.at(-1);
-      if (part.localName === 'fldChar') {
-        drop.push(part);
-        const kind = attribute(part, 'fldCharType');
-        if (kind === 'begin' && !children(part).length) open.push({ code: '', result: false });
-        else if (kind === 'separate' && field && !field.result && plain(field.code)) field.result = true;
-        else if (kind === 'end' && field?.result) open.pop();
-        else fits = false;
-      } else if (part.localName === 'instrText') {
-        drop.push(part);
-        if (field && !field.result) field.code += part.textContent;
-        else fits = false;
-      } else if (part.localName !== 'rPr' && open.some(outer => !outer.result)) drop.push(part);
+    const items = children(paragraph).flatMap(el => el.localName === 'hyperlink' ? children(el) : [el]);
+    // Changed text inside a code would show up as text of the document.
+    for (const item of items) {
+      if (['ins', 'del'].includes(item.localName) && open.some(outer => !outer.result)) fits = false;
+      if (item.localName !== 'r') continue;
+      for (const part of children(item)) {
+        const field = open.at(-1);
+        if (part.localName === 'fldChar') {
+          drop.push(part);
+          const kind = attribute(part, 'fldCharType');
+          if (kind === 'begin' && !children(part).length) open.push({ code: '', result: false });
+          else if (kind === 'separate' && field && !field.result && plain(field.code)) field.result = true;
+          else if (kind === 'end' && field?.result) open.pop();
+          else fits = false;
+        } else if (part.localName === 'instrText') {
+          drop.push(part);
+          if (field && !field.result) field.code += part.textContent;
+          else fits = false;
+        } else if (part.localName !== 'rPr' && open.some(outer => !outer.result)) drop.push(part);
+      }
     }
     if (!fits || open.length || descendants(paragraph, 'fldChar').some(mark => !drop.includes(mark))) continue;
     for (const part of drop) part.remove();

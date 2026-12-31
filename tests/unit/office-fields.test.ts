@@ -43,6 +43,7 @@ describe('Word fields', () => {
     ['a link to a page', field('HYPERLINK "https://example.org/"', run('site'))],
     ['a field without an end', mark('begin') + code('DATE') + mark('separate') + run('today')],
     ['a field without shown text', mark('begin') + code('DATE') + mark('end')],
+    ['a tracked change inside a code', mark('begin') + code('REF a') + `<w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">${run('secret')}</w:ins>` + mark('separate') + run('x') + mark('end')],
     ['a form', '<w:r><w:fldChar w:fldCharType="begin"><w:ffData/></w:fldChar></w:r>' + code('DATE') + mark('separate') + run('x') + mark('end')],
   ])('refuses %s', async (_name, content) => {
     await expect(docx(content)).rejects.toThrow(/advanced fields|unsupported Word run content/);
