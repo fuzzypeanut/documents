@@ -167,6 +167,28 @@ export function withoutStyleMarks(marks:Mark[],style:string) {
     (mark.type.name==='italic'&&def.italic)));
 }
 
+const luminance=(color:string)=>[.2126,.7152,.0722].reduce((sum,weight,index)=>{
+  const part=parseInt(color.slice(1+index*2,3+index*2),16)/255;
+  return sum+weight*(part<=.04045?part/12.92:((part+.055)/1.055)**2.4);
+},0);
+/** The contrast of two colors, as WCAG defines it. */
+const contrast=(a:string,b:string)=>{
+  const [dark,light]=[luminance(a),luminance(b)].sort((x,y)=>x-y);
+  return (light+.05)/(dark+.05);
+};
+/**
+ * Office shows text without a color of its own in white on a dark background. The editor has no such rule, and no background
+ * for paragraphs: text in a light color keeps it as a highlight.
+ */
+export function readableMarks(marks:Mark[],chosen:boolean,style:string,cell:string|null,paragraph:string|null) {
+  const set=(name:string):string|undefined=>marks.find(mark=>mark.type.name===name)?.attrs.color;
+  const behind=set('highlight')??cell, color=set('color')??styleDef(style).color??'#000000';
+  // A color that the style of the editor has too is left out of the marks. Here it must stay, or it would be automatic in the next file.
+  if (!set('color')&&behind&&contrast('#ffffff',behind)>contrast('#000000',behind)) return [...marks,schema.mark('color',{color:chosen?color:'#ffffff'})];
+  if (!chosen) return marks;
+  return !set('highlight')&&paragraph&&contrast(color,cell??'#ffffff')<3&&contrast(color,paragraph)>=3?[...marks,schema.mark('highlight',{color:paragraph})]:marks;
+}
+
 /** The selected file remains local. Saving a copy never reserializes or opens the package. */
 export function downloadOriginal(file: File) {
   const link = document.createElement('a');

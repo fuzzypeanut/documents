@@ -16,7 +16,7 @@ import {extension,readTrackedChanges,REVIEW_NS} from './odt-changes';
 import {LIST_STEP,bulletStyle,displayedBullet,displayedNumber,knownBullet,numberStyle} from './numbering';
 import {ownFormatting,repeatsStyle,type ListMembership,type StyleText} from '../../model/formatting';
 import {DEFAULT_FONT,DEFAULT_FONT_SIZE,PARAGRAPH_STYLES,styleDef} from '../../model/styles';
-import {XML,attribute,checkBreaks,child,children,withoutStyleMarks,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml,fontAllowed} from './common';
+import {XML,attribute,checkBreaks,child,children,withoutStyleMarks,readableMarks,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml,fontAllowed} from './common';
 
 const mime='application/vnd.oasis.opendocument.text';
 const ns={fp:REVIEW_NS,loext:'urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0',dc:'http://purl.org/dc/elements/1.1/',office:'urn:oasis:names:tc:opendocument:xmlns:office:1.0',text:'urn:oasis:names:tc:opendocument:xmlns:text:1.0',style:'urn:oasis:names:tc:opendocument:xmlns:style:1.0',table:'urn:oasis:names:tc:opendocument:xmlns:table:1.0',draw:'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0',fo:'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0',svg:'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0',xlink:'http://www.w3.org/1999/xlink'};
@@ -35,7 +35,7 @@ function count(value:string|undefined,limit:number) {
   return n;
 }
 const OWN_FORMATS:Record<string,string[]>={'font-weight':['bold'],'font-style':['italic'],'text-underline-style':['underline'],'text-line-through-style':['strike'],'font-family':['fontFamily'],'font-name':['fontFamily'],
-  'font-size':['fontSize'],color:['color'],'background-color':['highlight'],'text-position':['superscript','subscript']};
+  'font-size':['fontSize'],color:['color'],'use-window-font-color':['color'],'background-color':['highlight'],'text-position':['superscript','subscript']};
 const alignments:Record<string,string>={start:'left',end:'right',left:'left',right:'right',center:'center',justify:'justify'};
 const color=(value:string|undefined)=>value&&/^#[0-9a-f]{6}$/i.test(value)?value:undefined;
 const nodeName=(node:Element)=>Object.entries(ns).find(([,uri])=>uri===node.namespaceURI)?.[0]+':'+node.localName;
@@ -176,6 +176,7 @@ export const odtFormat:DocumentFormat={
           if(value) result.set(type,schema.mark(type,{color:value}));
           else if(attribute(p,key)==='transparent') result.delete(type);
         }
+        if(attribute(p,'use-window-font-color')==='true') result.delete('color');
         const position=attribute(p,'text-position');
         if(position) for(const type of ['superscript','subscript']) result.delete(type);
         if(position?.startsWith('super')) result.set('superscript',schema.mark('superscript'));
@@ -198,6 +199,9 @@ export const odtFormat:DocumentFormat={
       const hidden=chain.map(definition=>attribute(child(definition,'text-properties'),'display')).filter(Boolean).at(-1)==='none';
       if(hidden&&(element.textContent||['s','tab','image'].some(tag=>descendants(element,tag).length))) notSupported('hidden text');
     }
+    /** The paragraph that is read now. Its color is left out where the editor's own style has the same one. */
+    const place:{style:string;sameColor?:boolean;cell:string|null;paragraph:string|null}={style:'normal',cell:null,paragraph:null};
+    const shown=(marks:Mark[])=>readableMarks(marks,!!place.sameColor||marks.some(mark=>mark.type.name==='color'),place.style,place.cell,place.paragraph);
     async function inline(parent:Element,active:Mark[],restyled?:{style:string;previous:string;text:StyleText}):Promise<PMNode[]> {
       const result:PMNode[]=[];
       let insertion: string | undefined;
@@ -207,7 +211,7 @@ export const odtFormat:DocumentFormat={
         if(item.nodeType===3&&item.textContent){
           if(restyled&&marksHere.some(mark=>mark.attrs.kind==='formatting'&&mark.attrs.before)) warnings.add(RESTYLED_FORMATTING);
           budget.produce(byteLength(item.textContent)+marksHere.reduce((size,mark)=>size+byteLength(mark.attrs.href??''),0));
-          result.push(schema.text(item.textContent,marksHere));
+          result.push(schema.text(item.textContent,shown(marksHere)));
           continue;
         }
         if(item.nodeType!==1) continue;
@@ -248,10 +252,10 @@ export const odtFormat:DocumentFormat={
             // One short element can stand for thousands of spaces.
             const spaces=count(attribute(element,'c'),4096);
             budget.produce(spaces);
-            result.push(schema.text(' '.repeat(spaces),marksHere));
+            result.push(schema.text(' '.repeat(spaces),shown(marksHere)));
             break;
           }
-          case 'text:tab':result.push(schema.text('\t',active));break;
+          case 'text:tab':result.push(schema.text('\t',shown(active)));break;
           case 'text:line-break':result.push(schema.node('hard_break'));break;
           case 'text:soft-page-break':break;
           case 'office:annotation':{
@@ -387,7 +391,10 @@ export const odtFormat:DocumentFormat={
               }
               formatChange=decision(change,before&&{...before,...list,...(restyled&&{text:restyled.text})});
             }
-            const content=await inline(el,withoutStyleMarks(marks(chain,[]),attrs.style),restyled);
+            const all=marks(chain,[]);
+            const kept=withoutStyleMarks(all,attrs.style);
+            Object.assign(place,{style:attrs.style,sameColor:all.some(mark=>mark.type.name==='color'&&!kept.includes(mark)),paragraph:color(defs['background-color'])??null});
+            const content=await inline(el,kept,restyled);
             const breakChange=breaks.get(el)?.attrs??null;
             if(content.length||breakChange||formatChange||defs['break-before']!=='page') result.push(schema.node('paragraph',{...attrs,breakChange,formatChange},content));
             if(defs['break-after']==='page') result.push(schema.node('page_break'));
@@ -435,12 +442,14 @@ export const odtFormat:DocumentFormat={
                 if(cell.localName!=='table-cell'||count(attribute(cell,'number-columns-repeated'),1)!==1) return notSupported('a repeated or unsupported table cell');
                 const colspan=count(attribute(cell,'number-columns-spanned'),40);
                 const rowspan=count(attribute(cell,'number-rows-spanned'),50);
-                const content=await blocks(cell);
                 const shade=(definition:Element|null)=>color(attribute(child(definition,'table-cell-properties'),'background-color'))??null;
+                const background=styleChain(attribute(cell,'style-name'),'table-cell').map(shade).filter(Boolean).at(-1)??null, outer=place.cell;
+                place.cell=background??outer;
+                const content=await blocks(cell);
+                place.cell=outer;
                 const change=structureOf(cell,'cell');
                 const formatChange=change&&decision(change,{background:color(extension(change.region,'before-background'))??null});
-                cells.push(schema.node(header?'table_header':'table_cell',{colspan,rowspan,formatChange,
-                  background:styleChain(attribute(cell,'style-name'),'table-cell').map(shade).filter(Boolean).at(-1)??null},content.length?content:[schema.node('paragraph')]));
+                cells.push(schema.node(header?'table_header':'table_cell',{colspan,rowspan,formatChange,background},content.length?content:[schema.node('paragraph')]));
               }
               const change=structureOf(row,'row');
               rows.push(schema.node('table_row',{rowChange:change&&decision(change,null)},cells));

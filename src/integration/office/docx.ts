@@ -14,7 +14,7 @@ import {budgetOf,byteLength} from './limits';
 import {LIST_STEP,listBuilder,wordList,wordNumbering,type WordList} from './numbering';
 import {PARAGRAPH_PROPERTIES,ownFormatting,repeatsStyle,type ListMembership,type StyleText} from '../../model/formatting';
 import {DEFAULT_FONT,DEFAULT_FONT_SIZE,PARAGRAPH_STYLES,styleDef} from '../../model/styles';
-import {XML,attribute,checkBreaks,child,children,withoutStyleMarks,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml,fontAllowed} from './common';
+import {XML,attribute,checkBreaks,child,children,withoutStyleMarks,readableMarks,descendants,documentContent,escape,exportImage,guardArchive,imageNode,map,notSupported,packagePath,resolvePage,safeLink,xml,fontAllowed} from './common';
 
 const word='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const relation='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -249,6 +249,7 @@ async function readDocx(file:Blob,filename:string) {
       if (size!==undefined && size>0) result.set('fontSize',schema.mark('fontSize',{size}));
       const color=value(prop,'color');
       if (color && /^[\da-f]{6}$/i.test(color)) result.set('color',schema.mark('color',{color:'#'+color}));
+      else if (color==='auto') result.delete('color');
       const shading=attribute(child(prop,'shd'),'fill');
       if (shading && /^[\da-f]{6}$/i.test(shading)) result.set('highlight',schema.mark('highlight',{color:'#'+shading}));
       else if (shading==='auto') result.delete('highlight');
@@ -354,11 +355,14 @@ async function readDocx(file:Blob,filename:string) {
     return sourceChange('formatting',attribute(records[0],'author'),attribute(records[0],'date'),{...before,...(moved&&{list:membership(oldList)}),...(restyled&&{text})}).attrs;
   }
 
+  let cellShade:string|null=null;
   async function paragraph(element:Element,list:WordList|null):Promise<PMNode[]> {
     await budget.pause();
     const props=child(element,'pPr');
     const now=paragraphAttributes(props,list);
     const {attrs,chain,styleName}=now;
+    const fill=[...chain.map(style=>child(style,'pPr')),props].map(prop=>attribute(child(prop,'shd'),'fill')).filter(Boolean).at(-1)??'';
+    const paragraphShade=/^[\da-f]{6}$/i.test(fill)?'#'+fill:null;
     const result:PMNode[]=[];
     let inline:PMNode[]=[];
     const change=paragraphChange(props,now,list);
@@ -369,11 +373,12 @@ async function readDocx(file:Blob,filename:string) {
     function marksOf(run:Element,prop:Element|null,link?:string) {
       const character=styleChain(value(child(run,'rPr'),'rStyle')).map(style=>child(style,'rPr'));
       const own=[...character,prop].filter((p):p is Element=>!!p);
-      const result=withoutStyleMarks(runMarks([defaults,...chain.map(style=>child(style,'rPr')),...own].filter((p):p is Element=>!!p),link),styleName);
+      const all=runMarks([defaults,...chain.map(style=>child(style,'rPr')),...own].filter((p):p is Element=>!!p),link);
+      const result=withoutStyleMarks(all,styleName);
       const types=own.flatMap(source=>children(source)).flatMap(setting=>OWN_FORMATS[setting.localName]??[]);
       if (styleText && repeatsStyle(types,result.map(mark=>mark.toJSON()),styleText,styleName,change!.before.style))
         warnings.add('Some text sets formatting that its new paragraph style also has. Rejecting the style changes that formatting too.');
-      return result;
+      return readableMarks(result,all.some(mark=>mark.type.name==='color'),styleName,cellShade,paragraphShade);
     }
     async function appendRun(run:Element,link?:string,review?:Mark) {
       await budget.pause();
@@ -547,8 +552,10 @@ async function readDocx(file:Blob,filename:string) {
             const props=child(cell,'tcPr');
             if (child(props,'hMerge')) return notSupported('legacy horizontal Word merges');
             if (col>=100) return notSupported('an invalid Word table span');
+            const background=shadeOf(props), outer=cellShade;
+            cellShade=background??outer;
             const content=await blocks(children(cell).filter(el=>el.localName!=='tcPr'));
-            const background=shadeOf(props);
+            cellShade=outer;
             const tracked=child(props,'tcPrChange');
             const old=child(tracked,'tcPr');
             if (tracked && (!sameProperties(old,props,['shd','tcW']) || shadeOf(old)===background))
