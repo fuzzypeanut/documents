@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import JSZip from 'jszip';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -119,6 +119,40 @@ test('PDF download has the highlight of text',async({page})=>{
     for(const [,color] of drawing.matchAll(/([\d.]+ [\d.]+ [\d.]+) rg\n[^\n]* re\nf/g)) fills.push(color.split(' ').map(Number));
   }
   expect(fills).toContainEqual([1,0,1]);
+});
+
+/** The drawing instructions of a PDF. */
+async function drawnPdf(page:Page) {
+  page.on('dialog',dialog=>dialog.accept());
+  const downloading=page.waitForEvent('download');
+  await menu(page,'File','Download','PDF document (.pdf)');
+  const bytes=await readFile((await (await downloading).path())!);
+  let drawing='';
+  for(let at=bytes.indexOf('stream\n');at>=0;at=bytes.indexOf('stream\n',at+1)) {
+    try { drawing+=inflateSync(bytes.subarray(at+7)).toString('latin1'); } catch { continue; }
+  }
+  return drawing;
+}
+
+test('PDF download has the text of a document that is only open for reading',async({page})=>{
+  await blank(page);
+  await page.keyboard.insertText('Exported PDF proof');
+  await page.evaluate(()=>{(window as unknown as {fpDocs:{mode:string}}).fpDocs.mode='viewing';});
+  await expect(page.locator('.fp-editor')).toHaveAttribute('contenteditable','false');
+  expect(await drawnPdf(page)).toContain('(Exported PDF proof)');
+});
+
+test('PDF download has the header row of a table on each of its pages',async({page})=>{
+  await blank(page);
+  await page.evaluate(()=>{
+    const {view}=(window as unknown as {fpDocs:{editor:{view:import('prosemirror-view').EditorView}}}).fpDocs.editor;
+    const row=(type:string,text:string)=>({type:'table_row',content:[{type,content:[{type:'paragraph',content:[{type:'text',text}]}]}]});
+    const rows=Array.from({length:70},(_,index)=>index?row('table_cell','Row '+index):row('table_header','Column'));
+    view.dispatch(view.state.tr.replaceWith(0,view.state.doc.content.size,view.state.schema.nodeFromJSON({type:'table',content:rows})));
+  });
+  await expect(page.locator('.fp-page')).toHaveCount(3);
+  await expect(page.locator('.fp-table-continued')).toHaveCount(2);
+  expect((await drawnPdf(page)).match(/\(Column\)|\(Row 69\)/g)).toHaveLength(4);
 });
 
 test('PDF download contains the actual document and does not invoke print',async({page})=>{

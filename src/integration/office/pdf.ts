@@ -105,7 +105,9 @@ export async function downloadLayout(editor: HTMLElement, page: PageSetup, title
     for (let current = walker.nextNode(); current; current = walker.nextNode()) {
       const text = current as Text;
       const parent = text.parentElement;
-      if (!parent || parent.closest('[contenteditable=false]') && !parent.closest('.fp-hf')) continue;
+      // The whole text is locked in a document that is only open for reading, and always the repeated header row of a table.
+      const locked = parent?.closest('[contenteditable=false]');
+      if (!parent || locked && locked !== editor && !parent.closest('.fp-hf,.fp-table-continued')) continue;
       if (!text.data.trim()) continue;
       if (/[^\x09\x0a\x0d\x20-\x7e\xa0-\xff\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026\u20ac]/u.test(text.data)) throw new Error(unsupported);
       const style = getComputedStyle(parent);
