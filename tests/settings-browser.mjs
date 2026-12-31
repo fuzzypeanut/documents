@@ -414,6 +414,58 @@ async function startInText() {
   assert.equal(await focused(), true);
   console.log('PASS the cursor is in the text of a document that the member has just made, and one link leads into any other');
 }
+// Two members in one document. The service only keeps the order of their steps.
+async function together() {
+  const steps = [], clientIDs = [], id = '00000000-0000-4000-8000-000000000001';
+  const member = async actorId => {
+    const page = await open();
+    await page.exposeFunction('collaborate', (method, from, body) => {
+      if (method === 'POST') {
+        const {version, steps:sent, clientId} = JSON.parse(body), accepted = version === steps.length;
+        if (accepted) for (const step of sent) { steps.push(step); clientIDs.push(clientId); }
+        return {accepted};
+      }
+      return {steps:steps.slice(from), clientIDs:clientIDs.slice(from), version:steps.length, role:'owner', presence:[]};
+    });
+    await page.evaluate(async ({actorId, id}) => {
+      const {mount} = await import('/main.js');
+      await mount(document.querySelector('main'), {
+        organization:'example', location:'/document/' + id, user:{actorId}, navigate:() => true,
+        async request(path, options) {
+          if (path.startsWith('/collaboration/')) return window.collaborate(options?.method ?? 'GET', Number(path.split('version=')[1]), options?.body);
+          if (path.startsWith('/documents?')) return {id, revision:1, collaborationVersion:0, title:'Together', role:'owner', createdAt:'2026-01-01T00:00:00Z', updatedAt:'2026-01-01T00:00:00Z',
+            content:{type:'doc', content:['First', 'Second'].map(text => ({type:'paragraph', content:[{type:'text', text}]}))}};
+          if (path.startsWith('/draft-key/')) return {key:'A'.repeat(43)};
+          return {items:[], entries:[], values:{}, revision:0};
+        },
+      });
+    }, {actorId, id});
+    const text = page.locator('.fp-editor[contenteditable=true]');
+    const shows = async (...lines) => {
+      await page.waitForFunction(lines => JSON.stringify([...document.querySelectorAll('.fp-editor p')].map(line => line.textContent)) === lines, JSON.stringify(lines), {timeout:10_000})
+        .catch(async () => assert.deepEqual(await text.locator('p').allInnerTexts(), lines));
+    };
+    await shows('First', 'Second');
+    await text.click();
+    return {page, shows};
+  };
+  const one = await member('one'), two = await member('two');
+  await one.page.keyboard.press('Control+a');
+  await one.page.keyboard.press('Delete');
+  await two.shows('');
+  await two.page.keyboard.type('Hello');
+  await one.shows('Hello');
+  await one.page.keyboard.press('Control+z');
+  for (const {shows} of [one, two]) await shows('Hello', 'First', 'Second');
+  await one.page.keyboard.press('Control+y');
+  for (const {shows} of [one, two]) await shows('Hello', '');
+  await one.page.keyboard.press('Control+z');
+  for (const {shows} of [one, two]) await shows('Hello', 'First', 'Second');
+  // The other member is still in their own text.
+  await two.page.keyboard.type('Again ');
+  for (const {shows} of [one, two]) await shows('Again Hello', 'First', 'Second');
+  console.log('PASS Undo and Redo of one member keep what another member has written');
+}
 async function duplicate() {
   const page = await open();
   await page.evaluate(async () => {
@@ -686,6 +738,7 @@ try {
   await discarded();
   await duplicate();
   await startInText();
+  await together();
   await styles();
   await history();
   await pasting();
