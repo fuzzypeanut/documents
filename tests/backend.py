@@ -64,7 +64,8 @@ def prepare():
             + [dict(actorId=actor, action=a, effect="allow", resource=place) for a in grants]))
     write("gateway-ca.crt", (root/"ca.crt").read_text())
     write("application.json", dict(databaseUrl=(root/"documents-runtime").read_text(),
-            authorizationOrigin="https://fp-client:8443", workloadIdentity=workload))
+            authorizationOrigin="https://fp-client:8443", workloadIdentity=workload,
+            services={"origin":"https://gateway-services:8445"}))
     return
 
 def encoded(value):

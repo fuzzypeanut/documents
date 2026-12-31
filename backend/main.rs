@@ -42,6 +42,10 @@ struct Config {
     audit: Option<audit::Config>,
     organization: Option<String>,
     draft_key: Option<String>,
+    /// Where a workload finds the calls between applications. The platform writes it for everyone who offers or uses content.
+    /// Here only the page uses them, through the Shell.
+    #[serde(rename = "services")]
+    _services: Option<serde::de::IgnoredAny>,
 }
 struct App {
     db: PgPool,
