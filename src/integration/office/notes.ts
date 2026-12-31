@@ -22,9 +22,11 @@ export const commentPoint = (id: string) => [commentMarker('start', id), comment
 /** The word before a place in a paragraph, or else the one after it. */
 function wordAt($at: ResolvedPos) {
   const text = $at.parent.textBetween(0, $at.parent.content.size, undefined, ' '), offset = $at.parentOffset;
-  const before = /\S{1,100}\s*$/u.exec(text.slice(0, offset)), after = /\S{1,100}/u.exec(text.slice(offset));
-  const start = $at.start() + (before ? before.index : offset + (after?.index ?? 0));
-  return [start, start + (before ? before[0].trimEnd() : after?.[0] ?? '').length];
+  // A search for the last word from the start of a long paragraph takes seconds. 100 characters have at most 200 units.
+  const earlier = text.slice(0, offset).trimEnd(), skipped = Math.max(0, earlier.length - 200);
+  const before = /\S{1,100}$/u.exec(earlier.slice(skipped)), after = /\S{1,100}/u.exec(text.slice(offset));
+  const start = $at.start() + (before ? skipped + before.index : offset + (after?.index ?? 0));
+  return [start, start + (before ?? after ?? [''])[0].length];
 }
 
 export type OfficeNote = { body: string; author: string; date: string; parent?: string; resolved?: boolean };

@@ -105,6 +105,19 @@ it.each(['docx', 'odt'])('puts a Writer comment without a range on the word befo
   expect(doc.textBetween(comments[0].anchor!.from, comments[0].anchor!.to)).toBe('with');
 });
 
+it('finds the words of comments in a very long paragraph at once', async () => {
+  const zip = new JSZip(), run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const marks = Array.from({ length: 50 }, (_, id) => run('word'.repeat(5000) + ' end' + id + '  ') + `<w:r><w:commentReference w:id="${id}"/></w:r>`);
+  zip.file('word/document.xml', `<w:document xmlns:w="${word}"><w:body><w:p>${marks.join('')}</w:p></w:body></w:document>`);
+  zip.file('word/comments.xml', `<w:comments xmlns:w="${word}">${marks.map((_, id) => `<w:comment w:id="${id}" w:author="A"><w:p>${run('note')}</w:p></w:comment>`).join('')}</w:comments>`);
+  zip.file('word/_rels/document.xml.rels', '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>');
+  const data = await zip.generateAsync({ type: 'uint8array' }), start = performance.now();
+  const { doc, comments } = await open('long.docx', data);
+  expect(comments.map(comment => comment.quote)).toEqual(marks.map((_, id) => 'end' + id));
+  expect(doc.textBetween(comments[49].anchor!.from, comments[49].anchor!.to)).toBe('end49');
+  expect(performance.now() - start).toBeLessThan(3000);
+});
+
 it.each(['docx', 'odt'])('keeps the reply to a Writer comment without a range (%s)', async extension => {
   const { doc, comments } = await saved('writer-reply.' + extension);
   expect(comments).toHaveLength(1);
