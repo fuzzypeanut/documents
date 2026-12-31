@@ -1,7 +1,7 @@
 import {grid} from './table';
 import { authorOf, reviewRenderer, dateOf, RESTYLED_FORMATTING, sourceChange } from './review';
 import { docFromJSON } from '../../model/document';
-import { commentMarker, marker, markNotes, readNotes, type OfficeNote } from './notes';
+import { commentMarker, commentPoint, marker, markNotes, readNotes, type OfficeNote } from './notes';
 import JSZip from 'jszip';
 import {Mark,type Node as PMNode} from 'prosemirror-model';
 import {schema} from '../../model/schema';
@@ -149,6 +149,7 @@ async function readDocx(file:Blob,filename:string) {
   const relationshipsById=new Map(children(relationships,'Relationship').map(link=>[attribute(link,'Id'),link]));
   const notes=new Map<string,OfficeNote>();
   const commentRelationship=children(relationships,'Relationship').find(ref=>attribute(ref,'Type')?.endsWith('/comments'));
+  const commentRanges=new Set(['commentRangeStart','commentRangeEnd'].flatMap(tag=>descendants(root,tag)).map(node=>attribute(node,'id')));
   const paragraphIds=new Map<string,string>();
   if (commentRelationship) {
     const noteXml=await xml(zip,packagePath('word/',attribute(commentRelationship,'Target')??''));
@@ -268,7 +269,8 @@ async function readDocx(file:Blob,filename:string) {
     const sources=[...chain,props].map(prop=>child(prop,'numPr')).filter(Boolean) as Element[];
     const id=sources.map(num=>value(num,'numId')).filter(Boolean).at(-1);
     const level=sources.map(num=>value(num,'ilvl')).filter(Boolean).at(-1);
-    return id && id!=='0' ? numberingOf(id,level,count) : null;
+    const heading=([...chain,props].map(prop=>value(prop,'outlineLvl')).filter(Boolean).at(-1)??'9')!=='9';
+    return id && id!=='0' ? numberingOf(id,level,count,heading ? child(props,'numPr') ? 'paragraph' : 'style' : undefined) : null;
   }
   function paragraphAttributes(props:Element|null,list:WordList|null) {
     const styleId=value(props,'pStyle');
@@ -304,7 +306,8 @@ async function readDocx(file:Blob,filename:string) {
       if (line && (!attribute(spacing,'lineRule')||attribute(spacing,'lineRule')==='auto')) attrs.lineHeight=line;
       else if (line) warnings.add('An exact Word line height was converted to the default line height.');
     }
-    if (left!==undefined) attrs.indent=list?left-LIST_STEP*(list.level+1):left;
+    // Text left of its place in the editor's list would lie on the marker.
+    if (left!==undefined) attrs.indent=list?Math.max(0,left-LIST_STEP*(list.level+1)):left;
     // The hanging part of a list paragraph holds its marker, which the editor places itself.
     if (list && Number(attrs.firstIndent)<0) attrs.firstIndent=0;
     const def=styleDef(styleName);
@@ -392,7 +395,13 @@ async function readDocx(file:Blob,filename:string) {
         }
         switch (part.localName) {
           case 'rPr': case 'lastRenderedPageBreak': break;
-          case 'commentReference': if(!notes.has(attribute(part,'id')??'')) return notSupported('a missing Word comment'); break;
+          case 'commentReference': {
+            const id=attribute(part,'id')??'';
+            if(!notes.has(id)) return notSupported('a missing Word comment');
+            // Writer has comments without a range.
+            if(!commentRanges.has(id)) inline.push(...commentPoint(id));
+            break;
+          }
           case 't': if (part.textContent) inline.push(schema.text(part.textContent,marks)); break;
           case 'tab': inline.push(schema.text('\t',marks)); break;
           case 'noBreakHyphen': inline.push(schema.text('\u2011',marks)); break;

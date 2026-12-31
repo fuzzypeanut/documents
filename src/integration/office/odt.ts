@@ -1,7 +1,7 @@
 import {grid} from './table';
 import { authorOf, reviewRenderer, dateOf, RESTYLED_FORMATTING } from './review';
 import { docFromJSON } from '../../model/document';
-import { commentMarker, marker, markNotes, readNotes, type OfficeNote } from './notes';
+import { commentMarker, commentPoint, marker, markNotes, readNotes, type OfficeNote } from './notes';
 import JSZip from 'jszip';
 import {Mark,type Node as PMNode} from 'prosemirror-model';
 import {schema} from '../../model/schema';
@@ -73,6 +73,18 @@ export const odtFormat:DocumentFormat={
       attribute(face,'name'),attribute(face,'font-family')?.replace(/^['"]|['"]$/g,''),
     ]));
     const notes=new Map<string,OfficeNote>();
+    const commentRanges=new Set(descendants(body,'annotation-end').map(end=>attribute(end,'name')));
+    const noteText=(parent:Element):string=>Array.from(parent.childNodes).map(item=>{
+      if(item.nodeType!==1) return item.nodeType===3?item.textContent??'':'';
+      const element=item as Element;
+      switch(nodeName(element)){
+        case 'text:span':case 'text:a':warnings.add('The formatting of comments is not kept.');return noteText(element);
+        case 'text:s':{const spaces=count(attribute(element,'c'),4096);budget.produce(spaces);return ' '.repeat(spaces);}
+        case 'text:tab':return '\t';
+        case 'text:line-break':return '\n';
+        default:return notSupported('non-text OpenDocument comments');
+      }
+    }).join('');
     const masters=roots.flatMap(root=>descendants(root,'master-page'));
     let masterName='Standard';
     let currentMaster=masterName;
@@ -233,13 +245,13 @@ export const odtFormat:DocumentFormat={
           case 'text:line-break':result.push(schema.node('hard_break'));break;
           case 'text:soft-page-break':break;
           case 'office:annotation':{
-            const name=attribute(element,'name')??'';
+            const name=attribute(element,'name')??'point-'+notes.size;
             if(!/^[\w.-]{1,100}$/.test(name)||notes.has(name)||notes.size>=100) return notSupported('invalid OpenDocument comments');
             const paragraphs=children(element,'p');
-            if(children(element).some(el=>!['creator','date','p'].includes(el.localName))||paragraphs.some(p=>children(p).length))
-              return notSupported('formatted or threaded OpenDocument comments');
-            notes.set(name,{parent:attribute(element,'parent-name'),resolved:attribute(element,'resolved')==='true',body:paragraphs.map(p=>p.textContent??'').join('\n'),author:child(element,'creator')?.textContent??'',date:child(element,'date')?.textContent??''});
-            result.push(commentMarker('start',name));
+            if(children(element).some(el=>!['creator','date','p'].includes(el.localName))) return notSupported('non-text OpenDocument comments');
+            notes.set(name,{parent:attribute(element,'parent-name'),resolved:attribute(element,'resolved')==='true',body:paragraphs.map(noteText).join('\n'),author:child(element,'creator')?.textContent??'',date:child(element,'date')?.textContent??''});
+            // Writer ends a comment only when it belongs to selected text.
+            result.push(...commentRanges.has(name)?[commentMarker('start',name)]:commentPoint(name));
             break;
           }
           case 'office:annotation-end':{
@@ -293,7 +305,8 @@ export const odtFormat:DocumentFormat={
         // The list level sets the position unless the paragraph's own style does.
         const direct=own(chain.at(-1));
         const label=child(child(definition,'list-level-properties'),'list-level-label-alignment');
-        indent=(length(direct['margin-left']??attribute(label,'margin-left'))??LIST_STEP*depth)-LIST_STEP*depth;
+        // Text left of its place in the editor's list would lie on the marker.
+        indent=Math.max(0,(length(direct['margin-left']??attribute(label,'margin-left'))??LIST_STEP*depth)-LIST_STEP*depth);
         firstIndent=Math.max(0,length(direct['text-indent'])??0);
       }
       const space=(key:string,normal:number)=>{
@@ -313,6 +326,7 @@ export const odtFormat:DocumentFormat={
       return type?{list:{type:type as ListMembership['type'],listStyle,order:Number(order)}}:notSupported('an invalid previous list');
     }
     const numbered=new Map<string,number>();
+    const outline=new Map((styles?descendants(styles,'outline-level-style'):[]).map(part=>[Number(attribute(part,'level')),part]));
     let sectionCount=0;
     async function blocks(parent:Element,depth=0,definition:Element|null=null,listName?:string):Promise<PMNode[]> {
       const result:PMNode[]=[];
@@ -323,6 +337,7 @@ export const odtFormat:DocumentFormat={
             const name=attribute(el,'style-name');
             const level=el.localName==='h'?count(attribute(el,'outline-level'),6):undefined;
             const {attrs,chain,defs}=paragraphAttributes(name,level,depth,definition);
+            if (level && attribute(outline.get(level)??null,'num-format')) warnings.add('The numbers of headings are not kept.');
             const master=chain.map(definition=>attribute(definition,'master-page-name')).filter(Boolean).at(-1);
             const section=master && currentMaster!==master && result.length>0;
             if (master && parent===body) {
