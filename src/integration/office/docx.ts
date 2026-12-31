@@ -2,7 +2,8 @@ import {grid} from './table';
 import { authorOf, reviewRenderer, dateOf, RESTYLED_FORMATTING, sourceChange } from './review';
 import { docFromJSON } from '../../model/document';
 import { commentMarker, commentPoint, marker, markNotes, readNotes, type OfficeNote } from './notes';
-import { FIELD_TEXT, INTERNAL_LINK, keepFieldText, symbolText } from './fields';
+import { CONTENTS_TEXT, FIELD_TEXT, INTERNAL_LINK, keepContents, keepFieldText, symbolText } from './fields';
+import { NOTES_AT_END, placeWordNotes } from './footnotes';
 import JSZip from 'jszip';
 import {Mark,type Node as PMNode} from 'prosemirror-model';
 import {schema} from '../../model/schema';
@@ -102,10 +103,19 @@ async function readDocx(file:Blob,filename:string) {
   const imageBudget={count:0,pixels:0,encodedBytes:0};
   const root=(await xml(zip,'word/document.xml'))!;
   if (root.namespaceURI!==word || root.localName!=='document') return notSupported('an unsupported Word document format');
+  const body=child(root,'body');
+  if (!body) throw new Error('DOCX document body is missing.');
+  const relationships=await xml(zip,'word/_rels/document.xml.rels',true);
+  const relationshipsById=new Map(children(relationships,'Relationship').map(link=>[attribute(link,'Id'),link]));
+  const styleXml=await xml(zip,'word/styles.xml',true);
+  const placedNotes=await placeWordNotes(zip,root,body,relationshipsById,styleXml);
+  if ([...relationshipsById.values()].some(ref=>attribute(ref,'TargetMode')==='External'&&!attribute(ref,'Type')?.endsWith('/hyperlink')))
+    return notSupported('an external resource reference');
   const moved=splitMoves(root);
   foldRowText(root);
+  const contents=keepContents(root);
   const fields=keepFieldText(root);
-  for (const [tag,label] of Object.entries({altChunk:'embedded alternate content',footnoteReference:'footnotes',endnoteReference:'endnotes',object:'embedded objects',pict:'legacy drawings',sdt:'content controls',instrText:'advanced fields',fldSimple:'advanced fields'})) {
+  for (const [tag,label] of Object.entries({altChunk:'embedded alternate content',object:'embedded objects',pict:'legacy drawings',sdt:'content controls',instrText:'advanced fields',fldSimple:'advanced fields'})) {
     if (descendants(root,tag).length) notSupported(label);
   }
   // Two anchors for each of the 100 comments. Changes look back past the anchors beside them.
@@ -133,8 +143,6 @@ async function readDocx(file:Blob,filename:string) {
   }
   if (['tblPrChange','tblGridChange','trPrChange','numberingChange','cellIns','cellDel','cellMerge','customXmlInsRangeStart','customXmlDelRangeStart'].some(tag=>descendants(root,tag).length))
     return notSupported('tracked changes to table layout, merged cells or legacy numbering');
-  const body=child(root,'body');
-  if (!body) throw new Error('DOCX document body is missing.');
   const sections=descendants(root,'sectPr').filter(part=>part.parentElement?.localName!=='sectPrChange');
   const columns=(part:Element)=>Number(attribute(child(part,'cols'),'num')??1)>1;
   if (sections.some(columns)) return notSupported('a multi-column Word section');
@@ -145,10 +153,6 @@ async function readDocx(file:Blob,filename:string) {
   if (split.length && (!child(body,'sectPr') || sections.slice(1).some(part=>
       !['nextPage',undefined].includes(value(part,'type'))||attribute(child(part,'pgNumType'),'start')!==undefined)))
     return notSupported('a continuous or separately numbered Word section');
-  const relationships=await xml(zip,'word/_rels/document.xml.rels',true);
-  if (children(relationships,'Relationship').some(ref=>attribute(ref,'TargetMode')==='External'&&!attribute(ref,'Type')?.endsWith('/hyperlink')))
-    return notSupported('an external resource reference');
-  const relationshipsById=new Map(children(relationships,'Relationship').map(link=>[attribute(link,'Id'),link]));
   const notes=new Map<string,OfficeNote>();
   const commentRelationship=children(relationships,'Relationship').find(ref=>attribute(ref,'Type')?.endsWith('/comments'));
   const commentRanges=new Set(['commentRangeStart','commentRangeEnd'].flatMap(tag=>descendants(root,tag)).map(node=>attribute(node,'id')));
@@ -184,21 +188,22 @@ async function readDocx(file:Blob,filename:string) {
       note.resolved=['1','true'].includes(attribute(link,'done')??'');
     }
   }
-  const styleXml=await xml(zip,'word/styles.xml',true);
   const defaults=child(child(child(styleXml,'docDefaults'),'rPrDefault'),'rPr');
   const theme=await xml(zip,'word/theme/theme1.xml',true);
   const scheme=theme?descendants(theme,'fontScheme')[0]:null;
   const styles=new Map(children(styleXml,'style').map(style=>[attribute(style,'styleId'),style]));
   const numbering=await xml(zip,'word/numbering.xml',true);
   const warnings=new Set<string>();
+  if (contents) warnings.add(CONTENTS_TEXT);
   if (fields) warnings.add(FIELD_TEXT);
+  if (placedNotes) warnings.add(NOTES_AT_END);
   if (split.length) warnings.add('Section paper sizes and margins are preserved. Pagination may differ from Word.');
   if (formatting.length) warnings.add('Pending Word character formatting can be accepted or rejected.');
   if (moved) warnings.add('A tracked move opens as a separate deletion and insertion. Accept or reject both sides together.');
   if (markFormatting.length) warnings.add('Tracked formatting of paragraph marks changes no visible text and is not kept.');
   if (changes.length) warnings.add('Pending Word text changes remain editable. Imported changes are stored under your account, with source author names and dates retained as supplied by the file.');
   if (notes.size) warnings.add('Word comments will be saved under your account. Original author and date labels are preserved inside the comment text.');
-  if (descendants(root,'rPr').some(prop=>children(prop).some(el=>!['rStyle','b','i','u','strike','rFonts','sz','color','shd','vertAlign','highlight','lang','szCs','bCs','iCs','rtl','noProof'].includes(el.localName))))
+  if (descendants(root,'rPr').some(prop=>children(prop).some(el=>!['rStyle','b','i','u','strike','rFonts','sz','color','shd','vertAlign','highlight','lang','szCs','bCs','iCs','rtl','noProof','webHidden'].includes(el.localName))))
     warnings.add('Some Word text effects are unavailable in the editor and may look different.');
   const chains=new Map<string|undefined,Element[]>();
   const styleChain=(start:string|undefined):Element[]=>{

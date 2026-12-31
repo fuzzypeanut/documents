@@ -38,7 +38,7 @@ describe('Word fields', () => {
     expect((await docx(mark('begin') + code('=') + field('SEQ a', run('hidden')) + code('+1') + mark('separate') + run('8') + mark('end'))).text).toBe('8');
   });
   it.each([
-    ['a table of contents', field('TOC \\o "1-3"', run('One 1'))],
+    ['a changed code of a table of contents', mark('begin') + `<w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">${run('secret')}</w:ins>` + code('TOC') + mark('separate') + run('x') + mark('end')],
     ['an index entry', mark('begin') + code('XE "word"') + mark('end')],
     ['a link to a page', field('HYPERLINK "https://example.org/"', run('site'))],
     ['a field without an end', mark('begin') + code('DATE') + mark('separate') + run('today')],

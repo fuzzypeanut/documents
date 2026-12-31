@@ -2,7 +2,8 @@ import {grid} from './table';
 import { authorOf, reviewRenderer, dateOf, RESTYLED_FORMATTING } from './review';
 import { docFromJSON } from '../../model/document';
 import { commentMarker, commentPoint, marker, markNotes, readNotes, type OfficeNote } from './notes';
-import { FIELD_TEXT, INTERNAL_LINK, ODF_FIELDS, ODF_PLACES } from './fields';
+import { CONTENTS_TEXT, FIELD_TEXT, INTERNAL_LINK, ODF_CONTENTS, ODF_FIELDS, ODF_PLACES } from './fields';
+import { NOTES_AT_END, placeOdfNotes } from './footnotes';
 import JSZip from 'jszip';
 import {Mark,type Node as PMNode} from 'prosemirror-model';
 import {schema} from '../../model/schema';
@@ -55,13 +56,15 @@ export const odtFormat:DocumentFormat={
     if(nodeName(content)!=='office:document-content') return notSupported('an unsupported OpenDocument content part');
     for(const root of [content,styles]) {
       if(!root) continue;
-      for(const [tag,label] of Object.entries({script:'scripts','event-listeners':'event handlers',section:'sections',note:'footnotes or endnotes',object:'embedded objects',plugin:'embedded plugins','text-box':'floating text boxes'})) {
+      for(const [tag,label] of Object.entries({script:'scripts','event-listeners':'event handlers',section:'sections',object:'embedded objects',plugin:'embedded plugins','text-box':'floating text boxes'})) {
         if(descendants(root,tag).length) notSupported(label);
       }
     }
     const body=child(child(content,'body'),'text');
     if(!body) throw new Error('ODT document body is missing.');
     const warnings=new Set<string>();
+    if(styles&&descendants(styles,'note').length) return notSupported('footnotes outside the text');
+    if(placeOdfNotes(content,body,styles)) warnings.add(NOTES_AT_END);
     const {changes,structures,breaks}=await readTrackedChanges(body,warnings,budget);
     const roots=[styles,content].filter((root):root is Element=>!!root);
     const collect=(tag:string)=>new Map(roots.flatMap(root=>descendants(root,tag)).map(el=>[attribute(el,'name'),el]));
@@ -455,7 +458,14 @@ export const odtFormat:DocumentFormat={
             result.push(table);break;
           }
           case 'text:sequence-decls':break;
-          default:return notSupported('unsupported document content ('+el.localName+')');
+          case 'text:index-title':result.push(...await blocks(el));break;
+          default:
+            if(ODF_CONTENTS.has(nodeName(el))){
+              warnings.add(CONTENTS_TEXT);
+              result.push(...await blocks(child(el,'index-body')??el));
+              break;
+            }
+            return notSupported('unsupported document content ('+el.localName+')');
         }
       }
       return result;
