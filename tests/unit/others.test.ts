@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { deleteSelection, splitBlock } from 'prosemirror-commands';
 import { collab, getVersion, sendableSteps } from 'prosemirror-collab';
-import { history, redo, undo } from 'prosemirror-history';
+import { history, redo, redoDepth, undo, undoDepth } from 'prosemirror-history';
 import type { Node as PMNode } from 'prosemirror-model';
 import { AllSelection, EditorState, TextSelection, type Transaction } from 'prosemirror-state';
 import type { Step } from 'prosemirror-transform';
@@ -103,6 +103,30 @@ describe('Undo and Redo keep what another member has written meanwhile', () => {
     one.sync();
     two.receive();
     expect(two.text).toBe('oneOTHER|twoZ');
+  });
+
+  it('and are the same as without it for a member alone', () => {
+    let seed = 11;
+    const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below;
+    for (let run = 0; run < 100; run++) {
+      const [one] = members(paragraph('start'), list('item'), table('cell', 'next'), paragraph('end'));
+      let plain = EditorState.create({ doc: one.state.doc, plugins: [history({ newGroupDelay: 0 })] });
+      const dispatch = (tr: Transaction) => { plain = plain.apply(tr); };
+      for (let turn = 0; turn < 40; turn++) {
+        const at = random(one.state.doc.content.size), end = random(one.state.doc.content.size), action = random(7);
+        if (action === 0) { one.undo(); undo(plain, dispatch); }
+        else if (action === 1) { one.redo(); redo(plain, dispatch); }
+        else for (const [state, change] of [[one.state, one.dispatch], [plain, dispatch]] as const) {
+          const chosen = state.tr.setSelection(TextSelection.between(state.doc.resolve(Math.min(at, end)), state.doc.resolve(Math.max(at, end))));
+          if (action === 2) splitBlock(state.apply(chosen), change);
+          else change(action === 3 ? chosen.deleteSelection() : action === 4 ? chosen.replaceSelectionWith(paragraph('own')) : chosen.insertText('own'));
+        }
+        if (random(2)) one.sync();
+        expect(one.state.doc.eq(plain.doc)).toBe(true);
+        expect([undoDepth(one.state), redoDepth(one.state)]).toEqual([undoDepth(plain), redoDepth(plain)]);
+        expect(one.theirs).toEqual([]);
+      }
+    }
   });
 
   // With unsent edits the service orders them, and an edit can remove what was written in its place at the same time.
