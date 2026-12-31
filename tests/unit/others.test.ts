@@ -39,6 +39,26 @@ function members(...blocks: PMNode[]) {
         for (const step of sendableSteps(state)?.steps ?? []) { stored.steps.push(step); stored.ids.push(id); }
         receive();
       },
+      /** As the connector sends, 32 steps in a request, with the rule of the service: only its author may add a suggestion. */
+      send() {
+        const suggestions = (of: PMNode) => {
+          const found = new Map<string, string>();
+          of.descendants(node => {
+            const change = node.marks.find(mark => mark.type.name === 'reviewChange')?.attrs;
+            if (change && change.actor !== id) found.set(change.id, (found.get(change.id) ?? '') + node.text);
+          });
+          return found;
+        };
+        receive();
+        for (let sendable; (sendable = sendableSteps(state)); receive()) {
+          const before = stored.steps.reduce((now, step) => step.apply(now).doc!, doc), steps = sendable.steps.slice(0, 32);
+          const old = suggestions(before);
+          for (const [change, text] of suggestions(steps.reduce((now, step) => step.apply(now).doc!, before))) {
+            if (old.get(change) !== text) throw new Error('The service refuses this edit.');
+          }
+          for (const step of steps) { stored.steps.push(step); stored.ids.push(id); }
+        }
+      },
     };
   };
   return [member('one'), member('two')];
@@ -103,6 +123,50 @@ describe('Undo and Redo keep what another member has written meanwhile', () => {
     one.sync();
     two.receive();
     expect(two.text).toBe('oneOTHER|twoZ');
+  });
+
+  it('but not while it is a suggestion that nobody has decided', () => {
+    const [one, two] = members(paragraph('one'));
+    write(' typed text', 4)(one);
+    one.sync();
+    two.receive();
+    const mark = schema.marks.reviewChange.create({ id: 's-1', actor: 'two', kind: 'insertion', time: 1 });
+    two.dispatch(two.state.tr.insert(8, schema.text('OTHER', [mark])));
+    two.sync();
+    one.receive();
+    one.undo();
+    expect(one.text).toBe('one typOTHERed text');
+    expect(sendableSteps(one.state)).toBeNull();
+    two.dispatch(two.state.tr.removeMark(8, 13, mark));
+    two.sync();
+    one.receive();
+    one.undo();
+    expect(one.text).toBe('oneOTHER');
+  });
+
+  // Both would be refused by the service, and then nothing of this member is stored any more.
+  it.each([['many suggestions, which need several requests', 40, false], ['a suggestion that is withdrawn before the Undo was sent', 1, true]])('with %s', (_name, count, withdrawn) => {
+    const [one, two] = members(paragraph('one'));
+    write(' typed'.repeat(count), 4)(one);
+    one.send();
+    two.receive();
+    const tr = two.state.tr;
+    for (let i = count; i--;) tr.insert(6 + i * 6, schema.text('X', [schema.marks.reviewChange.create({ id: 's-' + i, actor: 'two', kind: 'insertion', time: 1 })]));
+    two.dispatch(tr);
+    two.send();
+    one.receive();
+    const before = one.text;
+    one.undo();
+    if (withdrawn) {
+      two.dispatch(two.state.tr.delete(6, 7));
+      two.send();
+    }
+    expect(() => one.send()).not.toThrow();
+    two.receive();
+    expect(one.state.doc.eq(two.state.doc)).toBe(true);
+    expect(one.text).toBe(withdrawn ? before.replace('X', '') : before);
+    write('Z', 1)(one);
+    expect(() => one.send()).not.toThrow();
   });
 
   it('and are the same as without it for a member alone', () => {

@@ -77,6 +77,15 @@ function putBack(tr: Transaction, at: number, slice: Slice): boolean {
   return false;
 }
 
+/** Whether a part holds a suggestion that nobody has decided yet. */
+function suggested(slice: Slice): boolean {
+  let found = false;
+  slice.content.descendants(({ marks, attrs }) => {
+    found ||= !!(attrs.formatChange || attrs.breakChange || attrs.rowChange) || marks.some(mark => mark.type.name === 'reviewChange');
+  });
+  return found;
+}
+
 /**
  * Applies a transaction. Undo and Redo replace the whole place of the member's own change, with everything that others have
  * written there since. So their text is taken out before and put back afterwards, unknown to the history: when it is
@@ -93,6 +102,9 @@ export function applyKeepingOthers(state: EditorState, tr: Transaction): { state
     return left.reduce((size, { from, to }) => size + to - from, 0) < part.to - part.from;
   });
   if (!removed.length) return state.applyTransaction(tr);
+  // Only its author may add a suggestion. The service would refuse to have it put back when that is sent in a later request
+  // than its removal, or when it was decided meanwhile. Then nothing more of this member would be stored.
+  if (removed.some(({ from, to }) => suggested(state.doc.slice(from, to)))) return { state, transactions: [] };
 
   const out = state.tr.setMeta('addToHistory', false);
   for (const { from, to } of [...removed].reverse()) out.delete(from, to);
