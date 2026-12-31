@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {chromium} from 'playwright-core';
+import {chromium, firefox} from 'playwright-core';
 
 // Exercise the real native bundle in independent contexts, with settings transport simulated.
 const legacy = ["fp.documents.library", "grid"], choice = "grid";
 const key = 'org.fuzzypeanut.documents.library-layout';
 const snapshot = {revision:0, values:{}};
 const browser = await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM, args:['--no-sandbox']});
-async function open() {
-  const context = await browser.newContext();
+async function open(engine = browser) {
+  const context = await engine.newContext();
   const page = await context.newPage();
   await page.route('https://fixture.test/**', route => route.request().url().endsWith('main.js')
     ? route.fulfill({path:'/dist/main.js',contentType:'text/javascript'})
@@ -383,6 +383,124 @@ async function discarded() {
   assert.equal(await page.getByRole('button', {name:'Recover local draft'}).count(), 0);
   console.log('PASS a draft is discarded only once the saved revision has opened, and a retry shows that it is loading');
 }
+// Members in one document. The service only keeps the order of their steps.
+async function together(engine) {
+  const team = async (...names) => {
+    const steps = [], clientIDs = [], id = '00000000-0000-4000-8000-000000000001';
+    const member = async actorId => {
+      const page = await open(engine);
+      await page.exposeFunction('collaborate', (method, from, body) => {
+        if (method === 'POST') {
+          const {version, steps:sent, clientId} = JSON.parse(body), accepted = version === steps.length;
+          if (accepted) for (const step of sent) { steps.push(step); clientIDs.push(clientId); }
+          return {accepted};
+        }
+        return {steps:steps.slice(from), clientIDs:clientIDs.slice(from), version:steps.length, role:'owner', presence:[]};
+      });
+      await page.evaluate(async ({actorId, id}) => {
+        const {mount} = await import('/main.js');
+        await mount(document.querySelector('main'), {
+          organization:'example', location:'/document/' + id, user:{actorId}, navigate:() => true,
+          async request(path, options) {
+            if (path.startsWith('/collaboration/')) return window.collaborate(options?.method ?? 'GET', Number(path.split('version=')[1]), options?.body);
+            if (path.startsWith('/documents?')) return {id, revision:1, collaborationVersion:0, title:'Together', role:'owner', createdAt:'2026-01-01T00:00:00Z', updatedAt:'2026-01-01T00:00:00Z',
+              content:{type:'doc', content:['First', 'Second'].map(text => ({type:'paragraph', content:[{type:'text', text}]}))}};
+            if (path.startsWith('/draft-key/')) return {key:'A'.repeat(43)};
+            return {items:[], entries:[], values:{}, revision:0};
+          },
+        });
+      }, {actorId, id});
+      const text = page.locator('.fp-editor[contenteditable=true]');
+      const shows = async (...lines) => {
+        await page.waitForFunction(lines => JSON.stringify([...document.querySelectorAll('.fp-editor p')].map(line => line.textContent)) === lines, JSON.stringify(lines), {timeout:10_000})
+          .catch(async () => assert.deepEqual(await text.locator('p').allInnerTexts(), lines));
+      };
+      // The editor learns of a moved cursor a little later.
+      const press = async (...keys) => { for (const key of keys) { await page.keyboard.press(key); await page.waitForTimeout(50); } };
+      /** Puts the cursor at the start of a line. */
+      const line = async number => {
+        await text.focus();
+        for (let tries = 1; ; tries++) {
+          await press('Control+Home', ...Array(number).fill('ArrowDown'), 'Home');
+          if (await page.evaluate(number => {
+            const {anchorNode, anchorOffset, isCollapsed} = getSelection(), line = document.querySelectorAll('.fp-editor p')[number];
+            return isCollapsed && !anchorOffset && line.contains(anchorNode);
+          }, number)) break;
+          assert.ok(tries < 5, 'The cursor does not reach line ' + number);
+        }
+      };
+      // What follows is a step of its own for Undo.
+      const pause = () => page.waitForTimeout(700);
+      await shows('First', 'Second');
+      await text.click();
+      return {page, text, shows, press, line, pause, write:words => page.keyboard.type(words)};
+    };
+    return Promise.all(names.map(member));
+  };
+  const table = async ({page, press}) => {
+    await page.getByRole('button', {name:'Insert table'}).click();
+    await page.getByRole('grid', {name:/^Table size/}).focus();
+    await press('ArrowRight', 'Enter');
+  };
+  const words = async (one, number) => {
+    await one.line(0);
+    await one.press('Shift+End', 'Control+c');
+    await one.line(number);
+    await one.press('End');
+    await one.pause();
+    await one.press('Control+v');
+  };
+  // One member acts, the other writes, and the first uses Undo, Redo and Undo.
+  for (const [name, act, before, answer, after, undone, redone] of [
+    ['deleted everything', async one => one.press('Control+a', 'Delete'), [''],
+      async two => two.write('Hello'), ['Hello'], ['Hello', 'First', 'Second'], ['Hello', '']],
+    ['typed over everything', async one => { await one.press('Control+a'); await one.write('New'); }, ['New'],
+      async two => { await two.line(0); await two.press('End'); await two.write('Hello'); }, ['NewHello'], ['Hello', 'First', 'Second'], ['Hello', 'New']],
+    ['pasted paragraphs', async one => { await one.press('Control+a', 'Control+c', 'Control+End', 'Enter'); await one.pause(); await one.press('Control+v'); }, ['First', 'Second', 'First', 'Second'],
+      async two => { await two.line(2); await two.press('End'); await two.write('Hello'); }, ['First', 'Second', 'FirstHello', 'Second'], ['First', 'Second', 'Hello', ''], ['First', 'Second', 'Hello', 'First', 'Second']],
+    ['pasted words', async one => words(one, 1), ['First', 'SecondFirst'],
+      async two => { await two.line(1); await two.press('End', 'ArrowLeft', 'ArrowLeft'); await two.write('Hello'); }, ['First', 'SecondFirHellost'], ['First', 'SecondHello'], ['First', 'SecondHelloFirst']],
+    ['inserted a table', async one => { await one.line(1); await one.press('End'); await one.pause(); await table(one); }, ['First', 'Second', '', '', ''],
+      async two => { await two.text.locator('td').first().click(); await two.write('Hello'); }, ['First', 'Second', 'Hello', '', ''], ['First', 'Second', 'Hello'], ['First', 'Second', 'Hello', '', '', '']],
+  ]) {
+    const [one, two] = await team('one', 'two'), show = async lines => { for (const {shows} of [one, two]) await shows(...lines); };
+    await act(one);
+    await show(before);
+    await answer(two);
+    await show(after);
+    for (const [key, lines] of [['z', undone], ['y', redone], ['z', undone]]) { await one.press('Control+' + key); await show(lines); }
+    if (name === 'deleted everything') { // The other member is still in their own text.
+      await two.write('Again ');
+      await show(['Again Hello', 'First', 'Second']);
+    }
+    for (const {page} of [one, two]) await page.context().close();
+    console.log('PASS Undo and Redo keep what another member has written after a member has ' + name);
+  }
+  // Nothing is different for a member who works alone.
+  const [one] = await team('one'), state = () => one.text.innerHTML(), states = [await state()];
+  for (const act of [
+    async () => { await one.line(0); await one.press('End'); await one.write(' line'); },
+    async () => { await one.line(0); await one.press('Shift+End', 'Control+b'); },
+    async () => { await one.line(1); await one.press('End', 'Enter'); },
+    async () => one.write('Third'),
+    async () => words(one, 2),
+    async () => table(one),
+    async () => one.write('Cell'),
+    async () => one.press('Control+a', 'Delete'),
+    async () => one.write('New'),
+  ]) {
+    await act();
+    await one.pause();
+    states.push(await state());
+    assert.notEqual(states.at(-1), states.at(-2));
+  }
+  for (let round = 0; round < 2; round++) {
+    for (const wanted of states.slice(0, -1).reverse()) { await one.press('Control+z'); await one.page.waitForTimeout(60); assert.equal(await state(), wanted); }
+    for (const wanted of states.slice(1)) { await one.press('Control+y'); await one.page.waitForTimeout(60); assert.equal(await state(), wanted); }
+  }
+  await one.page.context().close();
+  console.log('PASS Undo and Redo of a member alone go through every step and back');
+}
 async function duplicate() {
   const page = await open();
   await page.evaluate(async () => {
@@ -654,6 +772,9 @@ try {
   await unavailable();
   await discarded();
   await duplicate();
+  await together(browser);
+  const other = await firefox.launch();
+  try { await together(other); } finally { await other.close(); }
   await styles();
   await history();
   await pasting();

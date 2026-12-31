@@ -6,6 +6,7 @@ import { styledParser } from './styles';
  */
 import { EditorState, TextSelection, type Command, type Plugin, type Selection, type SelectionBookmark, type Transaction } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
+import { applyKeepingOthers, othersPlugin } from './others';
 import { history, undo, redo, undoDepth, redoDepth, closeHistory } from 'prosemirror-history';
 import { dropCursor } from 'prosemirror-dropcursor';
 import { gapCursor } from 'prosemirror-gapcursor';
@@ -40,7 +41,7 @@ export interface EditorOptions {
   /** Pasted content with pictures was not inserted: another document is open now, or this one cannot be edited any more. */
   onNotInserted?: () => void;
   /** An edit was not made because the service would refuse it. Without this, edits are not checked. */
-  onRefused?: (reason: 'size' | 'content', undoing: boolean) => void;
+  onRefused?: (reason: 'size' | 'content' | 'others', undoing: boolean) => void;
   /** Gap between pages in px. */
   pageGap?: number;
 }
@@ -65,6 +66,7 @@ export class EditorController {
     this.plugins = [
       ...(opts.plugins ?? []),
       history({ depth: 500, newGroupDelay: 600 }),
+      othersPlugin(),
       autoformat(),
       leaveWithEscape(),
       structuralKeymap(),
@@ -91,7 +93,8 @@ export class EditorController {
         // Edits of others are stored already.
         const checked = !!opts.onRefused && !tr.getMeta('collab$');
         if (checked) tr = inSmallSteps(this.view.state, tr);
-        const { state, transactions } = this.view.state.applyTransaction(tr);
+        const { state, transactions } = applyKeepingOthers(this.view.state, tr);
+        if (!transactions.length && tr.getMeta('history$')) return void opts.onRefused?.('others', true);
         // The last check before an edit is sent.
         if (checked && state.doc !== this.view.state.doc) {
           const reason = refusal(this.view.state.doc, state.doc, transactions.flatMap(({ steps }) => steps));
