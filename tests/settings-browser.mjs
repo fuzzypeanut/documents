@@ -147,6 +147,18 @@ async function pageDefault() {
   await page.getByRole('button', {name:'Switch to light theme'}).waitFor();
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
   await page.locator('.fp-app[data-theme=light]').waitFor();
+  // "System" is the setting of the computer, also when it changes while the document is open.
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'system'; });
+  for (const colorScheme of ['dark', 'light']) {
+    await page.emulateMedia({colorScheme});
+    await page.locator(`.fp-app[data-theme=${colorScheme}]:not(.fp-theme-preview)`).waitFor();
+  }
+  // The colors of the Shell follow the member's own choice.
+  await page.getByRole('button', {name:'Switch to dark theme'}).click();
+  await page.locator('.fp-app.fp-theme-preview[data-theme=dark]').waitFor();
+  await page.emulateMedia({colorScheme:'dark'});
+  await page.locator('.fp-app[data-theme=dark]:not(.fp-theme-preview)').waitFor();
+  await page.emulateMedia({colorScheme:'light'});
   console.log('PASS the editor opens without the settings service, says so and follows the workspace theme');
   console.log('PASS personal page default, organization lock and server-applied page on a new document');
 }
