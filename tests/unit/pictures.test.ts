@@ -262,3 +262,19 @@ it('keeps an inserted element when another one is pasted next to it', () => {
   while (editor!.canUndo()) editor!.undo();
   expect(found()).toBe('');
 });
+
+it.each(['horizontal_rule', 'page_break'])('keeps a %s that follows what is pasted, and one that was pasted', (name) => {
+  const { editor } = app, line = () => schema.node(name);
+  const names = () => editor!.state.doc.content.content.map(node => node.type.name);
+  const put = (html: string) => editor!.view.pasteHTML(html);
+  const inserted = `<div data-fp-content='${JSON.stringify(element('Costs').attrs)}'></div>`;
+  editor!.setDocument(doc(p('text'), element('Costs'), line()));
+  const { view, state } = editor!;
+  view.dispatch(state.tr.setSelection(new GapCursor(state.doc.resolve(state.doc.content.size - 1))));
+  put(inserted);
+  put(inserted);
+  expect(names()).toEqual(['paragraph', CONTENT_NODE, CONTENT_NODE, CONTENT_NODE, name]);
+  put('<hr>');
+  put(inserted);
+  expect(names()).toEqual(['paragraph', CONTENT_NODE, CONTENT_NODE, CONTENT_NODE, 'horizontal_rule', CONTENT_NODE, name]);
+});

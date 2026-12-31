@@ -61,10 +61,10 @@ export function createEditorState(doc: PMNode, plugins: Plugin[]): EditorState {
   return state;
 }
 
-/** After a paste, an inserted element can be selected: the new one, or its neighbor. The next paste would replace it. */
+/** After a paste, a block without text can be selected: the new one, or its neighbor. The next paste would replace it. */
 function leaveContent(tr: Transaction) {
   const { selection } = tr;
-  if (!(selection instanceof NodeSelection) || selection.node.type.name !== CONTENT_NODE) return;
+  if (!(selection instanceof NodeSelection) || !selection.node.isBlock) return;
   let neighbor = false;
   tr.before.descendants((node) => { neighbor ||= node === selection.node; });
   tr.setSelection(new GapCursor(neighbor ? selection.$from : selection.$to));
