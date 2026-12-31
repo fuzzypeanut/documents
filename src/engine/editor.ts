@@ -10,7 +10,7 @@ import { history, undo, redo, undoDepth, redoDepth, closeHistory } from 'prosemi
 import { dropCursor } from 'prosemirror-dropcursor';
 import { gapCursor } from 'prosemirror-gapcursor';
 import { columnResizing, tableEditing, fixTables } from 'prosemirror-tables';
-import { Slice, type Node as PMNode } from 'prosemirror-model';
+import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { picturesStored, storedPictures } from '../model/raster';
 import { schema } from '../model/schema';
 import { inSmallSteps, refusal, storedSlice } from '../model/stored';
@@ -107,6 +107,14 @@ export class EditorController {
         opts.onTransaction?.(tr, state);
       },
       clipboardParser: styledParser,
+      // Plain text has one line for each paragraph, in both directions. ProseMirror would write two and leave out empty ones.
+      clipboardTextSerializer: slice => slice.content.textBetween(0, slice.content.size, '\n'),
+      clipboardTextParser: (text, $context) => {
+        // A suggestion is not a format. Marks that markup cannot give are left out, as in ProseMirror's own way.
+        const marks = $context.marks().filter(mark => mark.type.spec.parseDOM);
+        return new Slice(Fragment.from(text.split(/\r\n?|\n/).map(line =>
+          schema.nodes.paragraph.create(null, line ? schema.text(line, marks) : null))), 1, 1);
+      },
       transformPastedHTML: html => {
         const template = document.createElement('template');
         try { template.content.append(inertMarkup(html)); } catch { return ''; }
