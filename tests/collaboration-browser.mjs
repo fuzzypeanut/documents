@@ -93,7 +93,7 @@ async function paste() {
       return canvas;
     };
     return {png:draw(40,20).toDataURL('image/png'),jpeg:draw(40,20).toDataURL('image/jpeg'),webp:draw(40,20).toDataURL('image/webp'),
-      wide:draw(6100,2).toDataURL('image/png'),photo:draw(1500,1100,true).toDataURL('image/jpeg',.9)};
+      wide:draw(10_001,2).toDataURL('image/png'),photo:draw(1500,1100,true).toDataURL('image/jpeg',.9)};
   });
   pictures.gif='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
   const link=(href,title='')=>`<p>see <a href="${href}" title="${title}">the link</a> end</p>`;
