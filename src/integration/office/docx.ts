@@ -2,6 +2,7 @@ import {grid} from './table';
 import { authorOf, reviewRenderer, dateOf, RESTYLED_FORMATTING, sourceChange } from './review';
 import { docFromJSON } from '../../model/document';
 import { commentMarker, commentPoint, marker, markNotes, readNotes, type OfficeNote } from './notes';
+import { FIELD_TEXT, INTERNAL_LINK, keepFieldText, symbolText } from './fields';
 import JSZip from 'jszip';
 import {Mark,type Node as PMNode} from 'prosemirror-model';
 import {schema} from '../../model/schema';
@@ -103,6 +104,7 @@ async function readDocx(file:Blob,filename:string) {
   if (root.namespaceURI!==word || root.localName!=='document') return notSupported('an unsupported Word document format');
   const moved=splitMoves(root);
   foldRowText(root);
+  const fields=keepFieldText(root);
   for (const [tag,label] of Object.entries({altChunk:'embedded alternate content',footnoteReference:'footnotes',endnoteReference:'endnotes',object:'embedded objects',pict:'legacy drawings',sdt:'content controls',instrText:'advanced fields',fldSimple:'advanced fields'})) {
     if (descendants(root,tag).length) notSupported(label);
   }
@@ -189,6 +191,7 @@ async function readDocx(file:Blob,filename:string) {
   const styles=new Map(children(styleXml,'style').map(style=>[attribute(style,'styleId'),style]));
   const numbering=await xml(zip,'word/numbering.xml',true);
   const warnings=new Set<string>();
+  if (fields) warnings.add(FIELD_TEXT);
   if (split.length) warnings.add('Section paper sizes and margins are preserved. Pagination may differ from Word.');
   if (formatting.length) warnings.add('Pending Word character formatting can be accepted or rejected.');
   if (moved) warnings.add('A tracked move opens as a separate deletion and insertion. Accept or reject both sides together.');
@@ -405,6 +408,14 @@ async function readDocx(file:Blob,filename:string) {
           case 't': if (part.textContent) inline.push(schema.text(part.textContent,marks)); break;
           case 'tab': inline.push(schema.text('\t',marks)); break;
           case 'noBreakHyphen': inline.push(schema.text('\u2011',marks)); break;
+          case 'softHyphen': inline.push(schema.text('\u00ad',marks)); break;
+          case 'sym': {
+            const text=symbolText(part);
+            if (!text) return notSupported('a symbol from a special font');
+            warnings.add('Symbols from special fonts were replaced with similar characters.');
+            inline.push(schema.text(text,marks));
+            break;
+          }
           case 'br':
             if (attribute(part,'type')==='page') { if (inline.length) flush(); result.push(schema.node('page_break')); }
             else if (!attribute(part,'type')||attribute(part,'type')==='textWrapping') inline.push(schema.node('hard_break'));
@@ -461,11 +472,13 @@ async function readDocx(file:Blob,filename:string) {
       } else if (node.localName==='r') await appendRun(node);
       else if (node.localName==='hyperlink') {
         const link=relationshipsById.get(attribute(node,'id'));
-        if (attribute(node,'anchor')) warnings.add('Links keep the address of a page but not the position within it.');
-        if (!link || !attribute(link,'Type')?.endsWith('/hyperlink')) return notSupported('an internal bookmark hyperlink');
+        const internal=!attribute(node,'id') && !!attribute(node,'anchor');
+        if (internal) warnings.add(INTERNAL_LINK);
+        else if (attribute(node,'anchor')) warnings.add('Links keep the address of a page but not the position within it.');
+        if (!internal && (!link || !attribute(link,'Type')?.endsWith('/hyperlink'))) return notSupported('an internal bookmark hyperlink');
         for (const run of children(node)) {
           if (run.localName!=='r') return notSupported('unsupported hyperlink content');
-          await appendRun(run,safeLink(attribute(link,'Target')??''));
+          await appendRun(run,internal?undefined:safeLink(attribute(link??null,'Target')??''));
         }
       } else if (!['pPr','bookmarkStart','bookmarkEnd','proofErr'].includes(node.localName)) return notSupported(`unsupported Word paragraph content (${node.localName})`);
     }

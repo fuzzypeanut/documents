@@ -2,6 +2,7 @@ import {grid} from './table';
 import { authorOf, reviewRenderer, dateOf, RESTYLED_FORMATTING } from './review';
 import { docFromJSON } from '../../model/document';
 import { commentMarker, commentPoint, marker, markNotes, readNotes, type OfficeNote } from './notes';
+import { FIELD_TEXT, INTERNAL_LINK, ODF_FIELDS, ODF_PLACES } from './fields';
 import JSZip from 'jszip';
 import {Mark,type Node as PMNode} from 'prosemirror-model';
 import {schema} from '../../model/schema';
@@ -233,7 +234,12 @@ export const odtFormat:DocumentFormat={
               warnings.add('Some text sets formatting that its new paragraph style also has. Rejecting the style changes that formatting too.');
             result.push(...await inline(element,restyled?withoutStyleMarks(own,restyled.style):own,restyled));break;
           }
-          case 'text:a':result.push(...await inline(element,[...marksHere,schema.mark('link',{href:safeLink(attribute(element,'href')??'')})],restyled));break;
+          case 'text:a':{
+            const href=attribute(element,'href')??'',internal=href.startsWith('#');
+            if(internal) warnings.add(INTERNAL_LINK);
+            result.push(...await inline(element,internal?marksHere:[...marksHere,schema.mark('link',{href:safeLink(href)})],restyled));
+            break;
+          }
           case 'text:s':{
             // One short element can stand for thousands of spaces.
             const spaces=count(attribute(element,'c'),4096);
@@ -286,7 +292,11 @@ export const odtFormat:DocumentFormat={
               wrap,alt:child(element,'title')?.textContent??attribute(element,'name'),width:(length(attribute(element,'width'))||0)/.75||undefined,height:(length(attribute(element,'height'))||0)/.75||undefined,
             }));break;
           }
-          default:return notSupported('unsupported inline content ('+element.localName+')');
+          default:
+            if(ODF_PLACES.has(tag)) break;
+            if(!ODF_FIELDS.has(tag)) return notSupported('unsupported inline content ('+element.localName+')');
+            warnings.add(FIELD_TEXT);
+            result.push(...await inline(element,marksHere,restyled));
         }
       }
       if(insertion) return notSupported('an unclosed tracked text change');
